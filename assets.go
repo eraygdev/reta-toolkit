@@ -10,3 +10,6 @@ var TemplatesFS embed.FS
 
 //go:embed lib/base.mk
 var BaseMK string
+
+//go:embed lib/test.sh
+var TestSH string

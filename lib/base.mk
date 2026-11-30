@@ -18,6 +18,8 @@ else
 SHOW_CMD = @:
 endif
 
+NEXT = @command -v reta >/dev/null 2>&1 && reta hint "$@" || true
+
 # === Help ===
 
 # cmd: make help (default)

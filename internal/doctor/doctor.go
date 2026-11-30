@@ -37,6 +37,7 @@ func isOnPath(dir string) bool {
 
 func EnsureBaseMK(retaRoot string) error {
 	baseMKPath := filepath.Join(retaRoot, "lib", "base.mk")
+	testSHPath := filepath.Join(retaRoot, "lib", "test.sh")
 	gitDir := filepath.Join(retaRoot, ".git")
 	if _, err := os.Stat(gitDir); err == nil {
 		// Do not overwrite a git-managed working copy of reta-toolkit.
@@ -45,7 +46,10 @@ func EnsureBaseMK(retaRoot string) error {
 	if err := os.MkdirAll(filepath.Dir(baseMKPath), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(baseMKPath, []byte(reta.BaseMK), 0o644)
+	if err := os.WriteFile(baseMKPath, []byte(reta.BaseMK), 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(testSHPath, []byte(reta.TestSH), 0o755)
 }
 
 func Run(args []string) error {
@@ -161,6 +165,13 @@ func Run(args []string) error {
 		checkOK("lib/base.mk")
 	} else {
 		checkWarn("lib/base.mk missing (run 'reta doctor --fix' if using Makefile)")
+	}
+
+	testSH := filepath.Join(retaRoot, "lib", "test.sh")
+	if _, err := os.Stat(testSH); err == nil {
+		checkOK("lib/test.sh")
+	} else {
+		checkWarn("lib/test.sh missing (run 'reta doctor --fix')")
 	}
 
 	fmt.Println("")

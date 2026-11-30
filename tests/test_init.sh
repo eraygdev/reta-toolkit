@@ -11,6 +11,11 @@ test_init_copies_templates() {
     assert_file_exists .retasign
     assert_file_exists AGENTS.md
 
+    local mk_content
+    mk_content=$(cat Makefile)
+    assert_contains "$mk_content" "# === Quality & Tests ==="
+    assert_contains "$mk_content" "check:  ## Run linters"
+
     local sig
     sig=$(cat .retasign)
     python3 -c '

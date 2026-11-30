@@ -33,3 +33,23 @@ func TestCommandsRegistryAndHelp(t *testing.T) {
 		t.Fatal("expected nil for unknown command")
 	}
 }
+
+func TestHiddenCommandsOmittedFromHelp(t *testing.T) {
+	testutil.SilenceStdio(t)
+	t.Setenv("NO_COLOR", "1")
+
+	hidden := map[string]bool{
+		"check-secrets": true,
+		"export":        true,
+		"hint":          true,
+	}
+
+	for _, cmd := range commands {
+		if hidden[cmd.Name] && !cmd.Hidden {
+			t.Fatalf("expected command %q to have Hidden: true", cmd.Name)
+		}
+		if !hidden[cmd.Name] && cmd.Hidden {
+			t.Fatalf("command %q should not be marked Hidden", cmd.Name)
+		}
+	}
+}

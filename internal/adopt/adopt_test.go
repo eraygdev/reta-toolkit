@@ -285,6 +285,24 @@ func TestConvertMakefileEndToEnd(t *testing.T) {
 	}
 }
 
+func TestLoadTemplateHeaderForAdoptTrimsQualitySection(t *testing.T) {
+	adoptHeader := LoadTemplateHeader(true, false)
+	if strings.Contains(adoptHeader, "# === Quality & Tests ===") {
+		t.Fatalf("adopt header must omit template quality section, got:\n%s", adoptHeader)
+	}
+	if strings.Contains(adoptHeader, "check:  ## Run linters") {
+		t.Fatalf("adopt header must not contain check target, got:\n%s", adoptHeader)
+	}
+
+	initHeader := LoadTemplateHeader(false, false)
+	if !strings.Contains(initHeader, "# === Quality & Tests ===") {
+		t.Fatalf("init header must include quality section, got:\n%s", initHeader)
+	}
+	if !strings.Contains(initHeader, "check:  ## Run linters") {
+		t.Fatalf("init header must include check target, got:\n%s", initHeader)
+	}
+}
+
 func TestSkipsGreetingHIWhenOriginalDefinesHI(t *testing.T) {
 	baseTargets := LoadBaseTargets(reta.BaseMK)
 	headerWithHI := LoadTemplateHeader(true, true)

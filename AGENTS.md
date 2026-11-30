@@ -9,7 +9,7 @@
 * **Conflict Resolution:** If a conflict arises between these rules, exported files, or existing code, do not decide independently—ask for clarification first.
 * **Architectural Alignment:** Adhere strictly to the project's existing architecture. If proposing a new design pattern or structural change, explicitly explain **WHY** it is necessary.
 * **Handling Uncertainty:** If unsure about an API, library behavior, or edge case, explicitly state `"emin değilim"`. Never guess or fabricate information.
-* **Comments & Language Policy:** All inline code comments and docstrings must be professional, natural (human-written style), and strictly in **English**. Never include AI-generated markers (e.g., `// Added by AI`, `// <- ADD THIS`, `// Optimized`). All conversational explanations outside code blocks must be in **Turkish**.
+* **Comments & Language Policy:** All inline code comments, docstrings, console logs, warning/error messages, Makefile echoes, and template outputs must be strictly in **concise, clear B2-level English**. Never use Turkish or other languages in code, comments, or terminal outputs, unless explicitly requested by the user or required for multi-language localization (if uncertain, default strictly to English). All conversational explanations outside code blocks must remain in **Turkish**.
 * **Root Cause Debugging:** When an error log or stack trace is shared, briefly explain the **root cause** first before providing the fix.
 
 ## Code Quality & Maintainability Standards

@@ -224,6 +224,69 @@ test_hook_works_from_git_subdirectory() {
     assert_contains "$status_out" "Active"
 }
 
+test_next_macro_prints_steps_and_respects_hints() {
+    command -v make >/dev/null 2>&1 || return 0
+
+    mkdir -p fakehome
+    ln -sfn "$RETA_ROOT" fakehome/.reta
+
+    cat > Makefile <<'EOF'
+RETA_BASE := $(HOME)/.reta/lib/base.mk
+include $(RETA_BASE)
+
+# Next 1: make test          Run the test suite
+# Next 2: git status -sb     Review status
+demo:
+	@echo "Demo finished."
+	@$(NEXT)
+EOF
+
+    local out
+    out=$(HOME="$PWD/fakehome" NO_COLOR=1 make demo)
+    assert_contains "$out" "Demo finished."
+    assert_contains "$out" "Next steps:"
+    assert_contains "$out" "make test          Run the test suite"
+    assert_contains "$out" "git status -sb     Review status"
+
+    local suppressed
+    suppressed=$(HOME="$PWD/fakehome" RETA_HINTS=off NO_COLOR=1 make demo)
+    assert_contains "$suppressed" "Demo finished."
+    assert_not_contains "$suppressed" "Next steps:"
+}
+
+test_hidden_commands_not_in_reta_help() {
+    local out
+    out=$(NO_COLOR=1 "$RETA_BIN" help)
+    assert_not_contains "$out" "  check-secrets  "
+    assert_not_contains "$out" "  export  "
+    assert_not_contains "$out" "  hint  "
+    assert_contains "$out" "  init  "
+    assert_contains "$out" "  clean  "
+}
+
+test_shared_test_library_runs() {
+    cat > test_sample.sh <<'EOF'
+#!/usr/bin/env bash
+source "$RETA_ROOT/lib/test.sh"
+
+test_example() {
+    assert_eq "hello" "hello"
+    assert_contains "alpha beta" "beta"
+}
+
+run_test "sample assertion test" test_example
+report
+EOF
+
+    local out
+    out=$(NO_COLOR=1 bash test_sample.sh)
+    assert_contains "$out" "PASS  sample assertion test"
+    assert_contains "$out" "1 passed"
+}
+
+run_test "make NEXT macro prints steps and respects hints" test_next_macro_prints_steps_and_respects_hints
+run_test "hidden commands are omitted from reta help"      test_hidden_commands_not_in_reta_help
+run_test "lib/test.sh harness executes and reports"        test_shared_test_library_runs
 run_test "all subcommands support --help"                test_all_subcommands_support_help
 run_test "reta hook works without Makefile (staged)"     test_hook_works_without_makefile_and_blocks_staged_secret
 run_test "hook and Makefile report missing reta"         test_hook_and_makefile_report_not_installed

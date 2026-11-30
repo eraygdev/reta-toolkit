@@ -211,6 +211,12 @@ func LoadTemplateHeader(forAdopt, includeHI bool) string {
 		content = strings.ReplaceAll(content, "include $(RETA_BASE)", "include $(RETA_BASE)\n\n"+hiTrimmed)
 	}
 
+	if forAdopt {
+		if idx := strings.Index(content, "# === Quality & Tests ==="); idx >= 0 {
+			content = strings.TrimRight(content[:idx], "\n \t") + "\n"
+		}
+	}
+
 	return strings.TrimRight(content, "\n \t") + "\n"
 }
 

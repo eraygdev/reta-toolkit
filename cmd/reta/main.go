@@ -15,6 +15,7 @@ import (
 	"github.com/eraygdev/reta-toolkit/internal/doctor"
 	"github.com/eraygdev/reta-toolkit/internal/envfile"
 	"github.com/eraygdev/reta-toolkit/internal/exporter"
+	"github.com/eraygdev/reta-toolkit/internal/hint"
 	"github.com/eraygdev/reta-toolkit/internal/hook"
 	"github.com/eraygdev/reta-toolkit/internal/lifecycle"
 	"github.com/eraygdev/reta-toolkit/internal/port"
@@ -26,11 +27,12 @@ import (
 )
 
 type command struct {
-	Name  string
-	Desc  string
-	Group string
-	Order int
-	Run   func(args []string) error
+	Name   string
+	Desc   string
+	Group  string
+	Order  int
+	Hidden bool
+	Run    func(args []string) error
 }
 
 var commands = []command{
@@ -84,11 +86,12 @@ var commands = []command{
 		Run:   lifecycle.RunUninstall,
 	},
 	{
-		Name:  "check-secrets",
-		Desc:  "Scan a project for tracked .env files and hardcoded secrets.",
-		Group: "Utilities",
-		Order: 30,
-		Run:   secrets.Run,
+		Name:   "check-secrets",
+		Desc:   "Scan a project for tracked .env files and hardcoded secrets.",
+		Group:  "Utilities",
+		Order:  30,
+		Hidden: true,
+		Run:    secrets.Run,
 	},
 	{
 		Name:  "clean",
@@ -133,11 +136,20 @@ var commands = []command{
 		Run:   doctor.Run,
 	},
 	{
-		Name:  "export",
-		Desc:  "Export project source files into markdown for AI context.",
-		Group: "Utilities",
-		Order: 35,
-		Run:   exporter.Run,
+		Name:   "export",
+		Desc:   "Export project source files into markdown for AI context.",
+		Group:  "Utilities",
+		Order:  35,
+		Hidden: true,
+		Run:    exporter.Run,
+	},
+	{
+		Name:   "hint",
+		Desc:   "Display Next steps for a Makefile target.",
+		Group:  "Utilities",
+		Order:  99,
+		Hidden: true,
+		Run:    hint.Run,
 	},
 	{
 		Name:  "adopt-makefile",
@@ -190,6 +202,9 @@ func printMainHelp(version string) {
 
 	prevGroup := ""
 	for _, cmd := range sorted {
+		if cmd.Hidden {
+			continue
+		}
 		if cmd.Group != prevGroup {
 			fmt.Println("")
 			fmt.Printf("  %s%s%s\n", c.Yellow, cmd.Group, c.Reset)

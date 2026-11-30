@@ -42,6 +42,14 @@ func TestEnsureBaseMK(t *testing.T) {
 		t.Fatal("written base.mk does not match embedded BaseMK")
 	}
 
+	gotTestSH, err := os.ReadFile(filepath.Join(plainRoot, "lib", "test.sh"))
+	if err != nil {
+		t.Fatalf("expected lib/test.sh created: %v", err)
+	}
+	if string(gotTestSH) != reta.TestSH {
+		t.Fatal("written test.sh does not match embedded TestSH")
+	}
+
 	gitRoot := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(gitRoot, ".git"), 0o755); err != nil {
 		t.Fatal(err)
