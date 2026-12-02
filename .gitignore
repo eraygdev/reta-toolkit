@@ -51,6 +51,7 @@ vendor/
 gradle/
 *.class
 *.jar
+xbuild/
 
 # IDE
 .vscode/

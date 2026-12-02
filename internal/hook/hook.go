@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/eraygdev/reta-toolkit/internal/cli"
+	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
 
@@ -16,16 +17,16 @@ CHECK_SECRETS="$HOME/.reta/lib/check-secrets"
 
 run_reta_check() {
     local bin="$1"
-    if "$bin" check-secrets --staged >/dev/null 2>&1; then
+    if RETA_INTERNAL=1 "$bin" check-secrets --staged >/dev/null 2>&1; then
         exit 0
     fi
     echo "❌ [reta] Secret or sensitive file detected in commit!"
-    echo "       Run 'reta check-secrets --staged' to inspect details."
+    echo "       Run 'make check-secrets' to inspect details."
     echo "       Use '# check-secrets: ignore' in-line to bypass false positives."
     exit 1
 }
 
-if command -v reta >/dev/null 2>&1 && reta check-secrets --help >/dev/null 2>&1; then
+if command -v reta >/dev/null 2>&1 && RETA_INTERNAL=1 reta check-secrets --help >/dev/null 2>&1; then
     run_reta_check "reta"
 elif [ -x "$HOME/.local/bin/reta" ]; then
     run_reta_check "$HOME/.local/bin/reta"
@@ -96,6 +97,7 @@ func resolveGitPaths(cwd string) (toplevel, gitDir string, ok bool) {
 	return toplevel, gitDir, true
 }
 
+// Run manages pre-commit hooks.
 func Run(args []string) error {
 	parser := cli.NewParser()
 	var showHelp bool
@@ -132,6 +134,9 @@ func Run(args []string) error {
 	if !ok {
 		return cli.Exit(1, "Not a git repository (no .git directory found).")
 	}
+	if err := retasign.RequireSignature(toplevel); err != nil {
+		return cli.Exit(1, "%s", err.Error())
+	}
 
 	hooksDir := filepath.Join(gitDir, "hooks")
 	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
@@ -143,7 +148,7 @@ func Run(args []string) error {
 	case "install":
 		if data, err := os.ReadFile(hookFile); err == nil {
 			if !strings.Contains(string(data), "check-secrets") {
-				fmt.Printf("%sWarning:%s A different pre-commit hook already exists.\n", c.Yellow, c.Reset)
+				ui.StatusWarn(os.Stdout, "A different pre-commit hook already exists.")
 				if !ui.ConfirmYes(os.Stdout, "Overwrite? [y/N] ") {
 					fmt.Println("Cancelled.")
 					return nil
@@ -151,14 +156,16 @@ func Run(args []string) error {
 			}
 		}
 		if err := os.WriteFile(hookFile, []byte(hookScript), 0o755); err != nil {
-			return cli.Wrap(1, err, "")
+			return cli.Wrap(1, err, "writing %s", hookFile)
 		}
-		_ = os.Chmod(hookFile, 0o755)
+		if err := os.Chmod(hookFile, 0o755); err != nil {
+			return cli.Wrap(1, err, "setting permissions on %s", hookFile)
+		}
 		displayPath := hookFile
 		if rel, err := filepath.Rel(toplevel, hookFile); err == nil {
 			displayPath = filepath.ToSlash(rel)
 		}
-		fmt.Printf("%sOK%s Installed pre-commit secret scanner hook into %s\n", c.Green, c.Reset, displayPath)
+		ui.StatusOK(os.Stdout, fmt.Sprintf("Installed pre-commit secret scanner hook into %s", displayPath))
 		ui.NextSteps([]string{"git commit -m 'test'    Test the pre-commit hook protection"})
 		return nil
 
@@ -167,7 +174,7 @@ func Run(args []string) error {
 			if err := os.Remove(hookFile); err != nil {
 				return cli.Wrap(1, err, "")
 			}
-			fmt.Printf("%sOK%s Removed pre-commit hook.\n", c.Green, c.Reset)
+			ui.StatusOK(os.Stdout, "Removed pre-commit hook.")
 		} else {
 			fmt.Println("No reta pre-commit hook found.")
 		}

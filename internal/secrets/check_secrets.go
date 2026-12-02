@@ -10,11 +10,16 @@ import (
 	"strings"
 
 	"github.com/eraygdev/reta-toolkit/internal/cli"
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
+	"github.com/eraygdev/reta-toolkit/internal/paths"
+	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
 
 const (
+	// IgnoreMarker skips inline false positives.
 	IgnoreMarker = "check-secrets: ignore"
+	// MaxScanBytes limits scanned file size.
 	MaxScanBytes = 1024 * 1024
 )
 
@@ -165,22 +170,31 @@ func readStagedBlob(root, relPosix string) ([]byte, bool) {
 	return out, true
 }
 
-func walkProjectFiles(root string) []string {
+func walkProjectFiles(root string) ([]string, []string) {
 	var files []string
+	var warnings []string
 	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("accessing %s: %v", p, err))
 			return nil
 		}
 		if d.IsDir() {
-			if p != root && skipDirs[d.Name()] {
+			if p != root && (skipDirs[d.Name()] || fsutil.IsTestDir(d.Name())) {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			rel = p
+		}
+		if fsutil.IsTestPath(filepath.ToSlash(rel)) {
 			return nil
 		}
 		files = append(files, p)
 		return nil
 	})
-	return files
+	return files, warnings
 }
 
 func checkGitignore(root string, inGit bool) (bool, string) {
@@ -191,24 +205,11 @@ func checkGitignore(root string, inGit bool) (bool, string) {
 		}
 	}
 
-	giPath := filepath.Join(root, ".gitignore")
-	data, err := os.ReadFile(giPath)
-	if err != nil {
+	if _, err := os.Stat(filepath.Join(root, ".gitignore")); err != nil {
 		return false, ".gitignore not found"
 	}
-
-	envRules := map[string]bool{
-		".env": true, "/.env": true, ".env*": true, "/.env*": true,
-		"*.env": true, "**/.env": true, "**/.env*": true,
-	}
-	for _, raw := range strings.Split(string(data), "\n") {
-		pat := strings.TrimSpace(raw)
-		if pat == "" || strings.HasPrefix(pat, "#") {
-			continue
-		}
-		if envRules[pat] {
-			return true, ".env is ignored in .gitignore"
-		}
+	if fsutil.IsEnvGitignored(root) {
+		return true, ".env is ignored in .gitignore"
 	}
 	return false, ".env is not listed in .gitignore"
 }
@@ -226,7 +227,7 @@ func isSensitivePath(p string) bool {
 
 func scanText(relPosix, text string) []leakFinding {
 	var findings []leakFinding
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	lines := strings.Split(fsutil.NormalizeText(text), "\n")
 	for idx, line := range lines {
 		if strings.Contains(line, IgnoreMarker) {
 			continue
@@ -245,51 +246,58 @@ func scanText(relPosix, text string) []leakFinding {
 	return findings
 }
 
-func isBinaryBytes(data []byte) bool {
-	limit := len(data)
-	if limit > 4096 {
-		limit = 4096
-	}
-	return bytes.IndexByte(data[:limit], 0) >= 0
-}
-
-func scanFile(path, root string) []leakFinding {
+func scanFile(path, root string) ([]leakFinding, error) {
 	base := filepath.Base(path)
 	if skipFiles[base] || isSensitivePath(path) {
-		return nil
-	}
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > MaxScanBytes {
-		return nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil || isBinaryBytes(data) {
-		return nil
+		return nil, nil
 	}
 	rel, err := filepath.Rel(root, path)
 	if err != nil {
 		rel = path
 	}
-	return scanText(filepath.ToSlash(rel), string(data))
+	relPosix := filepath.ToSlash(rel)
+	if fsutil.IsTestPath(relPosix) {
+		return nil, nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("stat %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() || info.Size() > MaxScanBytes {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	if fsutil.IsBinaryBytes(data) {
+		return nil, nil
+	}
+	// Gereksiz tekrar kaldırıldı, yukarıda hesaplanan relPosix kullanıldı
+	return scanText(relPosix, string(data)), nil
 }
 
 func scanStagedBlob(root, relPosix string) []leakFinding {
 	base := filepath.Base(filepath.FromSlash(relPosix))
-	if skipFiles[base] || isSensitivePath(relPosix) {
+	if skipFiles[base] || isSensitivePath(relPosix) || fsutil.IsTestPath(relPosix) {
 		return nil
 	}
 	raw, ok := readStagedBlob(root, relPosix)
-	if !ok || len(raw) > MaxScanBytes || isBinaryBytes(raw) {
+	if !ok || len(raw) > MaxScanBytes || fsutil.IsBinaryBytes(raw) {
 		return nil
 	}
 	return scanText(relPosix, string(raw))
 }
 
+// Run scans repository for secrets.
 func Run(args []string) error {
 	parser := cli.NewParser()
-	var staged bool
+	var isStaged bool
 	var showHelp bool
-	parser.Bool(&staged, "staged", "")
+	parser.Bool(&isStaged, "staged", "")
 	parser.Bool(&showHelp, "help", "h")
 
 	pos, err := parser.Parse(args)
@@ -309,30 +317,29 @@ func Run(args []string) error {
 	if err != nil {
 		return cli.Wrap(1, err, "")
 	}
-	root, err := filepath.Abs(cwd)
-	if err != nil {
-		root = cwd
-	}
-	if resolved, err := filepath.EvalSymlinks(root); err == nil {
-		root = resolved
-	}
+	root := paths.ResolveAbs(cwd)
 
-	inGit := isGitRepo(root)
-	if staged && !inGit {
+	isGit := isGitRepo(root)
+	if isStaged && !isGit {
 		return cli.Exit(1, "--staged requires a git repository.")
 	}
 
+	sigRoot := root
+	if isGit {
+		sigRoot = paths.ResolveAbs(gitToplevel(root))
+	}
+	if err := retasign.RequireSignature(sigRoot); err != nil {
+		return cli.Exit(1, "%s", err.Error())
+	}
+
 	scanRoot := root
-	if staged {
-		scanRoot = gitToplevel(root)
-		if resolved, err := filepath.EvalSymlinks(scanRoot); err == nil {
-			scanRoot = resolved
-		}
+	if isStaged {
+		scanRoot = sigRoot
 	}
 
 	fmt.Printf("%scheck-secrets%s\n", c.Bold, c.Reset)
 	fmt.Printf("  root: %s\n", scanRoot)
-	if staged {
+	if isStaged {
 		fmt.Println("  mode: staged")
 	}
 	fmt.Println("")
@@ -340,11 +347,11 @@ func Run(args []string) error {
 	failures := 0
 	warnings := 0
 
-	okIgnore, ignoreMsg := checkGitignore(scanRoot, inGit)
-	if okIgnore {
-		fmt.Printf("  %sOK%s    %s\n", c.Green, c.Reset, ignoreMsg)
+	isGitignored, ignoreMsg := checkGitignore(sigRoot, isGit)
+	if isGitignored {
+		ui.StatusOK(os.Stdout, ignoreMsg)
 	} else {
-		fmt.Printf("  %sWARN%s  %s\n", c.Yellow, c.Reset, ignoreMsg)
+		ui.StatusWarn(os.Stdout, ignoreMsg)
 		warnings++
 	}
 
@@ -352,7 +359,7 @@ func Run(args []string) error {
 	var leaks []leakFinding
 	scannedCount := 0
 
-	if staged {
+	if isStaged {
 		stagedFiles := gitStagedFiles(scanRoot)
 		for _, relPosix := range stagedFiles {
 			if isSensitivePath(relPosix) {
@@ -360,20 +367,20 @@ func Run(args []string) error {
 			}
 		}
 		if len(trackedSensitive) > 0 {
-			fmt.Printf("  %sFAIL%s  Sensitive file(s) staged for commit (%d):\n", c.Red, c.Reset, len(trackedSensitive))
+			ui.StatusFail(os.Stdout, fmt.Sprintf("Sensitive file(s) staged for commit (%d):", len(trackedSensitive)))
 			for _, rel := range trackedSensitive {
 				fmt.Printf("        - %s%s%s\n", c.Cyan, rel, c.Reset)
 			}
 			failures += len(trackedSensitive)
 		} else {
-			fmt.Printf("  %sOK%s    No sensitive files staged for commit\n", c.Green, c.Reset)
+			ui.StatusOK(os.Stdout, "No sensitive files staged for commit")
 		}
 
 		for _, relPosix := range stagedFiles {
 			leaks = append(leaks, scanStagedBlob(scanRoot, relPosix)...)
 		}
 		scannedCount = len(stagedFiles)
-	} else if inGit {
+	} else if isGit {
 		tracked := gitTrackedFiles(root)
 		for _, p := range tracked {
 			if isSensitivePath(p) {
@@ -385,36 +392,52 @@ func Run(args []string) error {
 			}
 		}
 		if len(trackedSensitive) > 0 {
-			fmt.Printf("  %sFAIL%s  Sensitive file(s) tracked by git (%d):\n", c.Red, c.Reset, len(trackedSensitive))
+			ui.StatusFail(os.Stdout, fmt.Sprintf("Sensitive file(s) tracked by git (%d):", len(trackedSensitive)))
 			for _, rel := range trackedSensitive {
 				fmt.Printf("        - %s%s%s\n", c.Cyan, rel, c.Reset)
 			}
 			failures += len(trackedSensitive)
 		} else {
-			fmt.Printf("  %sOK%s    No sensitive files tracked by git\n", c.Green, c.Reset)
+			ui.StatusOK(os.Stdout, "No sensitive files tracked by git")
 		}
 
 		for _, p := range tracked {
-			leaks = append(leaks, scanFile(p, root)...)
+			findings, scanErr := scanFile(p, root)
+			if scanErr != nil {
+				ui.StatusWarn(os.Stdout, scanErr.Error())
+				warnings++
+				continue
+			}
+			leaks = append(leaks, findings...)
 		}
 		scannedCount = len(tracked)
 	} else {
 		fmt.Printf("  %sNot a git repository; scanning working directory files%s\n", c.Dim, c.Reset)
-		candidates := walkProjectFiles(root)
+		candidates, walkWarnings := walkProjectFiles(root)
+		for _, w := range walkWarnings {
+			ui.StatusWarn(os.Stdout, w)
+			warnings++
+		}
 		for _, p := range candidates {
-			leaks = append(leaks, scanFile(p, root)...)
+			findings, scanErr := scanFile(p, root)
+			if scanErr != nil {
+				ui.StatusWarn(os.Stdout, scanErr.Error())
+				warnings++
+				continue
+			}
+			leaks = append(leaks, findings...)
 		}
 		scannedCount = len(candidates)
 	}
 
 	if len(leaks) > 0 {
-		fmt.Printf("  %sFAIL%s  Potential hardcoded secret(s) found (%d):\n", c.Red, c.Reset, len(leaks))
+		ui.StatusFail(os.Stdout, fmt.Sprintf("Potential hardcoded secret(s) found (%d):", len(leaks)))
 		for _, lk := range leaks {
 			fmt.Printf("        - %s%s:%d%s (%s)\n", c.Cyan, lk.Rel, lk.Line, c.Reset, lk.Label)
 		}
 		failures += len(leaks)
 	} else {
-		fmt.Printf("  %sOK%s    No hardcoded secrets detected (%d files scanned)\n", c.Green, c.Reset, scannedCount)
+		ui.StatusOK(os.Stdout, fmt.Sprintf("No hardcoded secrets detected (%d files scanned)", scannedCount))
 	}
 
 	fmt.Println("")
@@ -422,7 +445,7 @@ func Run(args []string) error {
 		fmt.Printf("%sSummary:%s %d issue(s), %d warning(s)\n", c.Red, c.Reset, failures, warnings)
 		var steps []string
 		if len(trackedSensitive) > 0 {
-			if staged {
+			if isStaged {
 				steps = append(steps, "git reset HEAD <file>    Unstage sensitive file")
 			} else {
 				steps = append(steps, "git rm --cached <file>   Untrack sensitive file without deleting it locally")

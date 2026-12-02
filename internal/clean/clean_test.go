@@ -1,85 +1,70 @@
 package clean
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
 )
 
-func assertExitCode(t *testing.T, err error, want int) {
-	t.Helper()
-	if want == 0 {
-		if err != nil {
-			t.Fatalf("expected nil error, got %v", err)
-		}
-		return
-	}
-	var exitErr *cli.ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != want {
-		t.Fatalf("expected exit code %d, got %v", want, err)
-	}
-}
-
 func TestRunHelpAndUnknownOption(t *testing.T) {
-	testutil.SilenceStdio(t)
-	t.Setenv("NO_COLOR", "1")
+	testutil.SetupEnv(t)
 
-	assertExitCode(t, Run([]string{"--help"}), 0)
-	assertExitCode(t, Run([]string{"--unknown"}), 2)
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"help", []string{"--help"}, 0},
+		{"unknown_flag", []string{"--unknown"}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testutil.AssertExitCode(t, Run(tc.args), tc.code)
+		})
+	}
 }
 
 func TestCleanPythonCachesRespectsSkipDirs(t *testing.T) {
 	home := t.TempDir()
-	mustWrite := func(rel string) string {
-		p := filepath.Join(home, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return p
+
+	files := []struct {
+		rel      string
+		wantKept bool
+	}{
+		{filepath.Join("proj", "__pycache__", "mod.cpython-312.pyc"), false},
+		{filepath.Join("proj", "old.pyc"), false},
+		{filepath.Join("proj", "app.py"), true},
+		{filepath.Join("proj", ".venv", "__pycache__", "keep.pyc"), true},
+		{filepath.Join("proj", "node_modules", "keep.pyc"), true},
+	}
+	for _, f := range files {
+		testutil.WriteFile(t, filepath.Join(home, f.rel), "x")
 	}
 
-	cacheFile := mustWrite(filepath.Join("proj", "__pycache__", "mod.cpython-312.pyc"))
-	loosePyc := mustWrite(filepath.Join("proj", "old.pyc"))
-	sourcePy := mustWrite(filepath.Join("proj", "app.py"))
-	venvPyc := mustWrite(filepath.Join("proj", ".venv", "__pycache__", "keep.pyc"))
-	nodePyc := mustWrite(filepath.Join("proj", "node_modules", "keep.pyc"))
-
-	cleanPythonCaches(home)
-
-	if _, err := os.Stat(filepath.Dir(cacheFile)); !os.IsNotExist(err) {
-		t.Fatal("expected __pycache__ directory to be removed")
+	if err := cleanPythonCaches(home); err != nil {
+		t.Fatalf("cleanPythonCaches failed: %v", err)
 	}
-	if _, err := os.Stat(loosePyc); !os.IsNotExist(err) {
-		t.Fatal("expected loose .pyc file to be removed")
-	}
-	for _, keep := range []string{sourcePy, venvPyc, nodePyc} {
-		if _, err := os.Stat(keep); err != nil {
-			t.Fatalf("expected %s to be preserved: %v", keep, err)
+
+	for _, f := range files {
+		full := filepath.Join(home, f.rel)
+		if f.wantKept {
+			testutil.AssertFileExists(t, full)
+		} else {
+			testutil.AssertFileNotExists(t, full)
 		}
 	}
+	testutil.AssertFileNotExists(t, filepath.Join(home, "proj", "__pycache__"))
 }
 
 func TestRemoveDirContentsKeepsParentDir(t *testing.T) {
 	dir := t.TempDir()
-	subFile := filepath.Join(dir, "sub", "item.txt")
-	if err := os.MkdirAll(filepath.Dir(subFile), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(subFile, []byte("data"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "top.txt"), []byte("data"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, filepath.Join(dir, "sub", "item.txt"), "data")
+	testutil.WriteFile(t, filepath.Join(dir, "top.txt"), "data")
 
-	removeDirContents(dir)
+	if err := removeDirContents(dir); err != nil {
+		t.Fatalf("removeDirContents failed: %v", err)
+	}
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -87,5 +72,49 @@ func TestRemoveDirContentsKeepsParentDir(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("expected empty dir, got %d entries", len(entries))
+	}
+}
+
+func TestPurgePipCacheRemovesExtraDirs(t *testing.T) {
+	t.Setenv("PATH", "")
+
+	dirA := filepath.Join(t.TempDir(), "pip-cache-a")
+	dirB := filepath.Join(t.TempDir(), "pip-cache-b")
+	for _, d := range []string{dirA, dirB} {
+		testutil.WriteFile(t, filepath.Join(d, "wheel.whl"), "x")
+	}
+
+	if err := purgePipCache("", dirA, dirB); err != nil {
+		t.Fatalf("purgePipCache failed: %v", err)
+	}
+
+	for _, d := range []string{dirA, dirB} {
+		testutil.AssertFileNotExists(t, d)
+	}
+}
+
+func TestCleanHelpersEdgeCases(t *testing.T) {
+	for _, blank := range []string{"", "   "} {
+		if err := cleanPythonCaches(blank); err == nil {
+			t.Fatalf("cleanPythonCaches(%q) expected error, got nil", blank)
+		}
+	}
+
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	if err := removeDirContents(missing); err != nil {
+		t.Fatalf("removeDirContents(missing) = %v, want nil", err)
+	}
+
+	regularFile := testutil.WriteFile(t, filepath.Join(t.TempDir(), "file.txt"), "data")
+	if err := removeDirContents(regularFile); err == nil {
+		t.Fatal("removeDirContents(file) expected error, got nil")
+	}
+
+	if err := removeCachePath(regularFile); err != nil {
+		t.Fatalf("removeCachePath(file) failed: %v", err)
+	}
+	testutil.AssertFileNotExists(t, regularFile)
+	if err := removeCachePath(missing); err != nil {
+		t.Fatalf("removeCachePath(missing) = %v, want nil", err)
 	}
 }

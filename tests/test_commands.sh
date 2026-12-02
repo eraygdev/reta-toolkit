@@ -3,7 +3,7 @@
 
 test_all_subcommands_support_help() {
     local name out
-    for name in init init-env env config hook update uninstall clean search check-secrets export adopt-makefile port completion shell-init doctor; do
+    for name in init init-env env config hook update uninstall clean search c adopt-makefile port completion shell-init doctor; do
         out=$(NO_COLOR=1 "$RETA_BIN" help "$name" 2>&1)
         if [ -z "$out" ]; then
             echo "    expected non-empty help output for $name"
@@ -12,15 +12,23 @@ test_all_subcommands_support_help() {
     done
 }
 
+test_internal_commands_blocked_for_direct_cli() {
+    unset RETA_INTERNAL
+    local spec cmd hint
+    for spec in "export:make export" "check-secrets:make check-secrets"; do
+        IFS=: read -r cmd hint <<<"$spec"
+        run_capture env NO_COLOR=1 "$RETA_BIN" "$cmd"
+        assert_eq "1" "$CAPTURED_RC" "direct 'reta $cmd' must fail"
+        assert_contains "$CAPTURED_OUT" "$hint"
+    done
+}
+
 test_hook_works_without_makefile_and_blocks_staged_secret() {
     command -v git >/dev/null 2>&1 || return 0
+    setup_fake_home
+    init_git_repo
+    write_retasign
 
-    mkdir -p fakehome
-    ln -sfn "$RETA_ROOT" fakehome/.reta
-
-    git init -q
-    git config user.email "test@example.com"
-    git config user.name "Test"
     echo ".env" > .gitignore
     echo "print('ok')" > app.py
     git add .gitignore app.py
@@ -32,10 +40,8 @@ test_hook_works_without_makefile_and_blocks_staged_secret() {
     status_out=$(HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" hook status)
     assert_contains "$status_out" "Active"
 
-    # Clean commit without a Makefile must succeed
     HOME="$PWD/fakehome" git commit -q -m "clean commit"
 
-    # Unstaged secret on disk must NOT block a clean staged file
     local p1="sk-proj-"
     local p2="abcdefghijklmnopqrstuvwxyz1234"
     echo "KEY = \"${p1}${p2}\"" > secret_unstaged.py
@@ -43,7 +49,6 @@ test_hook_works_without_makefile_and_blocks_staged_secret() {
     git add clean2.py
     HOME="$PWD/fakehome" git commit -q -m "clean staged commit"
 
-    # Staged secret MUST be blocked
     git add secret_unstaged.py
     assert_exit_code 1 env HOME="$PWD/fakehome" git commit -q -m "should fail"
 
@@ -53,7 +58,7 @@ test_hook_works_without_makefile_and_blocks_staged_secret() {
 
 test_search_filters_dead_dirs_and_jumps() {
     mkdir -p fakehome valid_proj not_a_proj deleted_proj
-    echo "RETA*rid111111111111r" > valid_proj/.retasign
+    write_retasign valid_proj
     rmdir deleted_proj
 
     mkdir -p fakehome/.config/reta
@@ -67,10 +72,7 @@ EOF
     out=$(printf "n\n" | HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" search valid_proj)
     assert_contains "$out" "Jumping to"
     assert_file_exists fakehome/.cache/reta/last_path
-
-    local jumped
-    jumped=$(cat fakehome/.cache/reta/last_path)
-    assert_eq "$PWD/valid_proj" "$jumped"
+    assert_eq "$PWD/valid_proj" "$(cat fakehome/.cache/reta/last_path)"
 
     local reg
     reg=$(cat fakehome/.config/reta/projects.txt)
@@ -80,22 +82,19 @@ EOF
 }
 
 test_search_prompts_to_add_missing_signature() {
-    mkdir -p fakehome missing_sig_proj
-    mkdir -p fakehome/.config/reta
+    mkdir -p fakehome missing_sig_proj fakehome/.config/reta
     echo "$PWD/missing_sig_proj" > fakehome/.config/reta/projects.txt
 
     printf "y\nq\n" | HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" search >/dev/null 2>&1
     assert_file_exists missing_sig_proj/.retasign
-    local reg
-    reg=$(cat fakehome/.config/reta/projects.txt)
-    assert_contains "$reg" "missing_sig_proj"
+    assert_contains "$(cat fakehome/.config/reta/projects.txt)" "missing_sig_proj"
 }
 
 test_search_discovers_depth_and_handles_name_collision() {
     mkdir -p fakehome/a/b/c/d/deep_proj fakehome/team1/app fakehome/team2/app
-    echo "RETA*rid222222222222r" > fakehome/team1/app/.retasign
-    echo "RETA*rid333333333333r" > fakehome/team2/app/.retasign
-    echo "RETA*rid444444444444r" > fakehome/a/b/c/d/deep_proj/.retasign
+    write_retasign fakehome/team1/app "RETA*rid222222222222r"
+    write_retasign fakehome/team2/app "RETA*rid333333333333r"
+    write_retasign fakehome/a/b/c/d/deep_proj "RETA*rid444444444444r"
 
     local list_out
     list_out=$(printf "q\n" | HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" search 2>&1)
@@ -104,22 +103,19 @@ test_search_discovers_depth_and_handles_name_collision() {
     assert_not_contains "$list_out" "deep_proj"
     assert_contains "$list_out" "reta config search-depth"
 
-    # Exact name collision picks the first match
-    local jump_out jumped
+    local jump_out
     jump_out=$(HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" search app)
     assert_contains "$jump_out" "Jumping to"
-    jumped=$(cat fakehome/.cache/reta/last_path)
-    assert_eq "$PWD/fakehome/team1/app" "$jumped"
+    assert_eq "$PWD/fakehome/team1/app" "$(cat fakehome/.cache/reta/last_path)"
 
-    # Increasing search-depth to 5 discovers deep_proj
     HOME="$PWD/fakehome" "$RETA_BIN" config search-depth 5 >/dev/null
     jump_out=$(HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" search deep_proj)
     assert_contains "$jump_out" "Jumping to"
-    jumped=$(cat fakehome/.cache/reta/last_path)
-    assert_eq "$PWD/fakehome/a/b/c/d/deep_proj" "$jumped"
+    assert_eq "$PWD/fakehome/a/b/c/d/deep_proj" "$(cat fakehome/.cache/reta/last_path)"
 }
 
 test_init_env_non_tty_handles_empty_keys() {
+    write_retasign
     cat > .env.example <<'EOF'
 APP_KEY=GENERATE_SECRET # auto
 EMPTY_KEY=
@@ -138,12 +134,9 @@ EOF
 
 test_doctor_runs_without_installed_home_reta() {
     mkdir -p fakehome
-    local out
-    set +e
-    out=$(HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" doctor 2>&1)
-    set -e
-    assert_contains "$out" "Summary:"
-    assert_contains "$out" "~/.reta missing"
+    run_capture env HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" doctor
+    assert_contains "$CAPTURED_OUT" "Summary:"
+    assert_contains "$CAPTURED_OUT" "~/.reta missing"
 }
 
 test_uninstall_cleans_symlinks_and_completions() {
@@ -154,65 +147,52 @@ test_uninstall_cleans_symlinks_and_completions() {
     touch fakehome/.zfunc/_reta
 
     HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" uninstall -y >/dev/null
-    assert_file_not_exists fakehome/.local/bin/reta
-    assert_file_not_exists fakehome/.local/share/bash-completion/completions/reta
-    assert_file_not_exists fakehome/.zfunc/_reta
-    assert_file_not_exists fakehome/.reta
+    for p in fakehome/.local/bin/reta fakehome/.local/share/bash-completion/completions/reta fakehome/.zfunc/_reta fakehome/.reta; do
+        assert_file_not_exists "$p"
+    done
 }
 
 test_hook_and_makefile_report_not_installed() {
     if command -v git >/dev/null 2>&1; then
-        mkdir -p fakehome
-        ln -sfn "$RETA_ROOT" fakehome/.reta
-
-        git init -q
-        git config user.email "test@example.com"
-        git config user.name "Test"
+        setup_fake_home
+        init_git_repo
+        write_retasign
         echo "print('ok')" > app.py
         git add app.py
 
         HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" hook install >/dev/null
         rm -f fakehome/.reta
 
-        local git_dir clean_path hook_out hook_rc
+        local git_dir clean_path
         git_dir="$(dirname "$(command -v git)")"
         clean_path="${git_dir}:/usr/bin:/bin"
-        set +e
-        hook_out=$(PATH="$clean_path" HOME="$PWD/fakehome" git commit -q -m "should fail" 2>&1)
-        hook_rc=$?
-        set -e
+        run_capture env PATH="$clean_path" HOME="$PWD/fakehome" git commit -q -m "should fail"
 
-        assert_eq "1" "$hook_rc" "pre-commit should fail when ~/.reta is missing"
-        assert_contains "$hook_out" "reta toolkit is not installed."
-        assert_contains "$hook_out" "git clone https://github.com/eraygdev/reta-toolkit.git ~/.reta && ~/.reta/install.sh"
+        assert_eq "1" "$CAPTURED_RC" "pre-commit should fail when ~/.reta is missing"
+        assert_contains "$CAPTURED_OUT" "reta toolkit is not installed."
+        assert_contains "$CAPTURED_OUT" "git clone https://github.com/eraygdev/reta-toolkit.git ~/.reta && ~/.reta/install.sh"
     fi
 
     if command -v make >/dev/null 2>&1; then
         mkdir -p fakehome_mk
         cp "$RETA_ROOT/templates/Makefile" Makefile
 
-        local mk_out mk_rc
-        set +e
-        mk_out=$(HOME="$PWD/fakehome_mk" make help 2>&1)
-        mk_rc=$?
-        set -e
-
-        if [ "$mk_rc" -eq 0 ]; then
+        run_capture env HOME="$PWD/fakehome_mk" make help
+        if [ "$CAPTURED_RC" -eq 0 ]; then
             echo "    expected make to fail when ~/.reta is missing"
             return 1
         fi
-        assert_contains "$mk_out" "reta toolkit is not installed."
-        assert_contains "$mk_out" "git clone https://github.com/eraygdev/reta-toolkit.git ~/.reta && ~/.reta/install.sh"
+        assert_contains "$CAPTURED_OUT" "reta toolkit is not installed."
+        assert_contains "$CAPTURED_OUT" "git clone https://github.com/eraygdev/reta-toolkit.git ~/.reta && ~/.reta/install.sh"
     fi
 }
 
 test_hook_works_from_git_subdirectory() {
     command -v git >/dev/null 2>&1 || return 0
-
-    mkdir -p fakehome sub/nested
-    ln -sfn "$RETA_ROOT" fakehome/.reta
-
+    setup_fake_home
+    mkdir -p sub/nested
     git init -q
+    write_retasign
     (
         cd sub/nested
         HOME="$PWD/../../fakehome" NO_COLOR=1 "$RETA_BIN" hook install >/dev/null
@@ -226,9 +206,7 @@ test_hook_works_from_git_subdirectory() {
 
 test_next_macro_prints_steps_and_respects_hints() {
     command -v make >/dev/null 2>&1 || return 0
-
-    mkdir -p fakehome
-    ln -sfn "$RETA_ROOT" fakehome/.reta
+    setup_fake_home
 
     cat > Makefile <<'EOF'
 RETA_BASE := $(HOME)/.reta/lib/base.mk
@@ -241,27 +219,27 @@ demo:
 	@$(NEXT)
 EOF
 
-    local out
+    local out suppressed
     out=$(HOME="$PWD/fakehome" NO_COLOR=1 make demo)
     assert_contains "$out" "Demo finished."
     assert_contains "$out" "Next steps:"
     assert_contains "$out" "make test          Run the test suite"
     assert_contains "$out" "git status -sb     Review status"
 
-    local suppressed
     suppressed=$(HOME="$PWD/fakehome" RETA_HINTS=off NO_COLOR=1 make demo)
     assert_contains "$suppressed" "Demo finished."
     assert_not_contains "$suppressed" "Next steps:"
 }
 
 test_hidden_commands_not_in_reta_help() {
-    local out
+    local out hidden visible
     out=$(NO_COLOR=1 "$RETA_BIN" help)
-    assert_not_contains "$out" "  check-secrets  "
-    assert_not_contains "$out" "  export  "
-    assert_not_contains "$out" "  hint  "
-    assert_contains "$out" "  init  "
-    assert_contains "$out" "  clean  "
+    for hidden in "  check-secrets  " "  export  " "  hint  "; do
+        assert_not_contains "$out" "$hidden"
+    done
+    for visible in "  init  " "  clean  "; do
+        assert_contains "$out" "$visible"
+    done
 }
 
 test_shared_test_library_runs() {
@@ -284,10 +262,152 @@ EOF
     assert_contains "$out" "1 passed"
 }
 
+test_shared_test_library_respects_force_and_no_color() {
+    cat > test_color.sh <<'EOF'
+#!/usr/bin/env bash
+source "$RETA_ROOT/lib/test.sh"
+
+test_pass() {
+    assert_eq "1" "1"
+}
+
+run_test "color check" test_pass
+report
+EOF
+
+    local forced disabled
+    forced=$(NO_COLOR="" FORCE_COLOR=1 bash test_color.sh)
+    assert_contains "$forced" $'\033[32m'
+
+    disabled=$(NO_COLOR=1 FORCE_COLOR=1 bash test_color.sh)
+    assert_not_contains "$disabled" $'\033[32m'
+}
+
+test_lazy_template_version_warning_on_reta_and_make() {
+    setup_fake_home
+
+    printf "RETA*rid123456789012r\ntemplate=0.1.0\n" > .retasign
+    cat > Makefile <<'EOF'
+RETA_BASE := $(HOME)/.reta/lib/base.mk
+include $(RETA_BASE)
+
+hi:  ## Say hello
+	@echo "HI_OK"
+EOF
+
+    local reta_err
+    reta_err=$(HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" env check 2>&1 >/dev/null || true)
+    assert_contains "$reta_err" "Note: Project template is v0.1.0"
+    assert_contains "$reta_err" "reta init --update"
+
+    if command -v make >/dev/null 2>&1; then
+        local mk_out mk_err
+        mk_err=$(mktemp)
+        mk_out=$(HOME="$PWD/fakehome" NO_COLOR=1 make --no-print-directory hi 2>"$mk_err")
+        assert_eq "HI_OK" "$mk_out" "make stdout must stay clean"
+        assert_contains "$(cat "$mk_err")" "Note: Project template is v0.1.0"
+        rm -f "$mk_err"
+    fi
+
+    HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" init . --update --no-backup >/dev/null
+    local clean_err
+    clean_err=$(HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" doctor 2>&1 >/dev/null || true)
+    assert_not_contains "$clean_err" "Note: Project template is"
+}
+
+test_base_mk_overrides_suppress_make_warnings() {
+    command -v make >/dev/null 2>&1 || return 0
+    setup_fake_home
+
+    cat > Makefile <<'EOF'
+RETA_BASE := $(HOME)/.reta/lib/base.mk
+include $(RETA_BASE)
+
+clean-docker:  ## Custom docker cleanup
+	@echo "CUSTOM_CLEAN_DOCKER"
+
+check:  ## Custom check
+	@echo "CUSTOM_CHECK"
+
+test:  ## Custom test
+	@echo "CUSTOM_TEST"
+EOF
+
+    local err_file out help_out
+    err_file=$(mktemp)
+    out=$(HOME="$PWD/fakehome" NO_COLOR=1 make --no-print-directory clean-docker check test 2>"$err_file")
+    assert_eq "" "$(cat "$err_file")" "overriding base.mk targets must not emit make warnings"
+    rm -f "$err_file"
+
+    for item in "CUSTOM_CLEAN_DOCKER" "CUSTOM_CHECK" "CUSTOM_TEST"; do
+        assert_contains "$out" "$item"
+    done
+
+    help_out=$(HOME="$PWD/fakehome" NO_COLOR=1 make --no-print-directory help)
+    assert_not_contains "$help_out" "Safe docker prune"
+    for item in "Custom docker cleanup" "Custom check" "Custom test"; do
+        assert_contains "$help_out" "$item"
+    done
+}
+
+test_check_sh_fails_when_no_tools_available() {
+    local bash_bin
+    bash_bin="$(command -v bash)"
+    run_capture env PATH="/nonexistent" NO_COLOR=1 "$bash_bin" "$RETA_ROOT/lib/check.sh" --test-cmd nonexistent-pytest
+    assert_eq "1" "$CAPTURED_RC" "check.sh must fail when no checks or tests can run"
+    assert_contains "$CAPTURED_OUT" "No checks or tests could run"
+    assert_not_contains "$CAPTURED_OUT" "All checks passed."
+}
+
+test_clip_set_show_list_rm() {
+    mkdir -p fakehome
+    echo "Initial prompt v1" > prompt.txt
+
+    HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" c set "test"="Write unit tests" --desc "Unit test prompt" >/dev/null
+    HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" c set filep --file prompt.txt >/dev/null
+    HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" c desc filep "Live file prompt" >/dev/null
+
+    local bad_name
+    for bad_name in "too_long_prompt_name" "export" "exports"; do
+        assert_exit_code 2 env HOME="$PWD/fakehome" "$RETA_BIN" c set "${bad_name}=blocked"
+    done
+
+    local list_out verbose_out desc_out show_out
+    list_out=$(HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" c list)
+    for item in "test" "filep" "Unit test prompt" "Live file prompt"; do
+        assert_contains "$list_out" "$item"
+    done
+    assert_not_contains "$list_out" "[file]"
+
+    verbose_out=$(HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" c list -v)
+    assert_contains "$verbose_out" "[file]"
+    assert_contains "$verbose_out" "prompt.txt"
+
+    desc_out=$(HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" c desc)
+    assert_contains "$desc_out" "Unit test prompt"
+    assert_not_contains "$desc_out" "[file]"
+
+    show_out=$(HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" c show test)
+    assert_eq "Write unit tests" "$show_out"
+
+    echo "Updated prompt v2" > prompt.txt
+    show_out=$(HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" c show filep)
+    assert_eq "Updated prompt v2" "$show_out"
+
+    HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" c rm test >/dev/null
+    assert_exit_code 1 env HOME="$PWD/fakehome" "$RETA_BIN" c show test
+}
+
+run_test "base.mk overrides emit no make warnings"         test_base_mk_overrides_suppress_make_warnings
+run_test "check.sh fails when no checks can run"           test_check_sh_fails_when_no_tools_available
+run_test "lazy template check warns on outdated .retasign" test_lazy_template_version_warning_on_reta_and_make
 run_test "make NEXT macro prints steps and respects hints" test_next_macro_prints_steps_and_respects_hints
 run_test "hidden commands are omitted from reta help"      test_hidden_commands_not_in_reta_help
 run_test "lib/test.sh harness executes and reports"        test_shared_test_library_runs
+run_test "lib/test.sh respects FORCE_COLOR and NO_COLOR"    test_shared_test_library_respects_force_and_no_color
 run_test "all subcommands support --help"                test_all_subcommands_support_help
+run_test "internal commands blocked for direct CLI"      test_internal_commands_blocked_for_direct_cli
+run_test "reta c manages inline & live file prompts"     test_clip_set_show_list_rm
 run_test "reta hook works without Makefile (staged)"     test_hook_works_without_makefile_and_blocks_staged_secret
 run_test "hook and Makefile report missing reta"         test_hook_and_makefile_report_not_installed
 run_test "reta hook works from git subdirectory"         test_hook_works_from_git_subdirectory

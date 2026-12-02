@@ -12,36 +12,39 @@
 [![Linux Downloads](https://img.shields.io/github/downloads/eraygdev/reta-toolkit/latest/reta-linux-amd64?label=linux%20downloads)](https://github.com/eraygdev/reta-toolkit/releases)
 [![macOS Downloads](https://img.shields.io/github/downloads/eraygdev/reta-toolkit/latest/reta-darwin-amd64?label=macos%20downloads)](https://github.com/eraygdev/reta-toolkit/releases)
 [![Windows Downloads](https://img.shields.io/github/downloads/eraygdev/reta-toolkit/latest/reta-windows-amd64.exe?label=windows%20downloads)](https://github.com/eraygdev/reta-toolkit/releases)
+![Views](https://api.visitorbadge.io/api/visitors?path=eraygdev%2Freta-toolkit&label=Views&labelColor=%2324292e&countColor=%230969da&style=flat)
 
 ---
 
 ## Overview
 
-`reta` is a single-binary developer toolkit that consolidates the repetitive tasks every project needs: scaffolding consistent repo templates, generating `.env` files with auto-filled secrets, sharing common GNU `make` targets across projects via `base.mk`, scanning for secret leaks, managing local ports, cleaning system caches, and packaging source code for LLM context.
+`reta` is a single-binary developer toolkit that consolidates the repetitive tasks every project needs: scaffolding consistent repo templates, generating `.env` files with auto-filled secrets, sharing common GNU `make` targets and quality/test helpers across projects via `lib/`, scanning for secret leaks, managing local ports, cleaning system caches, and packaging source code for LLM context.
 
-Compiled with `CGO_ENABLED=0` and embedded templates/Makefiles, `reta` runs natively across **Linux, macOS, and Windows** without external Python or shell-script runtime dependencies.
+Compiled with `CGO_ENABLED=0` and embedded templates/Make/script assets, `reta` runs natively across **Linux, macOS, and Windows** without external Python or shell-script runtime dependencies for core CLI commands.
 
 ## Architecture
 
-`cmd/reta` parses subcommands and routes execution to focused packages under `internal/`, while `assets.go` embeds `VERSION`, `templates/`, and `lib/base.mk` directly into the compiled binary so `init` and `doctor --fix` work anywhere.
+`cmd/reta` parses subcommands and routes execution to focused packages under `internal/`, while `assets.go` embeds `VERSION`, `templates/`, `lib/base.mk`, `lib/test.sh`, and `lib/check.sh` directly into the compiled binary so `init` and `doctor --fix` work anywhere.
 
 ```text
 [reta CLI / rcd shell hook] ──▶ [cmd/reta dispatcher] ──▶ [internal/* packages]
                                         │
                                         ▼
-                       [Embedded assets (VERSION, templates/, lib/base.mk)]
+             [Embedded assets (VERSION, templates/, lib/{base.mk,test.sh,check.sh})]
 ```
 
 ## Features
 
-- **Zero-dependency cross-platform binary** — embeds templates and `lib/base.mk` directly into the Go binary.
-- **Project scaffolding & Makefile adoption** — `reta init` scaffolds project templates and writes a `.retasign` project signature; `reta adopt-makefile` (or `reta init --convert`) migrates legacy `Makefile`s to `base.mk` with automatic backups.
-- **Secret generation & env management** — `reta init-env` resolves `GENERATE_SECRET` (32-byte hex) and `AUTO_HASH` (bcrypt) markers; `reta env check|list|diff|sync` inspects, masks, diffs, and syncs keys against `.env.example`.
-- **Leak & pre-commit protection** — `reta check-secrets` and `reta hook install` detect tracked `.env` files, private keys, and hardcoded API tokens in working trees or staged git changes.
-- **AI context exporter** — `reta export` packages source code into markdown with `.exportignore` filtering and ChatGPT, Gemini, and Claude token estimates.
+- **Zero-dependency cross-platform binary** — embeds `templates/`, `lib/base.mk`, `lib/test.sh`, and `lib/check.sh` directly into the Go binary.
+- **Project scaffolding & Makefile adoption** — `reta init` scaffolds project templates and writes a `.retasign` project signature; `reta adopt-makefile` (or `reta init --convert`) migrates legacy `Makefile`s to `base.mk` with automatic backups; `reta init --update` refreshes managed blocks, `.retasign`, `.exportignore` sections, and changed agent files.
+- **Secret generation & env management** — `reta init-env` resolves `GENERATE_SECRET` (32-byte / 64-char hex), `AUTO_HASH` (bcrypt), and empty interactive prompts; `reta env check|list|diff|sync` inspects, masks, diffs, and syncs keys against `.env.example`.
+- **Leak & pre-commit protection** — `make check-secrets` and `reta hook install` detect tracked/staged `.env` files, private keys, and hardcoded API tokens in working trees or staged git changes.
+- **Shared quality & test runners** — `lib/base.mk` provides `make check` and `make test` backed by `lib/check.sh` (Docker-aware `ruff`, `mypy`, and `TEST_CMD`) and `lib/test.sh` for Bash test suites.
+- **AI context exporter** — `make export`, `make export-code`, and `make export-c` package source code into markdown with `.exportignore` (`# DETAILED` / `# HIDDEN`) filtering, token estimates, and clipboard file copy.
+- **Reusable prompt & export clipboard (`reta c` / `reta copy`)** — store inline prompts, `--stdin` text, or live file paths and copy prompts or `exports/` files directly to the system clipboard across Linux, macOS, and Windows.
 - **Project search & jump** — `reta search` and the `rcd` shell function discover `.retasign` projects recursively and jump between directories.
 - **Port & Docker manager** — `reta port list|kill|docker` inspects listening sockets across Linux (`ss`/`lsof`), macOS (`lsof`), and Windows (`netstat`/`tasklist`) and stops processes or containers safely.
-- **System cleanup & diagnostics** — `reta clean` reclaims OS/developer caches with before/after summaries; `reta doctor --fix` verifies paths, shell hooks, and repairs `~/.reta/lib/base.mk`.
+- **System cleanup & diagnostics** — `reta clean` reclaims OS/developer caches with before/after summaries; `reta doctor --fix` verifies paths, shell hooks, and repairs `~/.reta/lib/{base.mk,test.sh,check.sh}`.
 
 ## Tech Stack
 
@@ -49,7 +52,7 @@ Compiled with `CGO_ENABLED=0` and embedded templates/Makefiles, `reta` runs nati
 | --- | --- |
 | Language | Go 1.26+ |
 | Dependencies | `golang.org/x/crypto` (bcrypt), `golang.org/x/term`, `golang.org/x/sys` |
-| Shared Task Runner | GNU Make (`lib/base.mk`) |
+| Shared Task Runner | GNU Make (`lib/base.mk`) & Bash (`lib/check.sh`, `lib/test.sh`) |
 | Shell Integration | Bash, Zsh, PowerShell |
 | Testing | Go `testing`, Bash test suite (`tests/run.sh`), PowerShell (`tests/test_windows.ps1`) |
 | CI / Releases | GitHub Actions (`test.yml`, `release.yml`) |
@@ -127,17 +130,18 @@ reta --version     # Show current version
 
 ```bash
 mkdir my-new-project && cd my-new-project
-reta init          # Copies templates and writes .retasign
+reta init          # Copies templates and writes .retasign (with template version)
 reta init-env      # Generates .env from .env.example
 reta hook install  # Optional: install git pre-commit secret scanner
-make help          # List shared base.mk targets and project targets
+make help          # List shared base.mk targets (including check/test) and project targets
 ```
 
-Convert an existing `Makefile` to use `~/.reta/lib/base.mk`:
+Convert or refresh an existing `Makefile` using `~/.reta/lib/base.mk`:
 
 ```bash
 reta adopt-makefile             # Converts Makefile in-place (creates Makefile.bak)
 reta init --convert             # Scaffolds missing templates and converts Makefile
+reta init --update              # Refreshes Makefile block, .retasign, .exportignore sections, and changed agent file
 ```
 
 #### Inspect and Sync Environment Files
@@ -155,7 +159,7 @@ reta env sync            # Append missing keys from .env.example into .env
 ```bash
 rcd                # Interactive project selector (requires shell-init)
 rcd myapp          # Jump directly to matching project
-reta search        # List/select projects directly
+reta search        # List/select projects directly (--register caches current dir)
 ```
 
 #### Manage Running Ports & Containers
@@ -168,22 +172,42 @@ reta port kill 8000      # Stop process or Docker container on port 8000
 reta port docker         # List running Docker containers with uptime and ports
 ```
 
+#### Save & Copy Reusable Prompts
+
+```bash
+reta c set "test"="Write unit tests for this module"   # Save inline prompt
+reta c set review --file ~/prompts/review.md --desc "Code review checklist"
+reta c set notes --stdin                               # Read multi-line prompt from stdin
+reta c desc review "Updated description"               # Set or update description
+reta c desc                                            # List names and descriptions only
+reta c test                                            # Copy prompt or live file to clipboard
+reta c --file ./notes.md                               # One-off copy file without saving
+reta c export                                          # Copy project_export.md as a clipboard file (-t for text)
+reta c exports                                         # Copy all files in exports/ as separate clipboard files
+reta c                                                 # Interactive prompt selector (-v shows paths)
+reta c list                                            # List saved prompts (-v / --verbose for paths)
+reta c show test                                       # Print prompt content to stdout
+reta c rm test                                         # Delete saved prompt
+```
+
 #### Export AI Context, Scan Secrets & System Cleanup
 
 ```bash
-reta export                    # Export source files to exports/project_export.md
-reta export -r ./src --dir .   # Export ./src to ./project_export.md
-reta export --clean-exports    # Clean all files inside exports/ with confirmation
-reta check-secrets             # Scan repo for tracked .env files and leaked keys
-reta check-secrets --staged    # Scan only git staged changes
+make export                    # Export source files to exports/project_export.md (requires .retasign)
+make export-c                  # Export source files and copy project_export.md to clipboard
+make export-code               # Export source code only (excludes tests and README/docs)
+make export-code-c             # Export source code only and copy project_export.md to clipboard
+make export SRC=./src DIR=.    # Export ./src to ./project_export.md
+make clean-exports             # Clean all files inside exports/ with confirmation
+make check-secrets             # Scan repo for tracked .env files and leaked keys (requires .retasign)
 reta clean                     # Safe OS/developer cache cleanup with disk/RAM summary
 ```
 
 #### Update, Repair & Uninstall
 
 ```bash
-reta doctor --fix  # Verify installation and repair ~/.reta/lib/base.mk
-reta update        # Pull latest changes (git install) or update release binary
+reta doctor --fix  # Verify installation and repair ~/.reta/lib/{base.mk,test.sh,check.sh}
+reta update        # Pull latest changes (git install) or update release binary (--binary/--pull/--local)
 reta uninstall     # Remove binary/symlinks and optionally ~/.reta
 ```
 
@@ -191,27 +215,34 @@ reta uninstall     # Remove binary/symlinks and optionally ~/.reta
 
 ```text
 reta-toolkit/
-├── assets.go               # Embedded VERSION, templates/, and lib/base.mk
+├── assets.go               # Embedded VERSION, templates/, and lib/ assets
 ├── cmd/reta/               # CLI entrypoint and command registry
 ├── internal/
 │   ├── adopt/              # Makefile parser and converter (dynamic target matrix)
 │   ├── clean/              # Cross-platform system cleanup
 │   ├── cli/                # Flag parser and exit-code error helpers
+│   ├── clip/               # Cross-platform prompt & file clipboard manager (`reta c`)
 │   ├── config/             # Persistent settings manager
 │   ├── doctor/             # Installation health check and auto-fix
 │   ├── envfile/            # init-env and env check/list/diff/sync
 │   ├── exporter/           # AI context markdown exporter and token estimator
+│   ├── fsutil/             # Shared file, text, and .gitignore helpers
+│   ├── hint/               # Makefile target next-step hint reader
 │   ├── hook/               # Git pre-commit hook manager
 │   ├── lifecycle/          # Self-update and uninstall workflows
+│   ├── paths/              # Centralized config, cache, and path helpers
 │   ├── port/               # Cross-platform port & Docker manager
 │   ├── projectinit/        # Project scaffolding (`reta init`)
 │   ├── retasign/           # `.retasign` project signature helpers
 │   ├── search/             # Project discovery and jump cache
 │   ├── secrets/            # Hardcoded secret and `.env` scanner
 │   ├── shell/              # Bash, Zsh, and PowerShell completion & `rcd`
-│   ├── testutil/           # Shared stdio capture helpers for tests
+│   ├── testutil/           # Shared test fixtures, stdio capture, and assertion helpers
 │   └── ui/                 # Terminal palette, prompts, and hints
-├── lib/base.mk             # Shared GNU Make targets
+├── lib/
+│   ├── base.mk             # Shared GNU Make targets
+│   ├── check.sh            # Docker-aware quality & test runner (ruff, mypy, TEST_CMD)
+│   └── test.sh             # Zero-dependency Bash assertion & test harness
 ├── scripts/                # Prebuilt release installers (install.sh, install.ps1)
 ├── templates/              # Embedded project templates
 ├── tests/                  # Automated integration tests (Bash & PowerShell)
@@ -237,11 +268,12 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o reta ./cmd/reta
 
 ## Testing
 
-Run Go unit tests and Unix CLI integration suites:
+Run formatting, `go vet`, Go unit tests, and Unix CLI integration suites:
 
 ```bash
-go test -v ./...
-./tests/run.sh
+make check          # Runs gofmt check, go vet, and tests/run.sh (Go unit + Bash tests)
+go test -v ./...    # Run Go unit tests directly
+./tests/run.sh      # Build binary and run Go unit + Bash integration tests
 ```
 
 Run the Windows PowerShell runtime suite:

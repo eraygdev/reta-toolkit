@@ -1,6 +1,7 @@
 package port
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
@@ -8,7 +9,8 @@ import (
 
 func TestPortClassAndValidation(t *testing.T) {
 	testutil.SilenceStdio(t)
-	cases := []struct {
+
+	classCases := []struct {
 		port string
 		pid  string
 		want string
@@ -21,26 +23,49 @@ func TestPortClassAndValidation(t *testing.T) {
 		{"8000", "1234", "user"},
 		{"3000", "-", "user"},
 	}
-	for _, tc := range cases {
-		if got := portClass(tc.port, tc.pid); got != tc.want {
-			t.Fatalf("portClass(%q, %q) = %q, want %q", tc.port, tc.pid, got, tc.want)
-		}
+	for _, tc := range classCases {
+		t.Run("portClass/"+tc.port+"_"+tc.pid, func(t *testing.T) {
+			if got := portClass(tc.port, tc.pid); got != tc.want {
+				t.Fatalf("portClass(%q, %q) = %q, want %q", tc.port, tc.pid, got, tc.want)
+			}
+		})
 	}
 
-	if !validatePort("1") || !validatePort("8080") || !validatePort("65535") {
-		t.Fatal("expected valid ports to pass")
+	validateCases := []struct {
+		port string
+		want bool
+	}{
+		{"1", true},
+		{"8080", true},
+		{"65535", true},
+		{"0", false},
+		{"65536", false},
+		{"-1", false},
+		{"abc", false},
 	}
-	if validatePort("0") || validatePort("65536") || validatePort("-1") || validatePort("abc") {
-		t.Fatal("expected invalid ports to fail")
+	for _, tc := range validateCases {
+		t.Run("validatePort/"+tc.port, func(t *testing.T) {
+			if got := validatePort(tc.port) == nil; got != tc.want {
+				t.Fatalf("validatePort(%q) valid = %v, want %v", tc.port, got, tc.want)
+			}
+		})
 	}
 }
 
 func TestServiceNameForWellKnownPorts(t *testing.T) {
-	if got := serviceNameFor("5432"); got != "postgres" {
-		t.Fatalf("serviceNameFor(5432) = %q, want postgres", got)
+	cases := []struct {
+		port string
+		want string
+	}{
+		{"5432", "postgres"},
+		{"6379", "redis"},
 	}
-	if got := serviceNameFor("6379"); got != "redis" {
-		t.Fatalf("serviceNameFor(6379) = %q, want redis", got)
+	for _, tc := range cases {
+		t.Run(tc.port, func(t *testing.T) {
+			if got := serviceNameFor(tc.port); got != tc.want {
+				t.Fatalf("serviceNameFor(%s) = %q, want %q", tc.port, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -56,11 +81,122 @@ func TestParseDockerPortMappingsIgnoresUDP(t *testing.T) {
 }
 
 func TestRunHelpAndUnknownSubcommand(t *testing.T) {
-	testutil.SilenceStdio(t)
-	if err := Run([]string{"--help"}); err != nil {
-		t.Fatalf("Run(--help) = %v, want nil", err)
+	testutil.SetupEnv(t)
+
+	cases := []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"nil_args", nil, 0},
+		{"help_cmd", []string{"help"}, 0},
+		{"help_long", []string{"--help"}, 0},
+		{"help_short", []string{"-h"}, 0},
+		{"invalid_subcmd", []string{"invalid-subcmd"}, 1},
+		{"list_out_of_range", []string{"list", "99999"}, 1},
+		{"list_non_numeric", []string{"list", "abc"}, 1},
+		{"kill_zero", []string{"kill", "0"}, 1},
 	}
-	if err := Run([]string{"invalid-subcmd"}); err == nil {
-		t.Fatal("expected error for invalid-subcmd")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			testutil.AssertExitCode(t, Run(tc.args), tc.code)
+		})
+	}
+}
+
+func TestBuildKillPlan(t *testing.T) {
+	ordered := []portEntry{
+		{Port: "5432", Command: "postgres", PID: "110", Addr: "127.0.0.1:5432"},
+		{Port: "8080", Command: "web-api", PID: "docker", Addr: "0.0.0.0:8080"},
+		{Port: "3000", Command: "node", PID: "4120", Addr: "127.0.0.1:3000"},
+		{Port: "9090", Command: "-", PID: "-", Addr: "127.0.0.1:9090"},
+	}
+
+	cases := []struct {
+		name   string
+		choice string
+		want   killPlan
+	}{
+		{
+			name:   "index_port_dedup_and_unknown",
+			choice: "1, 3000 5432 999",
+			want: killPlan{
+				pids:     []string{"110", "4120"},
+				risky:    []string{"5432"},
+				notFound: []string{"999"},
+				report: []string{
+					"port 5432 -> PID 110 (postgres)",
+					"port 3000 -> PID 4120 (node)",
+				},
+			},
+		},
+		{
+			name:   "docker_and_hidden_pid",
+			choice: "2 9090",
+			want: killPlan{
+				dockerNames: []string{"web-api"},
+				report: []string{
+					"port 8080 -> docker container web-api",
+					"port 9090 -> no PID visible (elevated privileges may be needed)",
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := buildKillPlan(tc.choice, ordered)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("buildKillPlan(%q) = %+v, want %+v", tc.choice, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParsePositivePID(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want int
+		ok   bool
+	}{
+		{"123", 123, true},
+		{"0", 0, false},
+		{"-1", 0, false},
+		{"-42", 0, false},
+		{"abc", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := parsePositivePID(tc.raw)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("parsePositivePID(%q) = (%d, %v), want (%d, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestGroupPortsFormatEntryAndKillPlanDuplicates(t *testing.T) {
+	entries := []portEntry{
+		{Port: "80", Command: "nginx", PID: "10", Addr: "0.0.0.0:80"},
+		{Port: "8080", Command: "web", PID: "docker", Addr: "0.0.0.0:8080"},
+		{Port: "8443", Command: "web", PID: "docker", Addr: "0.0.0.0:8443"},
+		{Port: "3000", Command: "node", PID: "42", Addr: "127.0.0.1:3000"},
+	}
+
+	sys, dkr, usr := groupPortsByClass(entries)
+	if len(sys) != 1 || len(dkr) != 2 || len(usr) != 1 {
+		t.Fatalf("unexpected group counts: sys=%d dkr=%d usr=%d", len(sys), len(dkr), len(usr))
+	}
+	if formatted := formatEntry(entries[3]); formatted != "3000     node                 42       127.0.0.1:3000" {
+		t.Fatalf("formatEntry() = %q", formatted)
+	}
+
+	plan := buildKillPlan("2 3 4 3000 bad", entries)
+	if len(plan.dockerNames) != 1 || plan.dockerNames[0] != "web" {
+		t.Fatalf("expected deduplicated docker container, got %v", plan.dockerNames)
+	}
+	if len(plan.pids) != 1 || plan.pids[0] != "42" {
+		t.Fatalf("expected deduplicated PID 42, got %v", plan.pids)
+	}
+	if len(plan.notFound) != 1 || plan.notFound[0] != "bad" {
+		t.Fatalf("expected notFound [bad], got %v", plan.notFound)
 	}
 }

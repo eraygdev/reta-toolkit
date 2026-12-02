@@ -54,16 +54,24 @@ func parseWindowsNetstat(raw string, taskMap, dkrMap map[string]string) []portEn
 			continue
 		}
 		p := addr[idx+1:]
-		if _, err := strconv.Atoi(p); err != nil || seen[p] {
+		if _, err := strconv.Atoi(p); err != nil {
 			continue
 		}
-		seen[p] = true
-
 		if cname, ok := dkrMap[p]; ok {
+			key := p + "\x00docker"
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			entries = append(entries, portEntry{Port: p, Command: cname, PID: "docker", Addr: addr})
 			continue
 		}
 		pid := fields[4]
+		key := p + "\x00" + pid
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		proc := taskMap[pid]
 		if proc == "" {
 			proc = serviceNameFor(p)
@@ -99,15 +107,25 @@ func parseLsofListen(raw string, dkrMap map[string]string) []portEntry {
 				}
 			}
 		}
-		if p == "" || seen[p] {
+		if p == "" {
 			continue
 		}
-		seen[p] = true
 		if cname, ok := dkrMap[p]; ok {
+			key := p + "\x00docker"
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			entries = append(entries, portEntry{Port: p, Command: cname, PID: "docker", Addr: addr})
-		} else {
-			entries = append(entries, portEntry{Port: p, Command: fields[0], PID: fields[1], Addr: addr})
+			continue
 		}
+		pid := fields[1]
+		key := p + "\x00" + pid
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		entries = append(entries, portEntry{Port: p, Command: fields[0], PID: pid, Addr: addr})
 	}
 	return entries
 }
@@ -130,12 +148,15 @@ func parseSSListen(raw string, dkrMap map[string]string) []portEntry {
 			continue
 		}
 		p := addr[idx+1:]
-		if p == "" || seen[p] {
+		if p == "" {
 			continue
 		}
-		seen[p] = true
-
 		if cname, ok := dkrMap[p]; ok {
+			key := p + "\x00docker"
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			entries = append(entries, portEntry{Port: p, Command: cname, PID: "docker", Addr: addr})
 			continue
 		}
@@ -157,6 +178,11 @@ func parseSSListen(raw string, dkrMap map[string]string) []portEntry {
 		if pid == "" {
 			pid = "-"
 		}
+		key := p + "\x00" + pid
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		entries = append(entries, portEntry{Port: p, Command: proc, PID: pid, Addr: addr})
 	}
 	return entries

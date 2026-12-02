@@ -1,0 +1,182 @@
+package paths
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	// RetaDirName names root reta directory.
+	RetaDirName = ".reta"
+	// ConfigRootName names user config directory.
+	ConfigRootName = ".config"
+	// CacheRootName names user cache directory.
+	CacheRootName = ".cache"
+	// AppDirName names app subdirectory.
+	AppDirName = "reta"
+	// ConfigFilename names config file.
+	ConfigFilename = "config"
+	// PromptsFilename names saved prompts file.
+	PromptsFilename = "prompts.json"
+	// ProjectsFilename names tracked projects file.
+	ProjectsFilename = "projects.txt"
+	// JumpFilename names jump target file.
+	JumpFilename = "last_path"
+)
+
+// HomeDir returns user home directory.
+func HomeDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolving home directory: %w", err)
+	}
+	return home, nil
+}
+
+// RetaRoot returns ~/.reta.
+func RetaRoot() (string, error) {
+	home, err := HomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, RetaDirName), nil
+}
+
+// ConfigDir returns ~/.config/reta.
+func ConfigDir() (string, error) {
+	home, err := HomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ConfigRootName, AppDirName), nil
+}
+
+// ConfigFile returns ~/.config/reta/config.
+func ConfigFile() (string, error) {
+	dir, err := ConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, ConfigFilename), nil
+}
+
+// PromptsFile returns ~/.config/reta/prompts.json.
+func PromptsFile() (string, error) {
+	dir, err := ConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, PromptsFilename), nil
+}
+
+// ProjectsFile returns ~/.config/reta/projects.txt.
+func ProjectsFile() (string, error) {
+	dir, err := ConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, ProjectsFilename), nil
+}
+
+// CacheDir returns ~/.cache/reta.
+func CacheDir() (string, error) {
+	home, err := HomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, CacheRootName, AppDirName), nil
+}
+
+// JumpFile returns ~/.cache/reta/last_path.
+func JumpFile() (string, error) {
+	dir, err := CacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, JumpFilename), nil
+}
+
+// LocalBinFile returns ~/.local/bin/reta.
+func LocalBinFile() (string, error) {
+	home, err := HomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "bin", AppDirName), nil
+}
+
+// BashCompletionFile returns bash completion path.
+func BashCompletionFile() (string, error) {
+	home, err := HomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "share", "bash-completion", "completions", AppDirName), nil
+}
+
+// ZshCompletionFile returns zsh completion path.
+func ZshCompletionFile() (string, error) {
+	home, err := HomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".zfunc", "_"+AppDirName), nil
+}
+
+// WindowsBinDir returns Windows binary directory.
+func WindowsBinDir() string {
+	return filepath.Join(os.Getenv("LOCALAPPDATA"), AppDirName, "bin")
+}
+
+func ExpandTilde(rawPath string) string {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return ""
+	}
+	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
+		if home, err := HomeDir(); err == nil {
+			if trimmed == "~" {
+				return home
+			}
+			return filepath.Clean(filepath.Join(home, trimmed[2:]))
+		}
+	}
+	return filepath.Clean(trimmed)
+}
+
+// ResolveAbs resolves clean absolute path.
+func ResolveAbs(rawPath string) string {
+	abs, err := filepath.Abs(rawPath)
+	if err != nil {
+		abs = filepath.Clean(rawPath)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved
+	}
+	return abs
+}
+
+// DisplayPath shortens home paths.
+func DisplayPath(rawPath string) string {
+	home, err := HomeDir()
+	if err != nil {
+		return rawPath
+	}
+	cleanPath := filepath.Clean(rawPath)
+	candidates := []string{filepath.Clean(home)}
+	if resolvedHome := ResolveAbs(home); resolvedHome != candidates[0] {
+		candidates = append(candidates, resolvedHome)
+	}
+	for _, candidate := range candidates {
+		if cleanPath == candidate {
+			return "~"
+		}
+		prefix := candidate + string(filepath.Separator)
+		if strings.HasPrefix(cleanPath, prefix) {
+			return "~/" + filepath.ToSlash(strings.TrimPrefix(cleanPath, prefix))
+		}
+	}
+	return cleanPath
+}

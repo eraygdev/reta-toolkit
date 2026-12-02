@@ -10,6 +10,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 	"golang.org/x/sys/windows"
 )
@@ -36,10 +37,10 @@ func windowsDiskStats(path string) (usedGB, availGB float64, availKB, totalKB ui
 		return
 	}
 	usedBytes := totalBytes - availBytes
-	totalKB = totalBytes / 1024
-	availKB = freeBytes / 1024
-	usedGB = float64(usedBytes) / (1024 * 1024 * 1024)
-	availGB = float64(freeBytes) / (1024 * 1024 * 1024)
+	totalKB = totalBytes / bytesPerKB
+	availKB = freeBytes / bytesPerKB
+	usedGB = float64(usedBytes) / bytesPerGB
+	availGB = float64(freeBytes) / bytesPerGB
 	pctUsed = (float64(usedBytes) / float64(totalBytes)) * 100
 	return
 }
@@ -53,14 +54,18 @@ func windowsMemStats() (usedMB, availMB int64) {
 	if ret == 0 {
 		return 0, 0
 	}
-	availMB = int64(ms.ullAvailPhys / (1024 * 1024))
-	usedMB = int64((ms.ullTotalPhys - ms.ullAvailPhys) / (1024 * 1024))
+	availMB = int64(ms.ullAvailPhys / bytesPerMB)
+	usedMB = int64((ms.ullTotalPhys - ms.ullAvailPhys) / bytesPerMB)
 	return usedMB, availMB
 }
 
 func runPlatformClean() int {
 	c := ui.Colors()
-	home, _ := os.UserHomeDir()
+	home, err := paths.HomeDir()
+	if err != nil || home == "" {
+		ui.StatusErr(os.Stderr, err.Error())
+		return 1
+	}
 	localAppData := os.Getenv("LOCALAPPDATA")
 	fmt.Println("reta clean")
 	fmt.Println("")
@@ -80,30 +85,30 @@ func runPlatformClean() int {
 	if localAppData != "" {
 		pipLocal = filepath.Join(localAppData, "pip", "cache")
 	}
-	purgePipCache(pipLocal, filepath.Join(home, ".cache", "pip"))
-	fmt.Printf("  %sOK%s    pip cache cleared\n", c.Green, c.Reset)
+	warnCleanupErr(purgePipCache(pipLocal, filepath.Join(home, ".cache", "pip")))
+	ui.StatusOK(os.Stdout, "pip cache cleared")
 
 	fmt.Println("  [2/4] Removing Python cache files...")
-	cleanPythonCaches(home)
-	fmt.Printf("  %sOK%s    Python caches removed\n", c.Green, c.Reset)
+	warnCleanupErr(cleanPythonCaches(home))
+	ui.StatusOK(os.Stdout, "Python caches removed")
 
 	fmt.Println("  [3/4] Cleaning temporary files...")
 	if tmpDir := os.TempDir(); tmpDir != "" {
-		removeDirContents(tmpDir)
+		warnCleanupErr(removeDirContents(tmpDir))
 	}
-	fmt.Printf("  %sOK%s    Temp folder cleaned\n", c.Green, c.Reset)
+	ui.StatusOK(os.Stdout, "Temp folder cleaned")
 
 	fmt.Println("  [4/4] Cleaning developer caches...")
-	_ = os.RemoveAll(filepath.Join(home, ".cache", "pre-commit"))
+	warnCleanupErr(removeCachePath(filepath.Join(home, ".cache", "pre-commit")))
 	if localAppData != "" {
-		_ = os.RemoveAll(filepath.Join(localAppData, "go-build"))
+		warnCleanupErr(removeCachePath(filepath.Join(localAppData, "go-build")))
 	}
-	fmt.Printf("  %sOK%s    Developer caches cleared\n", c.Green, c.Reset)
+	ui.StatusOK(os.Stdout, "Developer caches cleared")
 	fmt.Println("")
 
 	fmt.Printf("  %s── Google Chrome Cache ──%s\n", c.Yellow, c.Reset)
 	ui.PrintDim(os.Stdout, "Note: Running Chrome instances will be terminated.")
-	if confirmYes("  Clean Google Chrome cache? [y/N] ") && localAppData != "" {
+	if ui.ConfirmYes(os.Stdout, "  Clean Google Chrome cache? [y/N] ") && localAppData != "" {
 		fmt.Println("")
 		_ = exec.Command("taskkill", "/F", "/IM", "chrome.exe").Run()
 		time.Sleep(1 * time.Second)
@@ -112,12 +117,12 @@ func runPlatformClean() int {
 		profiles = append([]string{filepath.Join(chromeData, "Default")}, profiles...)
 		for _, prof := range profiles {
 			if info, err := os.Stat(prof); err == nil && info.IsDir() {
-				removeDirContents(filepath.Join(prof, "Cache"))
-				removeDirContents(filepath.Join(prof, "Code Cache"))
-				removeDirContents(filepath.Join(prof, "GPUCache"))
+				warnCleanupErr(removeDirContents(filepath.Join(prof, "Cache")))
+				warnCleanupErr(removeDirContents(filepath.Join(prof, "Code Cache")))
+				warnCleanupErr(removeDirContents(filepath.Join(prof, "GPUCache")))
 			}
 		}
-		fmt.Printf("  %sOK%s    Chrome cache cleared\n", c.Green, c.Reset)
+		ui.StatusOK(os.Stdout, "Chrome cache cleared")
 	} else {
 		fmt.Println("")
 		ui.PrintDim(os.Stdout, "Chrome cache cleanup skipped.")
@@ -134,12 +139,12 @@ func runPlatformClean() int {
 	fmt.Println("")
 	if freedKB > 0 && totalKB > 0 {
 		pct := (float64(freedKB) / float64(totalKB)) * 100
-		fmt.Printf("    • Disk Space Freed : %s%.1f MB%s (%.2f%%)\n\n", c.Green, float64(freedKB)/1024, c.Reset, pct)
+		fmt.Printf("    • Disk Space Freed : %s%.1f MB%s (%.2f%%)\n\n", c.Green, float64(freedKB)/kbPerMB, c.Reset, pct)
 	} else {
 		fmt.Print("    • Disk Space Freed : 0 B (No net change)\n\n")
 	}
 
-	fmt.Printf("  %sOK%s    System cleanup completed.\n", c.Green, c.Reset)
+	ui.StatusOK(os.Stdout, "System cleanup completed.")
 	ui.NextSteps([]string{"reta doctor      Verify system health"})
 	return 0
 }

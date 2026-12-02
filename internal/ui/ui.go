@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
+	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"golang.org/x/term"
 )
 
+// Palette holds ANSI color codes.
 type Palette struct {
 	Bold    string
 	Dim     string
@@ -21,15 +23,25 @@ type Palette struct {
 	Reset   string
 }
 
-func useColor() bool {
-	if _, exists := os.LookupEnv("NO_COLOR"); exists {
+func isTerminalWriter(w io.Writer) bool {
+	if os.Getenv("NO_COLOR") != "" {
 		return false
 	}
-	return term.IsTerminal(int(os.Stdout.Fd()))
+	file, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	if term.IsTerminal(int(file.Fd())) {
+		return true
+	}
+	if file == os.Stdout || file == os.Stderr {
+		return os.Getenv("FORCE_COLOR") != "" || os.Getenv("CLICOLOR_FORCE") != ""
+	}
+	return false
 }
 
-func Colors() Palette {
-	if !useColor() {
+func paletteFor(w io.Writer) Palette {
+	if !isTerminalWriter(w) {
 		return Palette{}
 	}
 	return Palette{
@@ -44,37 +56,24 @@ func Colors() Palette {
 	}
 }
 
-func configPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".config", "reta", "config")
+// Colors returns stdout ANSI palette.
+func Colors() Palette {
+	return paletteFor(os.Stdout)
 }
 
 func readConfigValue(key string) string {
-	p := configPath()
-	if p == "" {
+	cfgPath, err := paths.ConfigFile()
+	if err != nil || cfgPath == "" {
 		return ""
 	}
-	data, err := os.ReadFile(p)
+	values, err := fsutil.ParseKeyValueFile(cfgPath)
 	if err != nil {
 		return ""
 	}
-	val := ""
-	for _, raw := range strings.Split(string(data), "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") || !strings.Contains(line, "=") {
-			continue
-		}
-		k, v, _ := strings.Cut(line, "=")
-		if strings.TrimSpace(k) == key {
-			val = strings.TrimSpace(v)
-		}
-	}
-	return val
+	return values[key]
 }
 
+// HintsEnabled checks Next steps setting.
 func HintsEnabled() bool {
 	switch strings.ToLower(os.Getenv("RETA_HINTS")) {
 	case "off", "false", "0", "no":
@@ -85,6 +84,7 @@ func HintsEnabled() bool {
 	return readConfigValue("hints") != "off"
 }
 
+// LearnEnabled checks learning mode setting.
 func LearnEnabled() bool {
 	switch strings.ToLower(os.Getenv("RETA_LEARN")) {
 	case "off", "false", "0", "no":
@@ -95,11 +95,49 @@ func LearnEnabled() bool {
 	return readConfigValue("learn") == "on"
 }
 
+// PrintDim writes an indented dimmed message using the color capability of w.
 func PrintDim(w io.Writer, text string) {
-	c := Colors()
+	c := paletteFor(w)
 	fmt.Fprintf(w, "  %s%s%s\n", c.Dim, text, c.Reset)
 }
 
+// PrintDim prints dimmed line.
+func StatusOK(w io.Writer, msg string) {
+	c := paletteFor(w)
+	fmt.Fprintf(w, "  %s%-5s%s %s\n", c.Green, "OK", c.Reset, msg)
+}
+
+// StatusWarn prints WARN status.
+func StatusWarn(w io.Writer, msg string) {
+	c := paletteFor(w)
+	fmt.Fprintf(w, "  %s%-5s%s %s\n", c.Yellow, "WARN", c.Reset, msg)
+}
+
+// StatusFail prints FAIL status.
+func StatusFail(w io.Writer, msg string) {
+	c := paletteFor(w)
+	fmt.Fprintf(w, "  %s%-5s%s %s\n", c.Red, "FAIL", c.Reset, msg)
+}
+
+// StatusErr prints ERR status.
+func StatusErr(w io.Writer, msg string) {
+	c := paletteFor(w)
+	fmt.Fprintf(w, "  %s%-5s%s %s\n", c.Red, "ERR", c.Reset, msg)
+}
+
+// StatusSkip prints skip status.
+func StatusSkip(w io.Writer, msg string) {
+	c := paletteFor(w)
+	fmt.Fprintf(w, "  %s%-5s%s %s\n", c.Dim, "skip", c.Reset, msg)
+}
+
+// PrintError prints formatted error.
+func PrintError(w io.Writer, msg string) {
+	c := paletteFor(w)
+	fmt.Fprintf(w, "%sError:%s %s\n", c.Red, c.Reset, msg)
+}
+
+// NextSteps prints follow-up hints.
 func NextSteps(steps []string) {
 	if len(steps) == 0 || !HintsEnabled() {
 		return
@@ -111,7 +149,7 @@ func NextSteps(steps []string) {
 	}
 }
 
-// ReadLine reads a single line from stdin without buffering past the newline.
+// ReadLine reads single stdin line.
 func ReadLine() (string, error) {
 	var buf [1]byte
 	var line []byte
@@ -132,6 +170,7 @@ func ReadLine() (string, error) {
 	}
 }
 
+// ConfirmYes prompts yes/no confirmation.
 func ConfirmYes(w io.Writer, prompt string) bool {
 	if prompt != "" {
 		fmt.Fprint(w, prompt)
@@ -142,9 +181,4 @@ func ConfirmYes(w io.Writer, prompt string) bool {
 	}
 	ans := strings.ToLower(strings.TrimSpace(line))
 	return ans == "y" || ans == "yes"
-}
-
-func NotInstalled() {
-	fmt.Fprintln(os.Stderr, "❌ [reta] reta toolkit is not installed.")
-	fmt.Fprintln(os.Stderr, "Install: git clone https://github.com/eraygdev/reta-toolkit.git ~/.reta && ~/.reta/install.sh")
 }

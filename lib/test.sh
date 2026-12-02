@@ -11,7 +11,7 @@ TESTS_FAILED=0
 CURRENT_TEST=""
 TEST_TMP=""
 
-if [ -z "${NO_COLOR:-}" ] && [ -t 1 ]; then
+if [ -z "${NO_COLOR:-}" ] && { [ -t 1 ] || [ -n "${FORCE_COLOR:-}" ] || [ -n "${CLICOLOR_FORCE:-}" ]; }; then
     C_BOLD=$'\033[1m'
     C_DIM=$'\033[2m'
     C_GREEN=$'\033[32m'
@@ -110,7 +110,11 @@ run_test() {
     TEST_TMP=$(mktemp -d)
 
     local output rc
-    output=$( ( set -e; cd "$TEST_TMP"; cd "$(pwd -P)"; "$fn" ) 2>&1 )
+    if [ -n "$C_RESET" ]; then
+        output=$( ( set -e; export FORCE_COLOR=1 CLICOLOR_FORCE=1 MYPY_FORCE_COLOR=1 PY_COLORS=1; cd "$TEST_TMP"; cd "$(pwd -P)"; "$fn" ) 2>&1 )
+    else
+        output=$( ( set -e; cd "$TEST_TMP"; cd "$(pwd -P)"; "$fn" ) 2>&1 )
+    fi
     rc=$?
 
     if [ "$rc" -eq 0 ]; then

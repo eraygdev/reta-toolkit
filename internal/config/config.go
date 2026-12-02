@@ -9,10 +9,15 @@ import (
 	"strings"
 
 	"github.com/eraygdev/reta-toolkit/internal/cli"
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
+	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
 
+// DefaultSearchDepth limits project search depth.
 const DefaultSearchDepth = 4
+
+// DefaultAgentsFile names default agent file.
 const DefaultAgentsFile = "AGENTS.md"
 
 var defaults = map[string]string{
@@ -23,28 +28,9 @@ var defaults = map[string]string{
 	"search-depth":    strconv.Itoa(DefaultSearchDepth),
 }
 
+// FilePath returns config file path.
 func FilePath() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".config", "reta", "config"), nil
-}
-
-func ExpandPath(p string) string {
-	trimmed := strings.TrimSpace(p)
-	if trimmed == "" {
-		return ""
-	}
-	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
-		if home, err := os.UserHomeDir(); err == nil {
-			if trimmed == "~" {
-				return home
-			}
-			return filepath.Clean(filepath.Join(home, trimmed[2:]))
-		}
-	}
-	return filepath.Clean(trimmed)
+	return paths.ConfigFile()
 }
 
 func validateAgentsFileName(name string) (string, error) {
@@ -66,27 +52,21 @@ func validateAgentsFileName(name string) (string, error) {
 	return clean, nil
 }
 
+// Load reads persisted configuration.
 func Load() map[string]string {
 	cfg := make(map[string]string, len(defaults))
 	for k, v := range defaults {
 		cfg[k] = v
 	}
-	p, err := FilePath()
+	cfgPath, err := FilePath()
 	if err != nil {
 		return cfg
 	}
-	data, err := os.ReadFile(p)
+	parsed, err := fsutil.ParseKeyValueFile(cfgPath)
 	if err != nil {
 		return cfg
 	}
-	for _, raw := range strings.Split(string(data), "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") || !strings.Contains(line, "=") {
-			continue
-		}
-		k, v, _ := strings.Cut(line, "=")
-		k = strings.TrimSpace(k)
-		v = strings.TrimSpace(v)
+	for k, v := range parsed {
 		if _, ok := defaults[k]; !ok {
 			continue
 		}
@@ -107,6 +87,7 @@ func Load() map[string]string {
 	return cfg
 }
 
+// Save writes configuration to disk.
 func Save(cfg map[string]string) error {
 	p, err := FilePath()
 	if err != nil {
@@ -124,11 +105,12 @@ func Save(cfg map[string]string) error {
 	var b strings.Builder
 	b.WriteString("# reta settings — managed by 'reta config'\n")
 	for _, k := range keys {
-		b.WriteString(fmt.Sprintf("%s=%s\n", k, cfg[k]))
+		fmt.Fprintf(&b, "%s=%s\n", k, cfg[k])
 	}
 	return os.WriteFile(p, []byte(b.String()), 0o644)
 }
 
+// SearchDepth returns configured search depth.
 func SearchDepth() int {
 	cfg := Load()
 	if n, err := strconv.Atoi(cfg["search-depth"]); err == nil && n >= 1 {
@@ -137,10 +119,12 @@ func SearchDepth() int {
 	return DefaultSearchDepth
 }
 
+// AgentsFile returns configured agent filename.
 func AgentsFile() string {
 	return Load()["agents-file"]
 }
 
+// AgentsTemplate returns agent template path.
 func AgentsTemplate() string {
 	return Load()["agents-template"]
 }
@@ -162,6 +146,7 @@ func printHelp() {
 	fmt.Println("  -h, --help       Show this help message")
 }
 
+// Run executes config subcommand.
 func Run(args []string) error {
 	parser := cli.NewParser()
 	var reset bool
@@ -189,9 +174,9 @@ func Run(args []string) error {
 			if err := os.Remove(p); err != nil {
 				return cli.Wrap(1, err, "")
 			}
-			fmt.Printf("OK  reset %s\n", p)
+			ui.StatusOK(os.Stdout, fmt.Sprintf("reset %s", p))
 		} else {
-			fmt.Println("OK  already at defaults")
+			ui.StatusOK(os.Stdout, "already at defaults")
 		}
 		return nil
 	}
@@ -245,7 +230,7 @@ func Run(args []string) error {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
-		fmt.Fprintf(os.Stderr, "Error: unknown setting '%s'.\n", key)
+		ui.PrintError(os.Stderr, fmt.Sprintf("unknown setting '%s'.", key))
 		fmt.Fprintf(os.Stderr, "Valid: %s\n", strings.Join(keys, ", "))
 		return cli.Exit(1, "")
 	}
@@ -295,7 +280,7 @@ func Run(args []string) error {
 		if trimmed == "" {
 			val = ""
 		} else {
-			expanded := ExpandPath(trimmed)
+			expanded := paths.ExpandTilde(trimmed)
 			abs, err := filepath.Abs(expanded)
 			if err != nil {
 				return cli.Exit(2, "invalid path '%s' for 'agents-template': %v", val, err)
@@ -314,21 +299,21 @@ func Run(args []string) error {
 
 	switch key {
 	case "search-depth":
-		fmt.Printf("OK  %s=%s  %s(recommended: %s)%s\n", key, val, c.Dim, defaults[key], c.Reset)
+		ui.StatusOK(os.Stdout, fmt.Sprintf("%s=%s  %s(recommended: %s)%s", key, val, c.Dim, defaults[key], c.Reset))
 	case "agents-file":
 		if val == "" {
-			fmt.Printf("OK  %s=  %s(disabled)%s\n", key, c.Dim, c.Reset)
+			ui.StatusOK(os.Stdout, fmt.Sprintf("%s=  %s(disabled)%s", key, c.Dim, c.Reset))
 		} else {
-			fmt.Printf("OK  %s=%s\n", key, val)
+			ui.StatusOK(os.Stdout, fmt.Sprintf("%s=%s", key, val))
 		}
 	case "agents-template":
 		if val == "" {
-			fmt.Printf("OK  %s=  %s(empty)%s\n", key, c.Dim, c.Reset)
+			ui.StatusOK(os.Stdout, fmt.Sprintf("%s=  %s(empty)%s", key, c.Dim, c.Reset))
 		} else {
-			fmt.Printf("OK  %s=%s\n", key, val)
+			ui.StatusOK(os.Stdout, fmt.Sprintf("%s=%s", key, val))
 		}
 	default:
-		fmt.Printf("OK  %s=%s\n", key, val)
+		ui.StatusOK(os.Stdout, fmt.Sprintf("%s=%s", key, val))
 	}
 
 	switch {
@@ -348,7 +333,7 @@ func Run(args []string) error {
 		fmt.Println("Agent template cleared; 'reta init' will create an empty file.")
 	case key == "agents-template":
 		if _, err := os.Stat(val); err != nil {
-			fmt.Printf("%sWARN%s  File not found yet: %s ('reta init' will create an empty file until it exists).\n", c.Yellow, c.Reset, val)
+			ui.StatusWarn(os.Stdout, fmt.Sprintf("File not found yet: %s ('reta init' will create an empty file until it exists).", val))
 		} else if cfg["agents-file"] == "" {
 			fmt.Println("Note: 'agents-file' is currently disabled; set 'reta config agents-file AGENTS.md' to enable.")
 		} else {

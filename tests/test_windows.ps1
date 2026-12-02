@@ -57,13 +57,27 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "reta init-env failed" }
         & $BinPath env check | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "reta env check failed" }
-        & $BinPath check-secrets | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "reta check-secrets failed" }
-        & $BinPath export | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "reta export failed" }
+
+        # Direct CLI invocation of internal commands must be blocked.
+        & $BinPath export 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { throw "Direct 'reta export' should be blocked" }
+
+        $env:RETA_INTERNAL = "1"
+        try {
+            & $BinPath check-secrets | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "reta check-secrets failed" }
+            & $BinPath export | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "reta export failed" }
+        } finally {
+            Remove-Item Env:RETA_INTERNAL -ErrorAction SilentlyContinue
+        }
         if (-not (Test-Path (Join-Path $WorkDir "exports\project_export.md"))) {
             throw "Missing exports\project_export.md"
         }
+        & $BinPath c export | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "reta c export failed" }
+        & $BinPath c exports | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "reta c exports failed" }
     } finally {
         Pop-Location
     }

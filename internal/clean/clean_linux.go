@@ -12,24 +12,24 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
 
-func linuxDiskStats(path string) (usedGB, availGB float64, availKB, totalKB uint64, pctUsed float64) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil || st.Blocks == 0 {
-		return 0, 0, 0, 0, 0
-	}
-	bsize := uint64(st.Bsize)
-	totalBytes := st.Blocks * bsize
-	availBytes := st.Bavail * bsize
-	usedBytes := (st.Blocks - st.Bfree) * bsize
-	totalKB = totalBytes / 1024
-	availKB = availBytes / 1024
-	usedGB = float64(usedBytes) / (1024 * 1024 * 1024)
-	availGB = float64(availBytes) / (1024 * 1024 * 1024)
-	pctUsed = (float64(usedBytes) / float64(totalBytes)) * 100
-	return
+type linuxSnapshot struct {
+	rootUsedGB  float64
+	rootAvailGB float64
+	rootAvailKB uint64
+	rootTotalKB uint64
+	rootPctUsed float64
+	homeUsedGB  float64
+	homeAvailGB float64
+	homeAvailKB uint64
+	homeTotalKB uint64
+	homePctUsed float64
+	memUsedMB   int64
+	memFreeMB   int64
+	memAvailMB  int64
 }
 
 func sameDevice(a, b string) bool {
@@ -60,230 +60,310 @@ func linuxMemStats() (usedMB, freeMB, availMB, swapUsedMB int64) {
 	availKB := vals["MemAvailable"]
 	swapTotal := vals["SwapTotal"]
 	swapFree := vals["SwapFree"]
-	usedMB = (totalKB - availKB) / 1024
-	freeMB = freeKB / 1024
-	availMB = availKB / 1024
-	swapUsedMB = (swapTotal - swapFree) / 1024
+	usedMB = (totalKB - availKB) / kbPerMB
+	freeMB = freeKB / kbPerMB
+	availMB = availKB / kbPerMB
+	swapUsedMB = (swapTotal - swapFree) / kbPerMB
 	return
 }
 
-func runPlatformClean() int {
-	c := ui.Colors()
-	home, _ := os.UserHomeDir()
-	fmt.Println("reta clean")
-	fmt.Println("")
+func captureLinuxSnapshot(home string, isSameFS bool) linuxSnapshot {
+	var snap linuxSnapshot
+	snap.rootUsedGB, snap.rootAvailGB, snap.rootAvailKB, snap.rootTotalKB, snap.rootPctUsed = unixDiskStats("/")
+	if !isSameFS {
+		snap.homeUsedGB, snap.homeAvailGB, snap.homeAvailKB, snap.homeTotalKB, snap.homePctUsed = unixDiskStats(home)
+	}
+	snap.memUsedMB, snap.memFreeMB, snap.memAvailMB, _ = linuxMemStats()
+	return snap
+}
 
-	hasSudo := false
+func printLinuxSnapshot(title string, snap linuxSnapshot, isSameFS bool) {
+	c := ui.Colors()
+	fmt.Printf("  %s%s%s\n", c.Bold, title, c.Reset)
+	fmt.Printf("    Disk (/):     Used: %.1fG / Free: %.1fG (%.0f%% used)\n", snap.rootUsedGB, snap.rootAvailGB, snap.rootPctUsed)
+	if !isSameFS {
+		fmt.Printf("    Disk (HOME):  Used: %.1fG / Free: %.1fG (%.0f%% used)\n", snap.homeUsedGB, snap.homeAvailGB, snap.homePctUsed)
+	}
+	fmt.Printf("    RAM:          Used: %dMi / Free: %dMi (Available: %dMi)\n", snap.memUsedMB, snap.memFreeMB, snap.memAvailMB)
+	fmt.Println("")
+}
+
+func acquireSudoAccess() bool {
 	ui.PrintDim(os.Stdout, "Requesting administrative privileges...")
 	sudoCmd := exec.Command("sudo", "-v")
 	sudoCmd.Stdin = os.Stdin
 	sudoCmd.Stdout = os.Stdout
 	sudoCmd.Stderr = os.Stderr
 	if sudoCmd.Run() == nil {
-		hasSudo = true
+		return true
+	}
+	ui.StatusWarn(os.Stdout, "Sudo access unavailable; skipping system-level cleanup steps.")
+	return false
+}
+
+func cleanAptCache(hasSudo bool) {
+	if !hasSudo {
+		ui.PrintDim(os.Stdout, "apt cleanup skipped.")
+		return
+	}
+	if _, err := exec.LookPath("apt-get"); err != nil {
+		ui.PrintDim(os.Stdout, "apt cleanup skipped.")
+		return
+	}
+	if err := exec.Command("sudo", "apt-get", "clean").Run(); err != nil {
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("apt-get clean failed: %v", err))
+	}
+	if err := exec.Command("sudo", "apt-get", "autoclean").Run(); err != nil {
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("apt-get autoclean failed: %v", err))
+	}
+	ui.StatusOK(os.Stdout, "apt cache cleaned")
+	if !ui.ConfirmYes(os.Stdout, "    Remove unused apt dependencies (autoremove)? [y/N] ") {
+		ui.PrintDim(os.Stdout, "apt autoremove skipped.")
+		return
+	}
+	if err := exec.Command("sudo", "apt-get", "autoremove", "-y").Run(); err != nil {
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("apt-get autoremove failed: %v", err))
+		return
+	}
+	ui.StatusOK(os.Stdout, "Unused apt packages removed")
+}
+
+func cleanTrashDir(trashDir string) {
+	entries, err := os.ReadDir(trashDir)
+	if err != nil || len(entries) == 0 {
+		ui.PrintDim(os.Stdout, "Trash is already empty.")
+		return
+	}
+	if !ui.ConfirmYes(os.Stdout, "    Empty user trash bin permanently? [y/N] ") {
+		ui.PrintDim(os.Stdout, "Trash cleanup skipped.")
+		return
+	}
+	warnCleanupErr(removeDirContents(trashDir))
+	ui.StatusOK(os.Stdout, "Trash emptied")
+}
+
+func vacuumJournalLogs(hasSudo bool) {
+	if !hasSudo {
+		ui.PrintDim(os.Stdout, "Journal cleanup skipped.")
+		return
+	}
+	if _, err := exec.LookPath("journalctl"); err != nil {
+		ui.PrintDim(os.Stdout, "Journal cleanup skipped.")
+		return
+	}
+	if err := exec.Command("sudo", "journalctl", "--vacuum-time=3d").Run(); err != nil {
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("journalctl vacuum failed: %v", err))
+		return
+	}
+	ui.StatusOK(os.Stdout, "Journal logs trimmed")
+}
+
+func cleanDisabledSnaps(hasSudo bool) {
+	if !hasSudo {
+		ui.PrintDim(os.Stdout, "Snap cleanup skipped.")
+		return
+	}
+	if _, err := exec.LookPath("snap"); err != nil {
+		ui.PrintDim(os.Stdout, "Snap cleanup skipped.")
+		return
+	}
+	out, err := exec.Command("snap", "list", "--all").Output()
+	if err != nil {
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("listing snaps failed: %v", err))
+		return
+	}
+	hasErr := false
+	for i, line := range strings.Split(string(out), "\n") {
+		if i == 0 {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 6 {
+			continue
+		}
+		notes := fields[len(fields)-1]
+		isDisabled := false
+		for _, tag := range strings.Split(notes, ",") {
+			if tag == "disabled" {
+				isDisabled = true
+				break
+			}
+		}
+		if !isDisabled {
+			continue
+		}
+		if rmErr := exec.Command("sudo", "snap", "remove", fields[0], "--revision="+fields[2]).Run(); rmErr != nil {
+			ui.StatusWarn(os.Stdout, fmt.Sprintf("removing snap %s rev %s: %v", fields[0], fields[2], rmErr))
+			hasErr = true
+		}
+	}
+	if !hasErr {
+		ui.StatusOK(os.Stdout, "Old snap revisions removed")
+	}
+}
+
+func runHeavyLinuxCleanup(hasSudo bool) {
+	if !hasSudo {
+		return
+	}
+	c := ui.Colors()
+	fmt.Printf("  %s── Heavy Operations (Optional) ──%s\n", c.Yellow, c.Reset)
+	ui.PrintDim(os.Stdout, "Actions: Drop kernel page cache, Reset swap space")
+	if !ui.ConfirmYes(os.Stdout, "  Perform heavy operations? [y/N] ") {
+		fmt.Println("")
+		ui.PrintDim(os.Stdout, "Heavy operations skipped.")
+		fmt.Println("")
+		return
+	}
+
+	fmt.Println("")
+	fmt.Println("  Dropping kernel page cache...")
+	if err := exec.Command("sudo", "sh", "-c", "echo 3 > /proc/sys/vm/drop_caches").Run(); err != nil {
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("drop_caches failed: %v", err))
 	} else {
-		fmt.Printf("  %sWARN%s  Sudo access unavailable; skipping system-level cleanup steps.\n", c.Yellow, c.Reset)
+		ui.StatusOK(os.Stdout, "Kernel cache dropped")
+	}
+
+	fmt.Println("  Resetting swap space...")
+	_, _, availRAM, usedSwap := linuxMemStats()
+	if availRAM <= usedSwap {
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("Available RAM (%d MB) < Used Swap (%d MB)", availRAM, usedSwap))
+		ui.StatusWarn(os.Stdout, "Skipped swap reset to prevent potential OOM risks.")
+		fmt.Println("")
+		return
+	}
+	if err := exec.Command("sudo", "swapoff", "-a").Run(); err != nil {
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("swapoff failed: %v", err))
+	} else if err := exec.Command("sudo", "swapon", "-a").Run(); err != nil {
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("swapon failed: %v", err))
+	} else {
+		ui.StatusOK(os.Stdout, "Swap space reset successfully")
 	}
 	fmt.Println("")
+}
 
-	sameFS := sameDevice("/", home)
-	rUsedBefore, rAvailBefore, rootBeforeAvailKB, rootTotalKB, rPctBefore := linuxDiskStats("/")
-	hUsedBefore, hAvailBefore, homeBeforeAvailKB, homeTotalKB, hPctBefore := 0.0, 0.0, uint64(0), uint64(0), 0.0
-	if !sameFS {
-		hUsedBefore, hAvailBefore, homeBeforeAvailKB, homeTotalKB, hPctBefore = linuxDiskStats(home)
+func cleanLinuxChromeCache(home string) {
+	c := ui.Colors()
+	fmt.Printf("  %s── Google Chrome Cache ──%s\n", c.Yellow, c.Reset)
+	ui.PrintDim(os.Stdout, "Note: Running Chrome instances will be terminated.")
+	if !ui.ConfirmYes(os.Stdout, "  Clean Google Chrome cache? [y/N] ") {
+		fmt.Println("")
+		ui.PrintDim(os.Stdout, "Chrome cache cleanup skipped.")
+		fmt.Println("")
+		return
 	}
-	memUsedBefore, memFreeBefore, memAvailBefore, _ := linuxMemStats()
 
-	fmt.Printf("  %sBefore Cleanup:%s\n", c.Bold, c.Reset)
-	fmt.Printf("    Disk (/):     Used: %.1fG / Free: %.1fG (%.0f%% used)\n", rUsedBefore, rAvailBefore, rPctBefore)
-	if !sameFS {
-		fmt.Printf("    Disk (HOME):  Used: %.1fG / Free: %.1fG (%.0f%% used)\n", hUsedBefore, hAvailBefore, hPctBefore)
-	}
-	fmt.Printf("    RAM:          Used: %dMi / Free: %dMi (Available: %dMi)\n", memUsedBefore, memFreeBefore, memAvailBefore)
 	fmt.Println("")
+	fmt.Println("  Closing Chrome and clearing caches...")
+	if exec.Command("pgrep", "-x", "chrome").Run() == nil {
+		if err := exec.Command("pkill", "-x", "chrome").Run(); err != nil {
+			ui.StatusWarn(os.Stdout, fmt.Sprintf("terminating Chrome: %v", err))
+		}
+		time.Sleep(unixChromeCloseDelay)
+	}
+	warnCleanupErr(removeDirContents(filepath.Join(home, ".cache", "google-chrome")))
+	chromeCfg := filepath.Join(home, ".config", "google-chrome")
+	profiles, _ := filepath.Glob(filepath.Join(chromeCfg, "Profile *"))
+	profiles = append([]string{filepath.Join(chromeCfg, "Default")}, profiles...)
+	for _, prof := range profiles {
+		info, err := os.Stat(prof)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		warnCleanupErr(removeDirContents(filepath.Join(prof, "Cache")))
+		warnCleanupErr(removeDirContents(filepath.Join(prof, "Code Cache")))
+		warnCleanupErr(removeDirContents(filepath.Join(prof, "GPUCache")))
+		warnCleanupErr(removeDirContents(filepath.Join(prof, "Service Worker", "CacheStorage")))
+		warnCleanupErr(removeDirContents(filepath.Join(prof, "Service Worker", "ScriptCache")))
+	}
+	ui.StatusOK(os.Stdout, "Chrome cache cleared")
+	fmt.Println("")
+}
+
+func printTopMemoryProcesses() {
+	c := ui.Colors()
+	fmt.Printf("  %s── Top 10 Memory Consuming Processes ──%s\n", c.Yellow, c.Reset)
+	out, err := exec.Command("ps", "aux", "--sort=-%mem").Output()
+	if err != nil {
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("listing processes failed: %v", err))
+		fmt.Println("")
+		return
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	for i := 0; i < len(lines) && i < topProcessLinesLimit; i++ {
+		fmt.Printf("    %s\n", lines[i])
+	}
+	fmt.Println("")
+}
+
+func runPlatformClean() int {
+	c := ui.Colors()
+	home, err := paths.HomeDir()
+	if err != nil || home == "" {
+		ui.StatusErr(os.Stderr, err.Error())
+		return 1
+	}
+	fmt.Println("reta clean")
+	fmt.Println("")
+
+	hasSudo := acquireSudoAccess()
+	fmt.Println("")
+
+	isSameFS := sameDevice("/", home)
+	before := captureLinuxSnapshot(home, isSameFS)
+	printLinuxSnapshot("Before Cleanup:", before, isSameFS)
 
 	fmt.Printf("  %s── Safe Cleanup ──%s\n", c.Yellow, c.Reset)
-
 	fmt.Println("  [1/9] Purging pip cache...")
-	purgePipCache(filepath.Join(home, ".cache", "pip"))
-	fmt.Printf("  %sOK%s    pip cache cleared\n", c.Green, c.Reset)
+	warnCleanupErr(purgePipCache(filepath.Join(home, ".cache", "pip")))
+	ui.StatusOK(os.Stdout, "pip cache cleared")
 
 	fmt.Println("  [2/9] Cleaning apt package cache...")
-	if hasSudo {
-		if _, err := exec.LookPath("apt-get"); err == nil {
-			_ = exec.Command("sudo", "apt-get", "clean").Run()
-			_ = exec.Command("sudo", "apt-get", "autoclean").Run()
-			fmt.Printf("  %sOK%s    apt cache cleaned\n", c.Green, c.Reset)
-			if confirmYes("    Remove unused apt dependencies (autoremove)? [y/N] ") {
-				_ = exec.Command("sudo", "apt-get", "autoremove", "-y").Run()
-				fmt.Printf("  %sOK%s    Unused apt packages removed\n", c.Green, c.Reset)
-			} else {
-				ui.PrintDim(os.Stdout, "apt autoremove skipped.")
-			}
-		} else {
-			ui.PrintDim(os.Stdout, "apt cleanup skipped.")
-		}
-	} else {
-		ui.PrintDim(os.Stdout, "apt cleanup skipped.")
-	}
+	cleanAptCache(hasSudo)
 
 	fmt.Println("  [3/9] Removing Python cache files...")
-	cleanPythonCaches(home)
-	fmt.Printf("  %sOK%s    Python caches removed\n", c.Green, c.Reset)
+	warnCleanupErr(cleanPythonCaches(home))
+	ui.StatusOK(os.Stdout, "Python caches removed")
 
 	fmt.Println("  [4/9] User trash bin...")
-	trashDir := filepath.Join(home, ".local", "share", "Trash")
-	if entries, err := os.ReadDir(trashDir); err == nil && len(entries) > 0 {
-		if confirmYes("    Empty user trash bin permanently? [y/N] ") {
-			removeDirContents(trashDir)
-			fmt.Printf("  %sOK%s    Trash emptied\n", c.Green, c.Reset)
-		} else {
-			ui.PrintDim(os.Stdout, "Trash cleanup skipped.")
-		}
-	} else {
-		ui.PrintDim(os.Stdout, "Trash is already empty.")
-	}
+	cleanTrashDir(filepath.Join(home, ".local", "share", "Trash"))
 
 	fmt.Println("  [5/9] Vacuuming system journal logs...")
-	if hasSudo {
-		if _, err := exec.LookPath("journalctl"); err == nil {
-			_ = exec.Command("sudo", "journalctl", "--vacuum-time=3d").Run()
-			fmt.Printf("  %sOK%s    Journal logs trimmed\n", c.Green, c.Reset)
-		} else {
-			ui.PrintDim(os.Stdout, "Journal cleanup skipped.")
-		}
-	} else {
-		ui.PrintDim(os.Stdout, "Journal cleanup skipped.")
-	}
+	vacuumJournalLogs(hasSudo)
 
 	fmt.Println("  [6/9] Removing disabled snap revisions...")
-	if hasSudo {
-		if _, err := exec.LookPath("snap"); err == nil {
-			if out, err := exec.Command("snap", "list", "--all").Output(); err == nil {
-				for _, line := range strings.Split(string(out), "\n") {
-					if !strings.Contains(line, "disabled") {
-						continue
-					}
-					fields := strings.Fields(line)
-					if len(fields) >= 3 {
-						_ = exec.Command("sudo", "snap", "remove", fields[0], "--revision="+fields[2]).Run()
-					}
-				}
-			}
-			fmt.Printf("  %sOK%s    Old snap revisions removed\n", c.Green, c.Reset)
-		} else {
-			ui.PrintDim(os.Stdout, "Snap cleanup skipped.")
-		}
-	} else {
-		ui.PrintDim(os.Stdout, "Snap cleanup skipped.")
-	}
+	cleanDisabledSnaps(hasSudo)
 
 	fmt.Println("  [7/9] Clearing thumbnail cache...")
-	removeDirContents(filepath.Join(home, ".cache", "thumbnails"))
-	fmt.Printf("  %sOK%s    Thumbnail cache cleared\n", c.Green, c.Reset)
+	warnCleanupErr(removeDirContents(filepath.Join(home, ".cache", "thumbnails")))
+	ui.StatusOK(os.Stdout, "Thumbnail cache cleared")
 
 	fmt.Println("  [8/9] Cleaning developer caches...")
-	_ = os.RemoveAll(filepath.Join(home, ".cache", "pre-commit"))
-	_ = os.RemoveAll(filepath.Join(home, ".cache", "go-build"))
-	fmt.Printf("  %sOK%s    Developer caches cleared\n", c.Green, c.Reset)
+	warnCleanupErr(removeCachePath(filepath.Join(home, ".cache", "pre-commit")))
+	warnCleanupErr(removeCachePath(filepath.Join(home, ".cache", "go-build")))
+	ui.StatusOK(os.Stdout, "Developer caches cleared")
 
 	fmt.Println("  [9/9] Syncing disk buffers...")
 	syscall.Sync()
-	fmt.Printf("  %sOK%s    Disk synced\n", c.Green, c.Reset)
+	ui.StatusOK(os.Stdout, "Disk synced")
 	fmt.Println("")
 
-	if hasSudo {
-		fmt.Printf("  %s── Heavy Operations (Optional) ──%s\n", c.Yellow, c.Reset)
-		ui.PrintDim(os.Stdout, "Actions: Drop kernel page cache, Reset swap space")
-		if confirmYes("  Perform heavy operations? [y/N] ") {
-			fmt.Println("")
-			fmt.Println("  Dropping kernel page cache...")
-			_ = exec.Command("sudo", "sh", "-c", "echo 3 > /proc/sys/vm/drop_caches").Run()
-			fmt.Printf("  %sOK%s    Kernel cache dropped\n", c.Green, c.Reset)
+	runHeavyLinuxCleanup(hasSudo)
+	cleanLinuxChromeCache(home)
+	printTopMemoryProcesses()
 
-			fmt.Println("  Resetting swap space...")
-			_, _, availRAM, usedSwap := linuxMemStats()
-			if availRAM > usedSwap {
-				if exec.Command("sudo", "swapoff", "-a").Run() == nil {
-					_ = exec.Command("sudo", "swapon", "-a").Run()
-				}
-				fmt.Printf("  %sOK%s    Swap space reset successfully\n", c.Green, c.Reset)
-			} else {
-				fmt.Printf("  %sWARN%s  Available RAM (%d MB) < Used Swap (%d MB)\n", c.Yellow, c.Reset, availRAM, usedSwap)
-				fmt.Printf("  %sWARN%s  Skipped swap reset to prevent potential OOM risks.\n", c.Yellow, c.Reset)
-			}
-		} else {
-			fmt.Println("")
-			ui.PrintDim(os.Stdout, "Heavy operations skipped.")
-		}
-		fmt.Println("")
+	after := captureLinuxSnapshot(home, isSameFS)
+	freedKB := int64(after.rootAvailKB) - int64(before.rootAvailKB)
+	totalKB := int64(before.rootTotalKB)
+	if !isSameFS {
+		freedKB += int64(after.homeAvailKB) - int64(before.homeAvailKB)
+		totalKB += int64(before.homeTotalKB)
 	}
+	ramFreedMB := after.memAvailMB - before.memAvailMB
 
-	fmt.Printf("  %s── Google Chrome Cache ──%s\n", c.Yellow, c.Reset)
-	ui.PrintDim(os.Stdout, "Note: Running Chrome instances will be terminated.")
-	if confirmYes("  Clean Google Chrome cache? [y/N] ") {
-		fmt.Println("")
-		fmt.Println("  Closing Chrome and clearing caches...")
-		if exec.Command("pgrep", "-x", "chrome").Run() == nil {
-			_ = exec.Command("pkill", "-x", "chrome").Run()
-			time.Sleep(2 * time.Second)
-		}
-		removeDirContents(filepath.Join(home, ".cache", "google-chrome"))
-		chromeCfg := filepath.Join(home, ".config", "google-chrome")
-		profiles, _ := filepath.Glob(filepath.Join(chromeCfg, "Profile *"))
-		profiles = append([]string{filepath.Join(chromeCfg, "Default")}, profiles...)
-		for _, prof := range profiles {
-			if info, err := os.Stat(prof); err == nil && info.IsDir() {
-				removeDirContents(filepath.Join(prof, "Cache"))
-				removeDirContents(filepath.Join(prof, "Code Cache"))
-				removeDirContents(filepath.Join(prof, "GPUCache"))
-				removeDirContents(filepath.Join(prof, "Service Worker", "CacheStorage"))
-				removeDirContents(filepath.Join(prof, "Service Worker", "ScriptCache"))
-			}
-		}
-		fmt.Printf("  %sOK%s    Chrome cache cleared\n", c.Green, c.Reset)
-	} else {
-		fmt.Println("")
-		ui.PrintDim(os.Stdout, "Chrome cache cleanup skipped.")
-	}
-	fmt.Println("")
-
-	fmt.Printf("  %s── Top 10 Memory Consuming Processes ──%s\n", c.Yellow, c.Reset)
-	if out, err := exec.Command("ps", "aux", "--sort=-%mem").Output(); err == nil {
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		for i := 0; i < len(lines) && i < 11; i++ {
-			fmt.Printf("    %s\n", lines[i])
-		}
-	}
-	fmt.Println("")
-
-	rUsedAfter, rAvailAfter, rootAfterAvailKB, _, rPctAfter := linuxDiskStats("/")
-	hUsedAfter, hAvailAfter, homeAfterAvailKB, _, hPctAfter := 0.0, 0.0, uint64(0), uint64(0), 0.0
-	if !sameFS {
-		hUsedAfter, hAvailAfter, homeAfterAvailKB, _, hPctAfter = linuxDiskStats(home)
-	}
-	memUsedAfter, memFreeAfter, memAvailAfter, _ := linuxMemStats()
-
-	freedKB := int64(rootAfterAvailKB) - int64(rootBeforeAvailKB)
-	if !sameFS {
-		freedKB += int64(homeAfterAvailKB) - int64(homeBeforeAvailKB)
-	}
-	totalKB := int64(rootTotalKB)
-	if !sameFS {
-		totalKB += int64(homeTotalKB)
-	}
-	ramFreedMB := memAvailAfter - memAvailBefore
-
-	fmt.Printf("  %sAfter Cleanup:%s\n", c.Bold, c.Reset)
-	fmt.Printf("    Disk (/):     Used: %.1fG / Free: %.1fG (%.0f%% used)\n", rUsedAfter, rAvailAfter, rPctAfter)
-	if !sameFS {
-		fmt.Printf("    Disk (HOME):  Used: %.1fG / Free: %.1fG (%.0f%% used)\n", hUsedAfter, hAvailAfter, hPctAfter)
-	}
-	fmt.Printf("    RAM:          Used: %dMi / Free: %dMi (Available: %dMi)\n", memUsedAfter, memFreeAfter, memAvailAfter)
-	fmt.Println("")
-
+	printLinuxSnapshot("After Cleanup:", after, isSameFS)
 	printSummaryBox(freedKB, totalKB, ramFreedMB)
-	fmt.Printf("  %sOK%s    System cleanup completed.\n", c.Green, c.Reset)
+	ui.StatusOK(os.Stdout, "System cleanup completed.")
 	ui.NextSteps([]string{"reta doctor      Verify system health"})
 	return 0
 }
@@ -296,10 +376,10 @@ func printSummaryBox(freedKB, totalKB, ramFreedMB int64) {
 
 	if freedKB > 0 {
 		var freedStr string
-		if freedKB > 1048576 {
-			freedStr = fmt.Sprintf("%.2f GB", float64(freedKB)/1024/1024)
-		} else if freedKB > 1024 {
-			freedStr = fmt.Sprintf("%.1f MB", float64(freedKB)/1024)
+		if freedKB > kbPerGB {
+			freedStr = fmt.Sprintf("%.2f GB", float64(freedKB)/kbPerGB)
+		} else if freedKB > kbPerMB {
+			freedStr = fmt.Sprintf("%.1f MB", float64(freedKB)/kbPerMB)
 		} else {
 			freedStr = fmt.Sprintf("%d KB", freedKB)
 		}

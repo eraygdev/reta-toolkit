@@ -1,4 +1,8 @@
 COMPOSE = $(eval COMPOSE := $(shell docker compose version >/dev/null 2>&1 && echo "docker compose" || echo "docker-compose"))$(COMPOSE)
+REQUIRE_COMPOSE = @if [ ! -f docker-compose.yml ] && [ ! -f docker-compose.yaml ] && [ ! -f compose.yml ] && [ ! -f compose.yaml ]; then echo "Error: No compose file found. This project is not Docker-based."; exit 1; fi
+RESOLVE_EXPORTER = if command -v reta >/dev/null 2>&1 && reta export --help >/dev/null 2>&1; then EXPORTER="reta export"; elif [ -x "$(HOME)/.reta/lib/export-context" ]; then EXPORTER="$(HOME)/.reta/lib/export-context"; else echo "Error: export-context not found"; exit 1; fi
+RUN_EXPORT = @$(RESOLVE_EXPORTER); if [ "$(SRC)" = "." ]; then $$EXPORTER --dir "$(DIR)" $(1); elif [ "$(DIR)" = "." ]; then $$EXPORTER -r "$(SRC)" -o "$(CURDIR)/project_export.md" $(1); else d="$(DIR)"; case "$$d" in ~) d="$(HOME)" ;; ~/*) d="$(HOME)/$$(printf '%s\n' "$$d" | cut -c3-)" ;; /*) ;; *) d="$(CURDIR)/$$d" ;; esac; $$EXPORTER -r "$(SRC)" -o "$$d/project_export.md" $(1); fi
+COPY_EXPORT = @if ! command -v reta >/dev/null 2>&1; then echo "Error: reta is required for clipboard copy"; exit 1; fi; if [ "$(DIR)" = "." ]; then reta c export --file "$(CURDIR)/project_export.md"; else d="$(DIR)"; case "$$d" in ~) d="$(HOME)" ;; ~/*) d="$(HOME)/$$(printf '%s\n' "$$d" | cut -c3-)" ;; /*) ;; *) d="$(CURDIR)/$$d" ;; esac; reta c export --file "$$d/project_export.md"; fi
 
 # ═══════════════════════════════════════════════════════════
 # reta / lib/base.mk
@@ -7,11 +11,26 @@ COMPOSE = $(eval COMPOSE := $(shell docker compose version >/dev/null 2>&1 && ec
 # ═══════════════════════════════════════════════════════════
 
 SHELL := /bin/bash
+export RETA_INTERNAL := 1
 .DEFAULT_GOAL := help
 DIR ?= exports
 SRC ?= .
+TEST_CMD ?= $(if $(wildcard tests/run.sh),bash tests/run.sh,pytest)
 
-LEARN ?= $(shell if [ "$${RETA_LEARN:-}" = "on" ]; then echo on; elif [ "$${RETA_LEARN:-}" = "off" ]; then echo off; elif [ -f $(HOME)/.config/reta/config ] && grep -qs '^learn=on' $(HOME)/.config/reta/config; then echo on; else echo off; fi)
+# Skip overridden project targets.
+_RETA_TOP_MAKEFILE := $(firstword $(MAKEFILE_LIST))
+_RETA_SELF_MAKEFILE := $(lastword $(MAKEFILE_LIST))
+ifneq ($(abspath $(_RETA_TOP_MAKEFILE)),$(abspath $(_RETA_SELF_MAKEFILE)))
+_RETA_PROJ_OVERRIDES := $(shell awk 'function flush_pending() { pending = ""; cont = 0 } /^\t/ { if (pending != "") { out = out " " pending; flush_pending() } next } /^[ \t]*(#.*)?$$/ { next } { line = $$0; sub(/#.*$$/, "", line); if (cont) { cont = (line ~ /\\$$/); next } if (line ~ /^[ \t]*(override[ \t]+|export[ \t]+)?[A-Za-z0-9_.-]+[ \t]*(\+|=|:=|\?=|!=|::=)/) { flush_pending(); next } if (line ~ /^[A-Za-z0-9_-][A-Za-z0-9_.-]*([ \t]+[A-Za-z0-9_-][A-Za-z0-9_.-]*)*:[ \t]*([^=:]|$$)/) { colon = index(line, ":"); lhs = substr(line, 1, colon - 1); rhs = substr(line, colon + 1); if (rhs ~ /;/) { out = out " " lhs; flush_pending(); next } if (rhs ~ /^[ \t]*(export[ \t]+|override[ \t]+|private[ \t]+)?[A-Za-z0-9_.-]+[ \t]*(\+|=|:=|\?=|!=|::=)/) { flush_pending(); next } pending = lhs; cont = (line ~ /\\$$/); next } flush_pending() } END { print out }' "$(_RETA_TOP_MAKEFILE)" 2>/dev/null)
+else
+_RETA_PROJ_OVERRIDES :=
+endif
+
+ifneq ($(wildcard .retasign),)
+_RETA_TPL_CHECK := $(shell command -v reta >/dev/null 2>&1 && RETA_INTERNAL=1 reta template-check --help >/dev/null 2>&1 && RETA_INTERNAL=1 reta template-check || true)
+endif
+
+LEARN ?= $(shell if [ "$${RETA_LEARN:-}" = "on" ]; then echo on; elif [ "$${RETA_LEARN:-}" = "off" ]; then echo off; elif [ -f "$(HOME)/.config/reta/config" ] && grep -qs '^learn=on' "$(HOME)/.config/reta/config"; then echo on; else echo off; fi)
 ifeq ($(LEARN),on)
 SHOW_CMD = @printf "  \033[2mCommand: %s\033[0m\n" "$(1)"
 else
@@ -22,10 +41,11 @@ NEXT = @command -v reta >/dev/null 2>&1 && reta hint "$@" || true
 
 # === Help ===
 
+ifeq ($(filter help,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: make help (default)
 help:  ## Show all targets (base + project)
 	@echo "Available targets:"
-	@awk -v dir="$(DIR)" 'BEGIN {FS = ":([^=][^#]*)?## "; pending = ""} \
+	@awk -v dir="$(DIR)" -v overrides="$(_RETA_PROJ_OVERRIDES)" 'BEGIN {FS = ":([^=][^#]*)?## "; pending = ""; split(overrides, ov, " "); for (i in ov) if (ov[i] != "") skip[ov[i]] = 1} \
 	  /^# === / { \
 	    line = $$0; \
 	    sub(/^# === /, "", line); \
@@ -34,6 +54,7 @@ help:  ## Show all targets (base + project)
 	    next \
 	  } \
 	  /^[a-zA-Z0-9_.-]+:([^=][^#]*)?## / { \
+	    if ($$1 in skip) { next } \
 	    if (pending != "") { \
 	      print ""; \
 	      printf "  \033[1;33m%s\033[0m\n", pending; \
@@ -42,7 +63,7 @@ help:  ## Show all targets (base + project)
 	    desc = $$2; \
 	    gsub(/\$$\(DIR\)/, dir, desc); \
 	    printf "  \033[36m%-18s\033[0m %s\n", $$1, desc \
-	  }' $(HOME)/.reta/lib/base.mk
+	  }' "$(HOME)/.reta/lib/base.mk"
 	@proj=$$(awk 'BEGIN {FS = ":([^=][^#]*)?## "; pending = ""; first = 1} \
 	  /^# === / { \
 	    line = $$0; \
@@ -62,14 +83,16 @@ help:  ## Show all targets (base + project)
 	      first = 0; \
 	    } \
 	    printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2 \
-	  }' $(firstword $(MAKEFILE_LIST))); \
+	  }' "$(firstword $(MAKEFILE_LIST))"); \
 	if [ -n "$$proj" ]; then \
 	  echo ""; \
 	  printf "  \033[2m────────────────────────────────────────\033[0m\n"; \
 	  printf "  \033[1;35mProject-specific targets\033[0m\n"; \
 	  printf "%s\n" "$$proj"; \
 	fi
+endif
 
+ifeq ($(filter help-base,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: make help-base
 help-base:  ## Show only base targets
 	@echo "Base targets:"
@@ -90,8 +113,10 @@ help-base:  ## Show only base targets
 	    desc = $$2; \
 	    gsub(/\$$\(DIR\)/, dir, desc); \
 	    printf "  \033[36m%-18s\033[0m %s\n", $$1, desc \
-	  }' $(HOME)/.reta/lib/base.mk
+	  }' "$(HOME)/.reta/lib/base.mk"
+endif
 
+ifeq ($(filter help-project,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: make help-project
 help-project:  ## Show only project-specific targets
 	@echo "Project-specific targets:"
@@ -110,61 +135,55 @@ help-project:  ## Show only project-specific targets
 	      pending = ""; \
 	    } \
 	    printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2 \
-	  }' $(firstword $(MAKEFILE_LIST))
+	  }' "$(firstword $(MAKEFILE_LIST))"
+endif
 
 # === Docker ===
 
+ifeq ($(filter up,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: docker compose up -d
 up:  ## Start the stack
-	@if [ ! -f docker-compose.yml ] && [ ! -f docker-compose.yaml ] && [ ! -f compose.yml ] && [ ! -f compose.yaml ]; then \
-		echo "Error: No compose file found. This project is not Docker-based."; \
-		exit 1; \
-	fi
+	$(REQUIRE_COMPOSE)
 	$(call SHOW_CMD,$(COMPOSE) up -d)
 	@$(COMPOSE) up -d
+endif
 
+ifeq ($(filter down,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: docker compose down
 down:  ## Stop the stack
-	@if [ ! -f docker-compose.yml ] && [ ! -f docker-compose.yaml ] && [ ! -f compose.yml ] && [ ! -f compose.yaml ]; then \
-		echo "Error: No compose file found. This project is not Docker-based."; \
-		exit 1; \
-	fi
+	$(REQUIRE_COMPOSE)
 	$(call SHOW_CMD,$(COMPOSE) down)
 	@$(COMPOSE) down
+endif
 
+ifeq ($(filter restart,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: docker compose restart
 restart:  ## Restart services
-	@if [ ! -f docker-compose.yml ] && [ ! -f docker-compose.yaml ] && [ ! -f compose.yml ] && [ ! -f compose.yaml ]; then \
-		echo "Error: No compose file found. This project is not Docker-based."; \
-		exit 1; \
-	fi
+	$(REQUIRE_COMPOSE)
 	$(call SHOW_CMD,$(COMPOSE) restart)
 	@$(COMPOSE) restart
+endif
 
+ifeq ($(filter rebuild,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: docker compose up -d --build --force-recreate
 rebuild:  ## Rebuild and restart (force-recreate)
-	@if [ ! -f docker-compose.yml ] && [ ! -f docker-compose.yaml ] && [ ! -f compose.yml ] && [ ! -f compose.yaml ]; then \
-		echo "Error: No compose file found. This project is not Docker-based."; \
-		exit 1; \
-	fi
+	$(REQUIRE_COMPOSE)
 	$(call SHOW_CMD,$(COMPOSE) up -d --build --force-recreate)
 	@$(COMPOSE) up -d --build --force-recreate
+endif
 
+ifeq ($(filter ps,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: docker compose ps
 ps:  ## Show service status
-	@if [ ! -f docker-compose.yml ] && [ ! -f docker-compose.yaml ] && [ ! -f compose.yml ] && [ ! -f compose.yaml ]; then \
-		echo "Error: No compose file found. This project is not Docker-based."; \
-		exit 1; \
-	fi
+	$(REQUIRE_COMPOSE)
 	$(call SHOW_CMD,$(COMPOSE) ps)
 	@$(COMPOSE) ps
+endif
 
+ifeq ($(filter sh,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: docker compose exec $(SERVICE) sh
 sh:  ## Open shell in a container (make sh SERVICE=api)
-	@if [ ! -f docker-compose.yml ] && [ ! -f docker-compose.yaml ] && [ ! -f compose.yml ] && [ ! -f compose.yaml ]; then \
-		echo "Error: No compose file found. This project is not Docker-based."; \
-		exit 1; \
-	fi
+	$(REQUIRE_COMPOSE)
 	@if [ -z "$(SERVICE)" ]; then \
 		echo "Error: usage: make sh SERVICE=<service>"; \
 		echo ""; \
@@ -174,19 +193,25 @@ sh:  ## Open shell in a container (make sh SERVICE=api)
 	fi
 	$(call SHOW_CMD,$(COMPOSE) exec $(SERVICE) sh)
 	@$(COMPOSE) exec $(SERVICE) sh
+endif
 
 # === Logs ===
 
+ifeq ($(filter logs,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: docker compose logs -f --tail 50
 logs:  ## Stream logs (this terminal)
 	$(call SHOW_CMD,$(COMPOSE) logs -f --tail 50)
 	@$(COMPOSE) logs -f --tail 50
+endif
 
+ifeq ($(filter logs-all,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: docker compose logs --no-log-prefix -f --tail 50
 logs-all:  ## Stream logs from all services (no prefix)
 	$(call SHOW_CMD,$(COMPOSE) logs --no-log-prefix -f --tail 50)
 	@$(COMPOSE) logs --no-log-prefix -f --tail 50
+endif
 
+ifeq ($(filter logs-t,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: open terminal tab running docker compose logs -f --tail 50
 logs-t:  ## Stream logs in a new terminal tab
 	@if [ "$$(uname -s)" = "Darwin" ]; then \
@@ -198,17 +223,23 @@ logs-t:  ## Stream logs in a new terminal tab
 		konsole --new-tab -e bash -c "cd \"$(CURDIR)\" && $(COMPOSE) logs -f --tail 50" 2>/dev/null || \
 		(echo "Warning: could not open new tab, falling back to 'make logs'"; cd "$(CURDIR)" && $(COMPOSE) logs -f --tail 50); \
 	fi
+endif
 
+ifeq ($(filter logs-errors,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: docker compose logs -f --tail 0 | grep -iE "error|fatal|exception|traceback"
 logs-errors:  ## Stream only errors (live filter)
 	@$(COMPOSE) logs -f --tail 0 2>&1 | grep --line-buffered -iE "error|fatal|exception|traceback"
+endif
 
+ifeq ($(filter logs-warn,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: docker compose logs -f --tail 0 | grep -iE "warn"
 logs-warn:  ## Stream only warnings (live filter)
 	@$(COMPOSE) logs -f --tail 0 2>&1 | grep --line-buffered -iE "warn"
+endif
 
 # === Clean ===
 
+ifeq ($(filter clean,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: delete __pycache__, *.pyc, .pytest_cache, coverage
 clean:  ## Remove Python caches
 	@find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
@@ -216,7 +247,9 @@ clean:  ## Remove Python caches
 	@find . -type d \( -name ".pytest_cache" -o -name ".mypy_cache" -o -name ".ruff_cache" \) -exec rm -rf {} + 2>/dev/null || true
 	@rm -rf .coverage coverage.xml htmlcov 2>/dev/null || true
 	@echo "Cache cleaned."
+endif
 
+ifeq ($(filter clean-docker,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: docker builder prune -f && docker image prune -f && docker container prune -f
 clean-docker:  ## Safe docker prune (volumes preserved)
 	$(call SHOW_CMD,docker builder prune -f && docker image prune -f && docker container prune -f)
@@ -224,64 +257,51 @@ clean-docker:  ## Safe docker prune (volumes preserved)
 	@docker image prune -f
 	@docker container prune -f
 	@echo "Cleaned (volumes preserved)."
+endif
 
 # === Export ===
 
+ifeq ($(filter export,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: reta export --dir $(DIR)
 export:  ## Export source for AI context (DIR=$(DIR))
-	@if command -v reta >/dev/null 2>&1 && reta export --help >/dev/null 2>&1; then \
-		EXPORTER="reta export"; \
-	elif [ -x "$(HOME)/.reta/lib/export-context" ]; then \
-		EXPORTER="$(HOME)/.reta/lib/export-context"; \
-	else \
-		echo "Error: export-context not found"; \
-		exit 1; \
-	fi; \
-	if [ "$(SRC)" = "." ]; then \
-		$$EXPORTER --dir "$(DIR)"; \
-	elif [ "$(DIR)" = "." ]; then \
-		$$EXPORTER -r "$(SRC)" -o "$(CURDIR)/project_export.md"; \
-	else \
-		case "$(DIR)" in \
-			/*) $$EXPORTER -r "$(SRC)" -o "$(DIR)/project_export.md" ;; \
-			*)  $$EXPORTER -r "$(SRC)" -o "$(CURDIR)/$(DIR)/project_export.md" ;; \
-		esac; \
-	fi
+	$(call RUN_EXPORT,)
+endif
 
+ifeq ($(filter clean-export,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: reta export --dir $(DIR) --clean
 clean-export:  ## Remove old export and regenerate (DIR=$(DIR))
-	@if command -v reta >/dev/null 2>&1 && reta export --help >/dev/null 2>&1; then \
-		EXPORTER="reta export"; \
-	elif [ -x "$(HOME)/.reta/lib/export-context" ]; then \
-		EXPORTER="$(HOME)/.reta/lib/export-context"; \
-	else \
-		echo "Error: export-context not found"; \
-		exit 1; \
-	fi; \
-	if [ "$(SRC)" = "." ]; then \
-		$$EXPORTER --dir "$(DIR)" --clean; \
-	elif [ "$(DIR)" = "." ]; then \
-		$$EXPORTER -r "$(SRC)" -o "$(CURDIR)/project_export.md" --clean; \
-	else \
-		case "$(DIR)" in \
-			/*) $$EXPORTER -r "$(SRC)" -o "$(DIR)/project_export.md" --clean ;; \
-			*)  $$EXPORTER -r "$(SRC)" -o "$(CURDIR)/$(DIR)/project_export.md" --clean ;; \
-		esac; \
-	fi
+	$(call RUN_EXPORT,--clean)
+endif
 
+ifeq ($(filter export-c,$(_RETA_PROJ_OVERRIDES)),)
+# cmd: reta export --dir $(DIR) && reta c export
+export-c:  ## Export source and copy export file to clipboard (DIR=$(DIR))
+	$(call RUN_EXPORT,)
+	$(COPY_EXPORT)
+endif
+
+ifeq ($(filter export-code,$(_RETA_PROJ_OVERRIDES)),)
+# cmd: reta export --dir $(DIR) --code
+export-code:  ## Export source code only, excluding tests and README (DIR=$(DIR))
+	$(call RUN_EXPORT,--code)
+endif
+
+ifeq ($(filter export-code-c,$(_RETA_PROJ_OVERRIDES)),)
+# cmd: reta export --dir $(DIR) --code && reta c export
+export-code-c:  ## Export source code only and copy to clipboard (DIR=$(DIR))
+	$(call RUN_EXPORT,--code)
+	$(COPY_EXPORT)
+endif
+
+ifeq ($(filter clean-exports,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: reta export --dir $(DIR) --clean-exports
 clean-exports:  ## Delete all files inside exports/ (with confirmation)
-	@if command -v reta >/dev/null 2>&1 && reta export --help >/dev/null 2>&1; then \
-		reta export --dir "$(DIR)" --clean-exports; \
-	elif [ -x "$(HOME)/.reta/lib/export-context" ]; then \
-		$(HOME)/.reta/lib/export-context --dir "$(DIR)" --clean-exports; \
-	else \
-		echo "Error: export-context not found"; \
-		exit 1; \
-	fi
+	@$(RESOLVE_EXPORTER); $$EXPORTER --dir "$(DIR)" --clean-exports
+endif
 
 # === Git ===
 
+ifeq ($(filter git-sync,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: git fetch --prune && git pull --rebase (deletes gone branches)
 git-sync:  ## Fetch, rebase, delete gone branches
 	$(call SHOW_CMD,git fetch --prune && git pull --rebase)
@@ -290,25 +310,51 @@ git-sync:  ## Fetch, rebase, delete gone branches
 	@git branch -vv | awk '/: gone\]/ { if ($$1 == "*" || $$1 == "+") next; print $$1 }' | xargs -r git branch -D 2>/dev/null || \
 	 git branch -vv | awk '/: gone\]/ { if ($$1 == "*" || $$1 == "+") next; print $$1 }' | xargs git branch -D 2>/dev/null || true
 	@echo "Sync complete."
+endif
 
+ifeq ($(filter git-status,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: git status -sb
 git-status:  ## Short git status
 	$(call SHOW_CMD,git status -sb)
 	@git status -sb
+endif
 
 # === Security ===
 
+ifeq ($(filter check-secrets,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: reta check-secrets
 check-secrets:  ## Scan repo for tracked .env files and leaked secrets
 	$(call SHOW_CMD,reta check-secrets)
 	@if command -v reta >/dev/null 2>&1 && reta check-secrets --help >/dev/null 2>&1; then \
 		reta check-secrets; \
 	elif [ -x "$(HOME)/.reta/lib/check-secrets" ]; then \
-		$(HOME)/.reta/lib/check-secrets; \
+		"$(HOME)/.reta/lib/check-secrets"; \
 	else \
 		echo "Error: check-secrets not found"; \
 		exit 1; \
 	fi
+endif
+
+# === Quality & Tests ===
+
+ifeq ($(filter check,$(_RETA_PROJ_OVERRIDES)),)
+# cmd: check.sh (ruff, mypy, $(TEST_CMD))
+# Next 1: git status -sb     Review modified files
+# Next 2: git commit -m "..." Commit verified changes
+check:  ## Run linters (ruff, mypy) and test suite
+	$(call SHOW_CMD,$(HOME)/.reta/lib/check.sh)
+	@if [ ! -x "$(HOME)/.reta/lib/check.sh" ]; then echo "Error: ~/.reta/lib/check.sh missing. Run 'reta doctor --fix'."; exit 1; fi
+	@RETA_TEST_CMD='$(subst ','\'',$(TEST_CMD))' "$(HOME)/.reta/lib/check.sh" $(if $(SERVICE),--service "$(SERVICE)")
+	@$(NEXT)
+endif
+
+ifeq ($(filter test,$(_RETA_PROJ_OVERRIDES)),)
+# cmd: check.sh --test-only ($(TEST_CMD))
+test:  ## Run test suite (uses TEST_CMD)
+	$(call SHOW_CMD,$(HOME)/.reta/lib/check.sh --test-only)
+	@if [ ! -x "$(HOME)/.reta/lib/check.sh" ]; then echo "Error: ~/.reta/lib/check.sh missing. Run 'reta doctor --fix'."; exit 1; fi
+	@RETA_TEST_CMD='$(subst ','\'',$(TEST_CMD))' "$(HOME)/.reta/lib/check.sh" --test-only $(if $(SERVICE),--service "$(SERVICE)")
+endif
 
 # --- PHONY ---
 
@@ -316,6 +362,7 @@ check-secrets:  ## Scan repo for tracked .env files and leaked secrets
         up down restart rebuild ps sh \
         logs logs-all logs-t logs-errors logs-warn \
         clean clean-docker \
-        export clean-export clean-exports \
+        export export-c export-code export-code-c clean-export clean-exports \
         git-sync git-status \
-        check-secrets
+        check-secrets \
+        check test

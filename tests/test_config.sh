@@ -3,13 +3,10 @@
 
 test_config_defaults_and_set_hints() {
     mkdir -p fakehome
-    local out
-    out=$(HOME="$PWD/fakehome" "$RETA_BIN" config hints)
-    assert_eq "hints=on" "$out"
+    assert_eq "hints=on" "$(HOME="$PWD/fakehome" "$RETA_BIN" config hints)"
 
     HOME="$PWD/fakehome" "$RETA_BIN" config hints off >/dev/null
-    out=$(HOME="$PWD/fakehome" "$RETA_BIN" config hints)
-    assert_eq "hints=off" "$out"
+    assert_eq "hints=off" "$(HOME="$PWD/fakehome" "$RETA_BIN" config hints)"
 }
 
 test_config_reset_restores_defaults() {
@@ -19,20 +16,25 @@ test_config_reset_restores_defaults() {
 
     HOME="$PWD/fakehome" "$RETA_BIN" config --reset >/dev/null
     assert_file_not_exists fakehome/.config/reta/config
-
-    local out
-    out=$(HOME="$PWD/fakehome" "$RETA_BIN" config hints)
-    assert_eq "hints=on" "$out"
+    assert_eq "hints=on" "$(HOME="$PWD/fakehome" "$RETA_BIN" config hints)"
 }
 
 test_config_rejects_unknown_key_and_invalid_value() {
     mkdir -p fakehome
-    assert_exit_code 1 env HOME="$PWD/fakehome" "$RETA_BIN" config unknown_key
-    assert_exit_code 2 env HOME="$PWD/fakehome" "$RETA_BIN" config hints invalid
+    local spec code key val
+    for spec in "1:unknown_key:" "2:hints:invalid" "2:search-depth:0" "2:search-depth:abc"; do
+        IFS=: read -r code key val <<<"$spec"
+        if [ -n "$val" ]; then
+            assert_exit_code "$code" env HOME="$PWD/fakehome" "$RETA_BIN" config "$key" "$val"
+        else
+            assert_exit_code "$code" env HOME="$PWD/fakehome" "$RETA_BIN" config "$key"
+        fi
+    done
 }
 
 test_config_hints_off_suppresses_next_steps() {
     mkdir -p fakehome
+    write_retasign
     HOME="$PWD/fakehome" "$RETA_BIN" config hints off >/dev/null
     echo "APP_KEY=abc" > .env.example
     echo "APP_KEY=abc" > .env
@@ -44,17 +46,13 @@ test_config_hints_off_suppresses_next_steps() {
 
 test_config_learn_mode_toggle() {
     mkdir -p fakehome
-    local out
-    out=$(HOME="$PWD/fakehome" "$RETA_BIN" config learn)
-    assert_eq "learn=off" "$out"
+    assert_eq "learn=off" "$(HOME="$PWD/fakehome" "$RETA_BIN" config learn)"
 
     HOME="$PWD/fakehome" "$RETA_BIN" config learn on >/dev/null
-    out=$(HOME="$PWD/fakehome" "$RETA_BIN" config learn)
-    assert_eq "learn=on" "$out"
+    assert_eq "learn=on" "$(HOME="$PWD/fakehome" "$RETA_BIN" config learn)"
 
     HOME="$PWD/fakehome" "$RETA_BIN" config --reset >/dev/null
-    out=$(HOME="$PWD/fakehome" "$RETA_BIN" config learn)
-    assert_eq "learn=off" "$out"
+    assert_eq "learn=off" "$(HOME="$PWD/fakehome" "$RETA_BIN" config learn)"
 }
 
 test_config_search_depth_setting() {
@@ -65,39 +63,29 @@ test_config_search_depth_setting() {
     assert_contains "$out" "recommended: 4"
 
     HOME="$PWD/fakehome" "$RETA_BIN" config search-depth 6 >/dev/null
-    out=$(NO_COLOR=1 HOME="$PWD/fakehome" "$RETA_BIN" config search-depth)
-    assert_contains "$out" "search-depth=6"
-
-    out=$(NO_COLOR=1 HOME="$PWD/fakehome" "$RETA_BIN" config)
-    assert_contains "$out" "recommended: 4"
-
-    assert_exit_code 2 env HOME="$PWD/fakehome" "$RETA_BIN" config search-depth 0
-    assert_exit_code 2 env HOME="$PWD/fakehome" "$RETA_BIN" config search-depth abc
+    assert_contains "$(NO_COLOR=1 HOME="$PWD/fakehome" "$RETA_BIN" config search-depth)" "search-depth=6"
+    assert_contains "$(NO_COLOR=1 HOME="$PWD/fakehome" "$RETA_BIN" config)" "recommended: 4"
 }
 
 test_config_agents_settings() {
     mkdir -p fakehome
-    local out
-    out=$(NO_COLOR=1 HOME="$PWD/fakehome" "$RETA_BIN" config agents-file)
-    assert_eq "agents-file=AGENTS.md" "$out"
+    assert_eq "agents-file=AGENTS.md" "$(NO_COLOR=1 HOME="$PWD/fakehome" "$RETA_BIN" config agents-file)"
 
     HOME="$PWD/fakehome" "$RETA_BIN" config agents-file CLAUDE.md >/dev/null
-    out=$(NO_COLOR=1 HOME="$PWD/fakehome" "$RETA_BIN" config agents-file)
-    assert_eq "agents-file=CLAUDE.md" "$out"
+    assert_eq "agents-file=CLAUDE.md" "$(NO_COLOR=1 HOME="$PWD/fakehome" "$RETA_BIN" config agents-file)"
 
     HOME="$PWD/fakehome" "$RETA_BIN" config agents-file "" >/dev/null
+    local out
     out=$(NO_COLOR=1 HOME="$PWD/fakehome" "$RETA_BIN" config agents-file)
     assert_contains "$out" "agents-file="
     assert_contains "$out" "disabled"
 
     echo "# Prompt" > prompt.md
     HOME="$PWD/fakehome" "$RETA_BIN" config agents-template prompt.md >/dev/null
-    out=$(NO_COLOR=1 HOME="$PWD/fakehome" "$RETA_BIN" config agents-template)
-    assert_contains "$out" "agents-template=$PWD/prompt.md"
+    assert_contains "$(NO_COLOR=1 HOME="$PWD/fakehome" "$RETA_BIN" config agents-template)" "agents-template=$PWD/prompt.md"
 
     HOME="$PWD/fakehome" "$RETA_BIN" config agents-template "" >/dev/null
-    out=$(NO_COLOR=1 HOME="$PWD/fakehome" "$RETA_BIN" config agents-template)
-    assert_contains "$out" "empty"
+    assert_contains "$(NO_COLOR=1 HOME="$PWD/fakehome" "$RETA_BIN" config agents-template)" "empty"
 }
 
 run_test "reta config reads and updates hints"         test_config_defaults_and_set_hints

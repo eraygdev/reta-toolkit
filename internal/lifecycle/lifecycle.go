@@ -1,6 +1,8 @@
 package lifecycle
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,10 +17,16 @@ import (
 	reta "github.com/eraygdev/reta-toolkit"
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/doctor"
+	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
 
-const latestReleaseAPI = "https://api.github.com/repos/eraygdev/reta-toolkit/releases/latest"
+const (
+	latestReleaseAPI   = "https://api.github.com/repos/eraygdev/reta-toolkit/releases/latest"
+	releaseHTTPTimeout = 20 * time.Second
+	maxBinarySizeBytes = 100 * 1024 * 1024
+	maxChecksumBytes   = 1024 * 1024
+)
 
 type githubRelease struct {
 	TagName string `json:"tag_name"`
@@ -36,76 +44,112 @@ func expectedAssetName() string {
 	return fmt.Sprintf("reta-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
 }
 
-func replaceBinary(exePath string, newBytes []byte) error {
-	newPath := exePath + ".new"
-	if err := os.WriteFile(newPath, newBytes, 0o755); err != nil {
-		return err
-	}
+func targetInstallBinary() (string, error) {
 	if runtime.GOOS == "windows" {
-		oldPath := exePath + ".old"
-		_ = os.Remove(oldPath)
-		if err := os.Rename(exePath, oldPath); err != nil {
-			_ = os.Remove(newPath)
-			return err
-		}
-		if err := os.Rename(newPath, exePath); err != nil {
-			_ = os.Rename(oldPath, exePath)
-			return err
-		}
-		_ = os.Remove(oldPath)
-		return nil
+		return filepath.Join(paths.WindowsBinDir(), "reta.exe"), nil
 	}
-	if err := os.Rename(newPath, exePath); err != nil {
-		_ = os.Remove(newPath)
+	return paths.LocalBinFile()
+}
+
+func installBuiltBinary(tmpPath, exePath string) error {
+	if runtime.GOOS == "windows" {
+		if _, err := os.Stat(exePath); err == nil {
+			oldPath := exePath + ".old"
+			_ = os.Remove(oldPath)
+			if err := os.Rename(exePath, oldPath); err != nil {
+				_ = os.Remove(tmpPath)
+				return err
+			}
+			if err := os.Rename(tmpPath, exePath); err != nil {
+				_ = os.Rename(oldPath, exePath)
+				return err
+			}
+			_ = os.Remove(oldPath)
+			return nil
+		}
+	}
+	if err := os.Rename(tmpPath, exePath); err != nil {
+		_ = os.Remove(tmpPath)
 		return err
 	}
 	return nil
 }
 
-func localReinstallAction() int {
-	c := ui.Colors()
-	home, _ := os.UserHomeDir()
-	retaRoot := filepath.Join(home, ".reta")
-	installSh := filepath.Join(retaRoot, "install.sh")
-	if _, err := os.Stat(installSh); err != nil {
-		installSh = "install.sh"
+func replaceBinary(exePath string, newBytes []byte) error {
+	newPath := exePath + ".new"
+	if err := os.WriteFile(newPath, newBytes, 0o755); err != nil {
+		return err
 	}
-	if _, err := os.Stat(installSh); err == nil {
-		fmt.Println("Running installation script...")
-		cmd := exec.Command(installSh)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err == nil {
-			fmt.Printf("  %sOK%s    Installation script completed successfully.\n", c.Green, c.Reset)
-			return 0
+	return installBuiltBinary(newPath, exePath)
+}
+
+func localReinstallAction() int {
+	retaRoot, err := paths.RetaRoot()
+	if err != nil {
+		ui.StatusErr(os.Stderr, err.Error())
+		return 1
+	}
+	targetBin, err := targetInstallBinary()
+	if err != nil {
+		ui.StatusErr(os.Stderr, err.Error())
+		return 1
+	}
+	if runtime.GOOS != "windows" {
+		installSh := filepath.Join(retaRoot, "install.sh")
+		if _, statErr := os.Stat(installSh); statErr != nil {
+			installSh = "install.sh"
+		}
+		if _, statErr := os.Stat(installSh); statErr == nil {
+			fmt.Println("Running installation script...")
+			cmd := exec.Command(installSh)
+			cmd.Stdout = os.Stdout
+			cmd.Stderr = os.Stderr
+			if runErr := cmd.Run(); runErr == nil {
+				ui.StatusOK(os.Stdout, "Installation script completed successfully.")
+				return 0
+			} else {
+				ui.StatusWarn(os.Stdout, fmt.Sprintf("install.sh failed (%v); falling back to go build.", runErr))
+			}
 		}
 	}
 
 	fmt.Println("Rebuilding binary locally...")
-	targetBin := filepath.Join(home, ".local", "bin", "reta")
 	buildDir := retaRoot
-	if _, err := os.Stat(filepath.Join(".", "cmd", "reta")); err == nil {
-		buildDir, _ = os.Getwd()
+	if _, statErr := os.Stat(filepath.Join(".", "cmd", "reta")); statErr == nil {
+		if cwd, wdErr := os.Getwd(); wdErr == nil {
+			buildDir = cwd
+		}
 	}
-	buildCmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", targetBin, "./cmd/reta")
+	if err := os.MkdirAll(filepath.Dir(targetBin), 0o755); err != nil {
+		ui.StatusErr(os.Stderr, fmt.Sprintf("Creating binary directory failed: %v", err))
+		return 1
+	}
+	tmpBin := targetBin + ".new"
+	buildCmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", tmpBin, "./cmd/reta")
 	buildCmd.Dir = buildDir
 	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	buildCmd.Stdout = os.Stdout
 	buildCmd.Stderr = os.Stderr
 	if err := buildCmd.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "  %sERR%s   Build failed: %v\n", c.Red, c.Reset, err)
+		_ = os.Remove(tmpBin)
+		ui.StatusErr(os.Stderr, fmt.Sprintf("Build failed: %v", err))
 		return 1
 	}
-	fmt.Printf("  %sOK%s    Rebuilt binary at %s\n", c.Green, c.Reset, targetBin)
+	if err := installBuiltBinary(tmpBin, targetBin); err != nil {
+		ui.StatusErr(os.Stderr, fmt.Sprintf("Installing binary failed: %v", err))
+		return 1
+	}
+	ui.StatusOK(os.Stdout, fmt.Sprintf("Rebuilt binary at %s", targetBin))
 	return 0
 }
 
-func updateFromGitRepo(retaRoot string, pullOnly bool) int {
-	c := ui.Colors()
+func updateFromGitRepo(retaRoot string, isPullOnly bool) int {
 	oldVer := strings.TrimSpace(reta.VersionRaw)
-	headCmd := exec.Command("git", "-C", retaRoot, "rev-parse", "HEAD")
-	oldHeadBytes, _ := headCmd.Output()
-	oldHead := strings.TrimSpace(string(oldHeadBytes))
+	oldHeadBytes, headErr := exec.Command("git", "-C", retaRoot, "rev-parse", "HEAD").Output()
+	oldHead := ""
+	if headErr == nil {
+		oldHead = strings.TrimSpace(string(oldHeadBytes))
+	}
 
 	fmt.Println("Pulling from origin...")
 	pullCmd := exec.Command("git", "-C", retaRoot, "pull", "--rebase")
@@ -115,21 +159,24 @@ func updateFromGitRepo(retaRoot string, pullOnly bool) int {
 		fmt.Println("")
 		stOut, _ := exec.Command("git", "-C", retaRoot, "status", "--porcelain").Output()
 		if strings.TrimSpace(string(stOut)) != "" {
-			fmt.Fprintf(os.Stderr, "  %sERR%s   You have uncommitted changes in ~/.reta.\n", c.Red, c.Reset)
+			ui.StatusErr(os.Stderr, "You have uncommitted changes in ~/.reta.")
 			fmt.Fprintln(os.Stderr, "         git pull --rebase needs a clean working tree.")
 		} else {
-			fmt.Fprintf(os.Stderr, "  %sERR%s   git pull --rebase failed. Run manually: cd ~/.reta && git pull --rebase\n", c.Red, c.Reset)
+			ui.StatusErr(os.Stderr, "git pull --rebase failed. Run manually: cd ~/.reta && git pull --rebase")
 		}
 		return 1
 	}
 
-	if pullOnly {
-		fmt.Printf("  %sOK%s    Pull completed successfully.\n", c.Green, c.Reset)
+	if isPullOnly {
+		ui.StatusOK(os.Stdout, "Pull completed successfully.")
 		return 0
 	}
 
-	newHeadBytes, _ := exec.Command("git", "-C", retaRoot, "rev-parse", "HEAD").Output()
-	newHead := strings.TrimSpace(string(newHeadBytes))
+	newHeadBytes, newHeadErr := exec.Command("git", "-C", retaRoot, "rev-parse", "HEAD").Output()
+	newHead := ""
+	if newHeadErr == nil {
+		newHead = strings.TrimSpace(string(newHeadBytes))
+	}
 	newVerBytes, err := os.ReadFile(filepath.Join(retaRoot, "VERSION"))
 	newVer := oldVer
 	if err == nil {
@@ -138,7 +185,7 @@ func updateFromGitRepo(retaRoot string, pullOnly bool) int {
 
 	fmt.Println("")
 	if oldHead != "" && oldHead == newHead {
-		fmt.Printf("  %sOK%s    Already up to date (%s).\n", c.Green, c.Reset, newVer)
+		ui.StatusOK(os.Stdout, fmt.Sprintf("Already up to date (%s).", newVer))
 	} else {
 		fmt.Println("Changes:")
 		diffCmd := exec.Command("git", "-C", retaRoot, "diff", "--stat", oldHead, newHead)
@@ -151,7 +198,7 @@ func updateFromGitRepo(retaRoot string, pullOnly bool) int {
 		}
 		fmt.Println("")
 		if oldVer != newVer {
-			fmt.Printf("  %sOK%s    Version: %s -> %s\n", c.Green, c.Reset, oldVer, newVer)
+			ui.StatusOK(os.Stdout, fmt.Sprintf("Version: %s -> %s", oldVer, newVer))
 		} else {
 			ui.PrintDim(os.Stdout, fmt.Sprintf("Version: %s (unchanged)", newVer))
 		}
@@ -160,101 +207,164 @@ func updateFromGitRepo(retaRoot string, pullOnly bool) int {
 	return localReinstallAction()
 }
 
-func updateFromRelease(retaRoot string) int {
-	c := ui.Colors()
-	curVer := strings.TrimPrefix(strings.TrimSpace(reta.VersionRaw), "v")
-	client := &http.Client{Timeout: 20 * time.Second}
+func parseChecksums(raw string) map[string]string {
+	sums := make(map[string]string)
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		name := strings.TrimPrefix(fields[1], "*")
+		sums[name] = strings.ToLower(fields[0])
+	}
+	return sums
+}
 
-	req, _ := http.NewRequest("GET", latestReleaseAPI, nil)
+func verifyAssetChecksum(data []byte, assetName, checksumBody string) error {
+	sums := parseChecksums(checksumBody)
+	expected, ok := sums[assetName]
+	if !ok || expected == "" {
+		return fmt.Errorf("checksum entry missing for %s", assetName)
+	}
+	actualBytes := sha256.Sum256(data)
+	actual := hex.EncodeToString(actualBytes[:])
+	if actual != expected {
+		return fmt.Errorf("checksum mismatch for %s: got %s, want %s", assetName, actual, expected)
+	}
+	return nil
+}
+
+func downloadBytes(client *http.Client, rawURL string, maxBytes int64) ([]byte, error) {
+	req, err := http.NewRequest("GET", rawURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("creating request for %s: %w", rawURL, err)
+	}
 	req.Header.Set("User-Agent", "reta-cli")
 	resp, err := client.Do(req)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "  %sERR%s   Failed to check latest release: %v\n", c.Red, c.Reset, err)
+		return nil, fmt.Errorf("downloading %s: %w", rawURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading response: %w", err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("download exceeds %d byte limit", maxBytes)
+	}
+	return data, nil
+}
+
+func updateFromRelease(retaRoot string) int {
+	curVer := strings.TrimPrefix(strings.TrimSpace(reta.VersionRaw), "v")
+	client := &http.Client{Timeout: releaseHTTPTimeout}
+
+	req, err := http.NewRequest("GET", latestReleaseAPI, nil)
+	if err != nil {
+		ui.StatusErr(os.Stderr, fmt.Sprintf("Failed to create release request: %v", err))
+		return 1
+	}
+	req.Header.Set("User-Agent", "reta-cli")
+	resp, err := client.Do(req)
+	if err != nil {
+		ui.StatusErr(os.Stderr, fmt.Sprintf("Failed to check latest release: %v", err))
 		return 1
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound {
-		fmt.Fprintf(os.Stderr, "  %sWARN%s  No published GitHub Releases found yet.\n", c.Yellow, c.Reset)
+		ui.StatusWarn(os.Stderr, "No published GitHub Releases found yet.")
 		return 1
 	}
 	if resp.StatusCode != http.StatusOK {
-		fmt.Fprintf(os.Stderr, "  %sERR%s   GitHub API returned status %d\n", c.Red, c.Reset, resp.StatusCode)
+		ui.StatusErr(os.Stderr, fmt.Sprintf("GitHub API returned status %d", resp.StatusCode))
 		return 1
 	}
 
 	var rel githubRelease
 	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-		fmt.Fprintf(os.Stderr, "  %sERR%s   Invalid release metadata: %v\n", c.Red, c.Reset, err)
+		ui.StatusErr(os.Stderr, fmt.Sprintf("Invalid release metadata: %v", err))
 		return 1
 	}
 
 	latestVer := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
 	if latestVer == "" || latestVer == curVer {
-		fmt.Printf("  %sOK%s    Already up to date (%s).\n", c.Green, c.Reset, curVer)
-		_ = doctor.EnsureBaseMK(retaRoot)
+		ui.StatusOK(os.Stdout, fmt.Sprintf("Already up to date (%s).", curVer))
+		if err := doctor.EnsureBaseMK(retaRoot); err != nil {
+			ui.StatusWarn(os.Stdout, fmt.Sprintf("failed to refresh base.mk: %v", err))
+		}
 		return 0
 	}
 
 	wantAsset := expectedAssetName()
 	downloadURL := ""
+	checksumURL := ""
 	for _, a := range rel.Assets {
 		if a.Name == wantAsset {
 			downloadURL = a.BrowserDownloadURL
-			break
+		} else if a.Name == "checksums.txt" {
+			checksumURL = a.BrowserDownloadURL
 		}
 	}
 	if downloadURL == "" {
-		fmt.Fprintf(os.Stderr, "  %sERR%s   Release %s has no binary for %s.\n", c.Red, c.Reset, rel.TagName, wantAsset)
+		ui.StatusErr(os.Stderr, fmt.Sprintf("Release %s has no binary for %s.", rel.TagName, wantAsset))
+		return 1
+	}
+	if checksumURL == "" {
+		ui.StatusErr(os.Stderr, fmt.Sprintf("Release %s is missing checksums.txt.", rel.TagName))
 		return 1
 	}
 
 	fmt.Printf("Downloading %s (%s)...\n", rel.TagName, wantAsset)
-	dlResp, err := client.Get(downloadURL)
+	checksumBytes, err := downloadBytes(client, checksumURL, maxChecksumBytes)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "  %sERR%s   Failed to download binary.\n", c.Red, c.Reset)
+		ui.StatusErr(os.Stderr, fmt.Sprintf("Failed to download checksums: %v", err))
 		return 1
 	}
-	defer dlResp.Body.Close()
-	if dlResp.StatusCode != http.StatusOK {
-		fmt.Fprintf(os.Stderr, "  %sERR%s   Failed to download binary (status %d).\n", c.Red, c.Reset, dlResp.StatusCode)
+	binBytes, err := downloadBytes(client, downloadURL, maxBinarySizeBytes)
+	if err != nil {
+		ui.StatusErr(os.Stderr, fmt.Sprintf("Failed to download binary: %v", err))
 		return 1
 	}
-
-	binBytes, err := io.ReadAll(dlResp.Body)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "  %sERR%s   Download interrupted: %v\n", c.Red, c.Reset, err)
+	if err := verifyAssetChecksum(binBytes, wantAsset, string(checksumBytes)); err != nil {
+		ui.StatusErr(os.Stderr, fmt.Sprintf("Checksum verification failed: %v", err))
 		return 1
 	}
 
 	exePath, err := os.Executable()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "  %sERR%s   Cannot determine executable path: %v\n", c.Red, c.Reset, err)
+		ui.StatusErr(os.Stderr, fmt.Sprintf("Cannot determine executable path: %v", err))
 		return 1
 	}
 	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
 		exePath = resolved
 	}
 	if err := replaceBinary(exePath, binBytes); err != nil {
-		fmt.Fprintf(os.Stderr, "  %sERR%s   Failed to replace %s: %v\n", c.Red, c.Reset, exePath, err)
+		ui.StatusErr(os.Stderr, fmt.Sprintf("Failed to replace %s: %v", exePath, err))
 		return 1
 	}
 
-	_ = doctor.EnsureBaseMK(retaRoot)
-	fmt.Printf("  %sOK%s    Updated reta: %s -> %s\n", c.Green, c.Reset, curVer, latestVer)
+	if err := doctor.EnsureBaseMK(retaRoot); err != nil {
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("updated binary, but failed to refresh base.mk: %v", err))
+	}
+	ui.StatusOK(os.Stdout, fmt.Sprintf("Updated reta: %s -> %s", curVer, latestVer))
 	return 0
 }
 
+// RunUpdate updates reta.
 func RunUpdate(args []string) error {
 	parser := cli.NewParser()
-	var forceBinary bool
-	var pullOnly bool
-	var localReinstall bool
+	var shouldForceBinary bool
+	var isPullOnly bool
+	var isLocalReinstall bool
 	var showHelp bool
-	parser.Bool(&forceBinary, "binary", "")
-	parser.Bool(&pullOnly, "pull", "")
-	parser.Bool(&localReinstall, "local", "")
-	parser.Bool(&localReinstall, "install", "")
+	parser.Bool(&shouldForceBinary, "binary", "")
+	parser.Bool(&isPullOnly, "pull", "")
+	parser.Bool(&isLocalReinstall, "local", "")
+	parser.Bool(&isLocalReinstall, "install", "")
 	parser.Bool(&showHelp, "help", "h")
 
 	pos, err := parser.Parse(args)
@@ -271,18 +381,20 @@ func RunUpdate(args []string) error {
 		return nil
 	}
 
-	if localReinstall || (len(pos) > 0 && pos[0] == "install") {
+	if isLocalReinstall || (len(pos) > 0 && pos[0] == "install") {
 		if code := localReinstallAction(); code != 0 {
 			return cli.Exit(code, "")
 		}
 		return nil
 	}
 
-	home, _ := os.UserHomeDir()
-	retaRoot := filepath.Join(home, ".reta")
-	if !forceBinary {
-		if info, err := os.Stat(filepath.Join(retaRoot, ".git")); err == nil && info.IsDir() {
-			if code := updateFromGitRepo(retaRoot, pullOnly); code != 0 {
+	retaRoot, err := paths.RetaRoot()
+	if err != nil {
+		return cli.Wrap(1, err, "")
+	}
+	if !shouldForceBinary {
+		if info, statErr := os.Stat(filepath.Join(retaRoot, ".git")); statErr == nil && info.IsDir() {
+			if code := updateFromGitRepo(retaRoot, isPullOnly); code != 0 {
 				return cli.Exit(code, "")
 			}
 			return nil
@@ -294,15 +406,47 @@ func RunUpdate(args []string) error {
 	return nil
 }
 
+func isWithinRoot(candidate, root string) bool {
+	if candidate == "" || root == "" {
+		return false
+	}
+	cleanCand := filepath.Clean(candidate)
+	cleanRoot := filepath.Clean(root)
+	return cleanCand == cleanRoot || strings.HasPrefix(cleanCand, cleanRoot+string(filepath.Separator))
+}
+
+func isRetaManagedSymlink(targetBin, retaRoot string) (bool, string) {
+	rawLink, err := os.Readlink(targetBin)
+	if err != nil {
+		return false, ""
+	}
+	if !filepath.IsAbs(rawLink) {
+		rawLink = filepath.Join(filepath.Dir(targetBin), rawLink)
+	}
+	if isWithinRoot(rawLink, retaRoot) {
+		return true, rawLink
+	}
+	resolvedLink, linkErr := filepath.EvalSymlinks(targetBin)
+	if linkErr != nil || resolvedLink == "" {
+		return false, rawLink
+	}
+	resolvedRoot, rootErr := filepath.EvalSymlinks(retaRoot)
+	if rootErr == nil && isWithinRoot(resolvedLink, resolvedRoot) {
+		return true, resolvedLink
+	}
+	return isWithinRoot(resolvedLink, retaRoot), resolvedLink
+}
+
+// RunUninstall removes reta.
 func RunUninstall(args []string) error {
 	parser := cli.NewParser()
-	var keepSource bool
-	var assumeYes bool
+	var shouldKeepSource bool
+	var shouldAssumeYes bool
 	var showHelp bool
 
-	parser.Bool(&keepSource, "keep", "")
-	parser.Bool(&keepSource, "keep-source", "")
-	parser.Bool(&assumeYes, "yes", "y")
+	parser.Bool(&shouldKeepSource, "keep", "")
+	parser.Bool(&shouldKeepSource, "keep-source", "")
+	parser.Bool(&shouldAssumeYes, "yes", "y")
 	parser.Bool(&showHelp, "help", "h")
 
 	_, err := parser.Parse(args)
@@ -317,65 +461,79 @@ func RunUninstall(args []string) error {
 		return nil
 	}
 
-	c := ui.Colors()
-	home, _ := os.UserHomeDir()
-	retaRoot := filepath.Join(home, ".reta")
+	retaRoot, err := paths.RetaRoot()
+	if err != nil {
+		return cli.Wrap(1, err, "")
+	}
 
 	fmt.Println("reta uninstall")
 	fmt.Println("")
 
 	if runtime.GOOS == "windows" {
-		binPath := filepath.Join(os.Getenv("LOCALAPPDATA"), "reta", "bin", "reta.exe")
+		binPath := filepath.Join(paths.WindowsBinDir(), "reta.exe")
 		if _, err := os.Stat(binPath); err == nil {
 			if err := os.Remove(binPath); err != nil {
 				oldPath := binPath + ".old"
 				_ = os.Remove(oldPath)
 				if rErr := os.Rename(binPath, oldPath); rErr == nil {
-					fmt.Printf("  %sWARN%s  %s is in use; renamed to %s (delete after closing terminal)\n", c.Yellow, c.Reset, binPath, oldPath)
+					ui.StatusWarn(os.Stdout, fmt.Sprintf("%s is in use; renamed to %s (delete after closing terminal)", binPath, oldPath))
 				} else {
-					fmt.Printf("  %sWARN%s  Could not remove %s (%v); delete it manually\n", c.Yellow, c.Reset, binPath, err)
+					ui.StatusWarn(os.Stdout, fmt.Sprintf("Could not remove %s (%v); delete it manually", binPath, err))
 				}
 			} else {
-				fmt.Printf("  %sOK%s    removed %s\n", c.Green, c.Reset, binPath)
+				ui.StatusOK(os.Stdout, fmt.Sprintf("removed %s", binPath))
 			}
 		}
 	} else {
-		targetBin := filepath.Join(home, ".local", "bin", "reta")
-		if fi, err := os.Lstat(targetBin); err == nil {
-			if fi.Mode()&os.ModeSymlink != 0 {
-				t, _ := filepath.EvalSymlinks(targetBin)
-				expected, _ := filepath.EvalSymlinks(filepath.Join(retaRoot, "bin", "reta"))
-				if t == expected || strings.HasPrefix(t, retaRoot) {
-					_ = os.Remove(targetBin)
-					fmt.Printf("  %sOK%s    removed %s\n", c.Green, c.Reset, targetBin)
-				} else {
-					fmt.Printf("  %sWARN%s  %s points to %s, leaving it alone\n", c.Yellow, c.Reset, targetBin, t)
+		targetBin, binErr := paths.LocalBinFile()
+		if binErr == nil {
+			if fi, err := os.Lstat(targetBin); err == nil {
+				if fi.Mode()&os.ModeSymlink != 0 {
+					isManaged, targetDesc := isRetaManagedSymlink(targetBin, retaRoot)
+					if isManaged {
+						if rmErr := os.Remove(targetBin); rmErr != nil {
+							ui.StatusWarn(os.Stdout, fmt.Sprintf("could not remove %s: %v", targetBin, rmErr))
+						} else {
+							ui.StatusOK(os.Stdout, fmt.Sprintf("removed %s", targetBin))
+						}
+					} else {
+						ui.StatusWarn(os.Stdout, fmt.Sprintf("%s points to %s, leaving it alone", targetBin, targetDesc))
+					}
+				} else if fi.Mode().IsRegular() {
+					if rmErr := os.Remove(targetBin); rmErr != nil {
+						ui.StatusWarn(os.Stdout, fmt.Sprintf("could not remove %s: %v", targetBin, rmErr))
+					} else {
+						ui.StatusOK(os.Stdout, fmt.Sprintf("removed %s", targetBin))
+					}
 				}
-			} else if fi.Mode().IsRegular() {
-				_ = os.Remove(targetBin)
-				fmt.Printf("  %sOK%s    removed %s\n", c.Green, c.Reset, targetBin)
+			} else {
+				ui.PrintDim(os.Stdout, fmt.Sprintf("%s not found (nothing to remove)", targetBin))
 			}
-		} else {
-			ui.PrintDim(os.Stdout, fmt.Sprintf("%s not found (nothing to remove)", targetBin))
 		}
 
-		for _, comp := range []string{
-			filepath.Join(home, ".local", "share", "bash-completion", "completions", "reta"),
-			filepath.Join(home, ".zfunc", "_reta"),
-		} {
+		var completions []string
+		if bashComp, err := paths.BashCompletionFile(); err == nil {
+			completions = append(completions, bashComp)
+		}
+		if zshComp, err := paths.ZshCompletionFile(); err == nil {
+			completions = append(completions, zshComp)
+		}
+		for _, comp := range completions {
 			if _, err := os.Lstat(comp); err == nil {
 				_ = os.Remove(comp)
-				fmt.Printf("  %sOK%s    removed %s\n", c.Green, c.Reset, comp)
+				ui.StatusOK(os.Stdout, fmt.Sprintf("removed %s", comp))
 			}
 		}
 	}
 
-	if keepSource {
-		fmt.Printf("  %sOK%s    kept %s (--keep)\n", c.Green, c.Reset, retaRoot)
+	if shouldKeepSource {
+		ui.StatusOK(os.Stdout, fmt.Sprintf("kept %s (--keep)", retaRoot))
 		return nil
 	}
 
-	_ = os.RemoveAll(filepath.Join(home, ".cache", "reta"))
+	if cacheDir, err := paths.CacheDir(); err == nil {
+		_ = os.RemoveAll(cacheDir)
+	}
 
 	fi, err := os.Lstat(retaRoot)
 	if err != nil {
@@ -385,9 +543,9 @@ func RunUninstall(args []string) error {
 
 	if fi.Mode()&os.ModeSymlink != 0 {
 		target, _ := os.Readlink(retaRoot)
-		fmt.Printf("  %sOK%s    %s is a symlink -> %s\n", c.Green, c.Reset, retaRoot, target)
+		ui.StatusOK(os.Stdout, fmt.Sprintf("%s is a symlink -> %s", retaRoot, target))
 		_ = os.Remove(retaRoot)
-		fmt.Printf("  %sOK%s    removed symlink (source directory kept intact)\n", c.Green, c.Reset)
+		ui.StatusOK(os.Stdout, "removed symlink (source directory kept intact)")
 		return nil
 	}
 
@@ -397,7 +555,7 @@ func RunUninstall(args []string) error {
 		return cli.Exit(1, "%s does not look like a reta installation.", retaRoot)
 	}
 
-	if !assumeYes {
+	if !shouldAssumeYes {
 		fmt.Printf("\nAbout to delete: %s\n", retaRoot)
 		if !ui.ConfirmYes(os.Stdout, "Continue? [y/N] ") {
 			ui.PrintDim(os.Stdout, "Cancelled.")
@@ -408,6 +566,6 @@ func RunUninstall(args []string) error {
 	if err := os.RemoveAll(retaRoot); err != nil {
 		return cli.Wrap(1, err, "")
 	}
-	fmt.Printf("  %sOK%s    removed %s\n", c.Green, c.Reset, retaRoot)
+	ui.StatusOK(os.Stdout, fmt.Sprintf("removed %s", retaRoot))
 	return nil
 }

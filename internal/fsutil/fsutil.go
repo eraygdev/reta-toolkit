@@ -1,0 +1,122 @@
+package fsutil
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	utf8BOM          = "\xef\xbb\xbf"
+	binaryProbeLimit = 4096
+)
+
+var gitignoreEnvRules = map[string]bool{
+	".env":     true,
+	"/.env":    true,
+	".env*":    true,
+	"/.env*":   true,
+	"*.env":    true,
+	"**/.env":  true,
+	"**/.env*": true,
+}
+
+var osJunkFiles = map[string]bool{
+	".DS_Store":   true,
+	"Thumbs.db":   true,
+	"desktop.ini": true,
+}
+
+// IsOSJunkFile detects OS junk filenames.
+func IsOSJunkFile(name string) bool {
+	return osJunkFiles[name]
+}
+
+// IsBinaryBytes detects NUL bytes.
+func IsBinaryBytes(rawBytes []byte) bool {
+	limit := len(rawBytes)
+	if limit > binaryProbeLimit {
+		limit = binaryProbeLimit
+	}
+	return bytes.IndexByte(rawBytes[:limit], 0) >= 0
+}
+
+// NormalizeText strips BOM and CRLF.
+func NormalizeText(raw string) string {
+	cleaned := strings.TrimPrefix(raw, utf8BOM)
+	return strings.ReplaceAll(cleaned, "\r\n", "\n")
+}
+
+var testDirs = map[string]bool{
+	"tests": true, "test": true, "__tests__": true,
+	"testdata": true, "testutil": true, "testutils": true,
+}
+
+// IsTestDir checks if directory name represents a test directory.
+func IsTestDir(name string) bool {
+	return testDirs[strings.ToLower(name)]
+}
+
+// IsTestFilename checks if filename matches test naming conventions.
+func IsTestFilename(name string) bool {
+	low := strings.ToLower(name)
+	return strings.HasPrefix(low, "test_") ||
+		strings.Contains(low, "_test.") ||
+		strings.Contains(low, ".test.") ||
+		strings.Contains(low, ".spec.") ||
+		strings.HasSuffix(low, "_spec.rb") ||
+		strings.HasSuffix(low, "test.java") ||
+		strings.HasSuffix(low, "tests.java") ||
+		strings.HasSuffix(low, "test.kt") ||
+		low == "conftest.py"
+}
+
+// IsTestPath checks if path belongs to a test directory or is a test file.
+func IsTestPath(relPosix string) bool {
+	clean := strings.Trim(filepath.ToSlash(relPosix), "/")
+	parts := strings.Split(clean, "/")
+	for _, part := range parts[:len(parts)-1] {
+		if IsTestDir(part) {
+			return true
+		}
+	}
+	return IsTestFilename(parts[len(parts)-1])
+}
+
+// IsEnvGitignored checks .env ignore rule.
+func IsEnvGitignored(root string) bool {
+	data, err := os.ReadFile(filepath.Join(root, ".gitignore"))
+	if err != nil {
+		return false
+	}
+	for _, raw := range strings.Split(NormalizeText(string(data)), "\n") {
+		pat := strings.TrimSpace(raw)
+		if pat == "" || strings.HasPrefix(pat, "#") {
+			continue
+		}
+		if gitignoreEnvRules[pat] {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseKeyValueFile parses key=value lines.
+func ParseKeyValueFile(path string) (map[string]string, error) {
+	rawBytes, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	values := make(map[string]string)
+	for _, rawLine := range strings.Split(NormalizeText(string(rawBytes)), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || !strings.Contains(line, "=") {
+			continue
+		}
+		key, val, _ := strings.Cut(line, "=")
+		values[strings.TrimSpace(key)] = strings.TrimSpace(val)
+	}
+	return values, nil
+}

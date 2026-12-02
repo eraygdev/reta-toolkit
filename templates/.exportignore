@@ -1,0 +1,21 @@
+# .exportignore — rules for `make export` (`reta export`).
+#
+# Sections:
+#   # DETAILED  -> omit content, keep filename & byte size in export (default)
+#   # HIDDEN    -> completely omit from export (no filename, no byte size)
+#
+# Syntax (gitignore-style):
+#   dir/        ignore directory
+#   *.ext       ignore extension
+#   path/file   ignore specific file
+
+# DETAILED (omitted from content, listed with byte size)
+# data/
+# logs/
+
+# HIDDEN (completely omitted — no filename, no byte size)
+.env
+.env.local
+.DS_Store
+Thumbs.db
+# exports/

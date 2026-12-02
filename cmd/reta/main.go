@@ -11,6 +11,7 @@ import (
 	"github.com/eraygdev/reta-toolkit/internal/adopt"
 	"github.com/eraygdev/reta-toolkit/internal/clean"
 	"github.com/eraygdev/reta-toolkit/internal/cli"
+	"github.com/eraygdev/reta-toolkit/internal/clip"
 	"github.com/eraygdev/reta-toolkit/internal/config"
 	"github.com/eraygdev/reta-toolkit/internal/doctor"
 	"github.com/eraygdev/reta-toolkit/internal/envfile"
@@ -20,6 +21,7 @@ import (
 	"github.com/eraygdev/reta-toolkit/internal/lifecycle"
 	"github.com/eraygdev/reta-toolkit/internal/port"
 	"github.com/eraygdev/reta-toolkit/internal/projectinit"
+	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/search"
 	"github.com/eraygdev/reta-toolkit/internal/secrets"
 	"github.com/eraygdev/reta-toolkit/internal/shell"
@@ -27,12 +29,12 @@ import (
 )
 
 type command struct {
-	Name   string
-	Desc   string
-	Group  string
-	Order  int
-	Hidden bool
-	Run    func(args []string) error
+	Name    string
+	Aliases []string
+	Desc    string
+	Group   string
+	Order   int
+	Run     func(args []string) error
 }
 
 var commands = []command{
@@ -86,14 +88,6 @@ var commands = []command{
 		Run:   lifecycle.RunUninstall,
 	},
 	{
-		Name:   "check-secrets",
-		Desc:   "Scan a project for tracked .env files and hardcoded secrets.",
-		Group:  "Utilities",
-		Order:  30,
-		Hidden: true,
-		Run:    secrets.Run,
-	},
-	{
 		Name:  "clean",
 		Desc:  "Safe system cleanup with before/after disk and RAM summary.",
 		Group: "Utilities",
@@ -113,6 +107,14 @@ var commands = []command{
 		Group: "Utilities",
 		Order: 50,
 		Run:   port.Run,
+	},
+	{
+		Name:    "c",
+		Aliases: []string{"copy"},
+		Desc:    "Save and copy reusable prompts or file contents to clipboard.",
+		Group:   "Utilities",
+		Order:   55,
+		Run:     clip.Run,
 	},
 	{
 		Name:  "completion",
@@ -136,22 +138,6 @@ var commands = []command{
 		Run:   doctor.Run,
 	},
 	{
-		Name:   "export",
-		Desc:   "Export project source files into markdown for AI context.",
-		Group:  "Utilities",
-		Order:  35,
-		Hidden: true,
-		Run:    exporter.Run,
-	},
-	{
-		Name:   "hint",
-		Desc:   "Display Next steps for a Makefile target.",
-		Group:  "Utilities",
-		Order:  99,
-		Hidden: true,
-		Run:    hint.Run,
-	},
-	{
 		Name:  "adopt-makefile",
 		Desc:  "Convert an existing Makefile to use ~/.reta/lib/base.mk.",
 		Group: "Utilities",
@@ -160,10 +146,39 @@ var commands = []command{
 	},
 }
 
+func runTemplateCheck(args []string) error {
+	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Println("Usage: reta template-check")
+		fmt.Println("")
+		fmt.Println("Print a notice to stderr if the current directory's .retasign template version is outdated.")
+		return nil
+	}
+	retasign.WarnIfOutdated(".")
+	return nil
+}
+
+func shouldWarnOutdatedTemplate(cmdName string, args []string) bool {
+	switch cmdName {
+	case "init", "hint", "template-check", "export", "export-context", "check-secrets", "completion", "shell-init", "help":
+		return false
+	}
+	for _, arg := range args {
+		if arg == "--help" || arg == "-h" {
+			return false
+		}
+	}
+	return true
+}
+
 func findCommand(name string) *command {
 	for i := range commands {
 		if commands[i].Name == name {
 			return &commands[i]
+		}
+		for _, alias := range commands[i].Aliases {
+			if alias == name {
+				return &commands[i]
+			}
 		}
 	}
 	return nil
@@ -202,9 +217,6 @@ func printMainHelp(version string) {
 
 	prevGroup := ""
 	for _, cmd := range sorted {
-		if cmd.Hidden {
-			continue
-		}
 		if cmd.Group != prevGroup {
 			fmt.Println("")
 			fmt.Printf("  %s%s%s\n", c.Yellow, cmd.Group, c.Reset)
@@ -225,13 +237,11 @@ func handleExit(err error) {
 	var exitErr *cli.ExitError
 	if errors.As(err, &exitErr) {
 		if exitErr.Message != "" {
-			c := ui.Colors()
-			fmt.Fprintf(os.Stderr, "%sError:%s %s\n", c.Red, c.Reset, exitErr.Message)
+			ui.PrintError(os.Stderr, exitErr.Message)
 		}
 		os.Exit(exitErr.Code)
 	}
-	c := ui.Colors()
-	fmt.Fprintf(os.Stderr, "%sError:%s %v\n", c.Red, c.Reset, err)
+	ui.PrintError(os.Stderr, err.Error())
 	os.Exit(1)
 }
 
@@ -268,8 +278,35 @@ func main() {
 		os.Exit(0)
 	}
 
-	if cmdName == "export-context" {
+	switch cmdName {
+	case "export", "export-context":
+		if os.Getenv("RETA_INTERNAL") != "1" {
+			ui.PrintError(os.Stderr, "'reta export' cannot be run directly. Use 'make export' in a reta project instead.")
+			os.Exit(1)
+		}
 		handleExit(exporter.Run(rest))
+	case "check-secrets":
+		if os.Getenv("RETA_INTERNAL") != "1" {
+			ui.PrintError(os.Stderr, "'reta check-secrets' cannot be run directly. Use 'make check-secrets' (or 'reta hook install') instead.")
+			os.Exit(1)
+		}
+		handleExit(secrets.Run(rest))
+	case "hint":
+		if os.Getenv("RETA_INTERNAL") != "1" {
+			ui.PrintError(os.Stderr, "'reta hint' is an internal command managed by Makefile.")
+			os.Exit(1)
+		}
+		handleExit(hint.Run(rest))
+	case "template-check":
+		if os.Getenv("RETA_INTERNAL") != "1" {
+			ui.PrintError(os.Stderr, "'reta template-check' is an internal command managed by Makefile.")
+			os.Exit(1)
+		}
+		handleExit(runTemplateCheck(rest))
+	}
+
+	if shouldWarnOutdatedTemplate(cmdName, rest) {
+		retasign.WarnIfOutdated(".")
 	}
 
 	if cmd := findCommand(cmdName); cmd != nil {

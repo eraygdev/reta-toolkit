@@ -13,3 +13,6 @@ var BaseMK string
 
 //go:embed lib/test.sh
 var TestSH string
+
+//go:embed lib/check.sh
+var CheckSH string

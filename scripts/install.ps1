@@ -4,13 +4,38 @@ $Repo = "eraygdev/reta-toolkit"
 $Arch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq "Arm64") { "arm64" } else { "amd64" }
 $Asset = "reta-windows-$Arch.exe"
 $Url = "https://github.com/$Repo/releases/latest/download/$Asset"
+$ChecksumUrl = "https://github.com/$Repo/releases/latest/download/checksums.txt"
 
 $InstallDir = Join-Path $env:LOCALAPPDATA "reta\bin"
 $BinPath = Join-Path $InstallDir "reta.exe"
+$TempBin = "$BinPath.tmp"
+$ChecksumPath = Join-Path $InstallDir "checksums.txt"
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 Write-Host "Downloading $Asset..."
-Invoke-WebRequest -Uri $Url -OutFile $BinPath -UseBasicParsing
+try {
+    Invoke-WebRequest -Uri $Url -OutFile $TempBin -UseBasicParsing
+    Invoke-WebRequest -Uri $ChecksumUrl -OutFile $ChecksumPath -UseBasicParsing
+
+    $ExpectedHash = $null
+    foreach ($Line in Get-Content $ChecksumPath) {
+        $Parts = ($Line.Trim() -split "\s+")
+        if ($Parts.Count -ge 2 -and $Parts[1].TrimStart("*") -eq $Asset) {
+            $ExpectedHash = $Parts[0].ToLowerInvariant()
+            break
+        }
+    }
+    if (-not $ExpectedHash) {
+        throw "Checksum entry not found for $Asset."
+    }
+    $ActualHash = (Get-FileHash -Path $TempBin -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($ActualHash -ne $ExpectedHash) {
+        throw "Checksum mismatch for $Asset (expected $ExpectedHash, got $ActualHash)."
+    }
+    Move-Item -Force -Path $TempBin -Destination $BinPath
+} finally {
+    Remove-Item -Force $TempBin, $ChecksumPath -ErrorAction SilentlyContinue
+}
 
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if (-not ($UserPath -split ";" | Where-Object { $_ -eq $InstallDir })) {

@@ -1,0 +1,134 @@
+//go:build windows
+
+package clip
+
+import (
+	"encoding/binary"
+	"fmt"
+	"runtime"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+const (
+	cfUnicodeText       = 13
+	cfHDrop             = 15
+	gmemMoveable        = 0x0002
+	maxClipboardRetries = 5
+	clipboardRetryDelay = 20 * time.Millisecond
+)
+
+var (
+	user32DLL        = windows.NewLazySystemDLL("user32.dll")
+	kernel32DLL      = windows.NewLazySystemDLL("kernel32.dll")
+	procOpenClip     = user32DLL.NewProc("OpenClipboard")
+	procCloseClip    = user32DLL.NewProc("CloseClipboard")
+	procEmptyClip    = user32DLL.NewProc("EmptyClipboard")
+	procSetClipData  = user32DLL.NewProc("SetClipboardData")
+	procGlobalAlloc  = kernel32DLL.NewProc("GlobalAlloc")
+	procGlobalLock   = kernel32DLL.NewProc("GlobalLock")
+	procGlobalUnlock = kernel32DLL.NewProc("GlobalUnlock")
+	procGlobalFree   = kernel32DLL.NewProc("GlobalFree")
+	procMoveMemory   = kernel32DLL.NewProc("RtlMoveMemory")
+)
+
+// ClipboardTool reports Windows clipboard support.
+func ClipboardTool() (string, bool) {
+	return "Windows clipboard API", true
+}
+
+func writeClipboardBytes(format uintptr, payload []byte) error {
+	if len(payload) == 0 {
+		return fmt.Errorf("clipboard payload is empty")
+	}
+	byteLen := uintptr(len(payload))
+
+	opened := false
+	var openErr error
+	for attempt := 0; attempt < maxClipboardRetries; attempt++ {
+		ret, _, callErr := procOpenClip.Call(0)
+		if ret != 0 {
+			opened = true
+			break
+		}
+		openErr = callErr
+		time.Sleep(clipboardRetryDelay)
+	}
+	if !opened {
+		return fmt.Errorf("OpenClipboard failed: %w", openErr)
+	}
+	defer procCloseClip.Call()
+
+	if ret, _, emptyErr := procEmptyClip.Call(); ret == 0 {
+		return fmt.Errorf("EmptyClipboard failed: %w", emptyErr)
+	}
+
+	hMem, _, allocErr := procGlobalAlloc.Call(gmemMoveable, byteLen)
+	if hMem == 0 {
+		return fmt.Errorf("GlobalAlloc failed: %w", allocErr)
+	}
+
+	memPtr, _, lockErr := procGlobalLock.Call(hMem)
+	if memPtr == 0 {
+		_, _, _ = procGlobalFree.Call(hMem)
+		return fmt.Errorf("GlobalLock failed: %w", lockErr)
+	}
+
+	// Avoid uintptr-to-unsafe.Pointer conversion.
+	_, _, _ = procMoveMemory.Call(memPtr, uintptr(unsafe.Pointer(&payload[0])), byteLen)
+	runtime.KeepAlive(payload)
+	_, _, _ = procGlobalUnlock.Call(hMem)
+
+	if ret, _, setErr := procSetClipData.Call(format, hMem); ret == 0 {
+		_, _, _ = procGlobalFree.Call(hMem)
+		return fmt.Errorf("SetClipboardData failed: %w", setErr)
+	}
+	return nil
+}
+
+func writeSystemClipboard(text string) error {
+	utf16, err := windows.UTF16FromString(text)
+	if err != nil {
+		return fmt.Errorf("encoding UTF-16 text: %w", err)
+	}
+	payload := make([]byte, len(utf16)*2)
+	for i, unit := range utf16 {
+		binary.LittleEndian.PutUint16(payload[i*2:], unit)
+	}
+	return writeClipboardBytes(cfUnicodeText, payload)
+}
+
+func buildDropFilesPayload(absPaths []string) ([]byte, error) {
+	var hdr [20]byte
+	binary.LittleEndian.PutUint32(hdr[0:4], 20)
+	binary.LittleEndian.PutUint32(hdr[16:20], 1)
+	buf := make([]byte, 0, len(hdr)+len(absPaths)*64)
+	buf = append(buf, hdr[:]...)
+
+	for _, p := range absPaths {
+		u16, err := windows.UTF16FromString(p)
+		if err != nil {
+			return nil, fmt.Errorf("encoding UTF-16 path %s: %w", p, err)
+		}
+		for _, unit := range u16 {
+			var b [2]byte
+			binary.LittleEndian.PutUint16(b[:], unit)
+			buf = append(buf, b[:]...)
+		}
+	}
+	buf = append(buf, 0, 0)
+	return buf, nil
+}
+
+func writeSystemClipboardFiles(absPaths []string) error {
+	if len(absPaths) == 0 {
+		return fmt.Errorf("no files provided for clipboard")
+	}
+	payload, err := buildDropFilesPayload(absPaths)
+	if err != nil {
+		return err
+	}
+	return writeClipboardBytes(cfHDrop, payload)
+}

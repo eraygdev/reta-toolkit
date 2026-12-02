@@ -1,7 +1,9 @@
 package port
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
@@ -12,11 +14,27 @@ import (
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
 
+const (
+	minUserPort       = 1024
+	minValidPort      = 1
+	maxValidPort      = 65535
+	maxImageColLen    = 22
+	truncatedImageLen = 19
+)
+
 type portEntry struct {
 	Port    string
 	Command string
 	PID     string
 	Addr    string
+}
+
+type killPlan struct {
+	dockerNames []string
+	pids        []string
+	report      []string
+	risky       []string
+	notFound    []string
 }
 
 var knownSystemPorts = map[string]bool{
@@ -78,7 +96,7 @@ func portClass(port, pid string) string {
 	if knownSystemPorts[port] {
 		return "system"
 	}
-	if p, err := strconv.Atoi(port); err == nil && p < 1024 {
+	if p, err := strconv.Atoi(port); err == nil && p < minUserPort {
 		return "system"
 	}
 	return "user"
@@ -138,13 +156,34 @@ func formatEntry(e portEntry) string {
 	return fmt.Sprintf("%-8s %-20s %-8s %s", e.Port, e.Command, e.PID, e.Addr)
 }
 
-func validatePort(port string) bool {
-	p, err := strconv.Atoi(port)
-	if err != nil || p < 1 || p > 65535 {
-		fmt.Fprintf(os.Stderr, "  %sERR%s   Invalid port: %s (must be 1-65535)\n", ui.Colors().Red, ui.Colors().Reset, port)
-		return false
+func parsePositivePID(raw string) (int, bool) {
+	pid, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || pid <= 0 {
+		return 0, false
 	}
-	return true
+	return pid, true
+}
+
+func validatePort(port string) error {
+	p, err := strconv.Atoi(port)
+	if err != nil || p < minValidPort || p > maxValidPort {
+		return fmt.Errorf("Invalid port: %s (must be %d-%d)", port, minValidPort, maxValidPort)
+	}
+	return nil
+}
+
+func groupPortsByClass(entries []portEntry) (sysEntries, dkrEntries, usrEntries []portEntry) {
+	for _, e := range entries {
+		switch portClass(e.Port, e.PID) {
+		case "system":
+			sysEntries = append(sysEntries, e)
+		case "docker":
+			dkrEntries = append(dkrEntries, e)
+		default:
+			usrEntries = append(usrEntries, e)
+		}
+	}
+	return sysEntries, dkrEntries, usrEntries
 }
 
 func printGroup(label string, entries []portEntry) {
@@ -161,7 +200,7 @@ func printGroup(label string, entries []portEntry) {
 func cmdDocker() int {
 	c := ui.Colors()
 	if !dockerAvailable() {
-		fmt.Fprintf(os.Stderr, "  %sERR%s   Docker is not available or not running.\n", c.Red, c.Reset)
+		ui.StatusErr(os.Stderr, "Docker is not available or not running.")
 		return 1
 	}
 	out, err := exec.Command("docker", "ps", "--format", "{{.Names}}|{{.Image}}|{{.Status}}|{{.Ports}}").Output()
@@ -210,8 +249,8 @@ func cmdDocker() int {
 			ports = strings.Join(uniq, ", ")
 		}
 
-		if len(image) > 22 {
-			image = image[:19] + "..."
+		if len(image) > maxImageColLen {
+			image = image[:truncatedImageLen] + "..."
 		}
 		fmt.Printf("  %s%-20s%s %-22s %-12s %s\n", c.Cyan, name, c.Reset, image, status, ports)
 	}
@@ -223,13 +262,14 @@ func cmdList(args []string) int {
 	filter := ""
 	if len(args) > 0 {
 		filter = args[0]
-		if !validatePort(filter) {
+		if err := validatePort(filter); err != nil {
+			ui.StatusErr(os.Stderr, err.Error())
 			return 1
 		}
 	}
 	entries, err := collectPorts()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "  %sERR%s   %v\n", ui.Colors().Red, ui.Colors().Reset, err)
+		ui.StatusErr(os.Stderr, err.Error())
 		return 1
 	}
 	if len(entries) == 0 {
@@ -248,18 +288,7 @@ func cmdList(args []string) int {
 		return 0
 	}
 
-	var sysEntries, dkrEntries, usrEntries []portEntry
-	for _, e := range filtered {
-		switch portClass(e.Port, e.PID) {
-		case "system":
-			sysEntries = append(sysEntries, e)
-		case "docker":
-			dkrEntries = append(dkrEntries, e)
-		default:
-			usrEntries = append(usrEntries, e)
-		}
-	}
-
+	sysEntries, dkrEntries, usrEntries := groupPortsByClass(filtered)
 	c := ui.Colors()
 	fmt.Printf("  %s%-8s %-20s %-8s %s%s\n", c.Bold, "PORT", "COMMAND", "PID", "ADDRESS", c.Reset)
 	printGroup("SYSTEM", sysEntries)
@@ -268,28 +297,24 @@ func cmdList(args []string) int {
 	return 0
 }
 
-func confirmYes(prompt string) bool {
-	return ui.ConfirmYes(os.Stdout, prompt)
-}
-
 func cmdKillByPort(port string) int {
-	if !validatePort(port) {
+	if err := validatePort(port); err != nil {
+		ui.StatusErr(os.Stderr, err.Error())
 		return 1
 	}
-	c := ui.Colors()
 	dkrMap := dockerPortMap()
 	if container, ok := dkrMap[port]; ok {
 		fmt.Println("")
 		fmt.Printf("Port %s is handled by Docker container: %s\n", port, container)
-		if !confirmYes("Stop this container? [y/N] ") {
+		if !ui.ConfirmYes(os.Stdout, "Stop this container? [y/N] ") {
 			ui.PrintDim(os.Stdout, "Cancelled.")
 			return 0
 		}
 		if err := exec.Command("docker", "stop", container).Run(); err != nil {
-			fmt.Fprintf(os.Stderr, "  %sERR%s   failed to stop container %s\n", c.Red, c.Reset, container)
+			ui.StatusErr(os.Stderr, fmt.Sprintf("failed to stop container %s", container))
 			return 1
 		}
-		fmt.Printf("  %sOK%s    stopped container %s (port %s released)\n", c.Green, c.Reset, container, port)
+		ui.StatusOK(os.Stdout, fmt.Sprintf("stopped container %s (port %s released)", container, port))
 		return 0
 	}
 
@@ -301,11 +326,11 @@ func cmdKillByPort(port string) int {
 
 	if portClass(port, "-") == "system" {
 		fmt.Println("")
-		fmt.Printf("  %sWARN%s  Port %s is a system service port.\n", c.Yellow, c.Reset, port)
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("Port %s is a system service port.", port))
 		fmt.Println("         Stopping it can break networking, printing, or other")
 		fmt.Println("         system services.")
 		fmt.Println("")
-		if !confirmYes("Really continue? [y/N] ") {
+		if !ui.ConfirmYes(os.Stdout, "Really continue? [y/N] ") {
 			ui.PrintDim(os.Stdout, "Cancelled.")
 			return 0
 		}
@@ -315,31 +340,29 @@ func cmdKillByPort(port string) int {
 	fmt.Printf("Target: port %s\n", port)
 	fmt.Printf("PIDs:   %s\n", strings.Join(pids, " "))
 	fmt.Println("")
-	if !confirmYes("Kill these processes? [y/N] ") {
+	if !ui.ConfirmYes(os.Stdout, "Kill these processes? [y/N] ") {
 		ui.PrintDim(os.Stdout, "Cancelled.")
 		return 0
 	}
 
 	killed := killPIDs(pids)
 	if killed == 0 && len(pids) > 0 {
+		ui.StatusFail(os.Stdout, fmt.Sprintf("Could not terminate process(es) on port %s (Permission Denied)", port))
 		if runtime.GOOS == "windows" {
-			fmt.Printf("  %sFAIL%s  Could not terminate process(es) on port %s (Permission Denied)\n", c.Red, c.Reset, port)
 			fmt.Println("         Fix: Re-run PowerShell or Terminal as Administrator.")
 		} else {
-			fmt.Printf("  %sFAIL%s  Could not terminate process(es) on port %s (Permission Denied)\n", c.Red, c.Reset, port)
 			fmt.Printf("         Fix: Retry with sudo: sudo reta port kill %s\n", port)
 		}
 		return 1
 	}
-	fmt.Printf("  %sOK%s    Killed %d process(es).\n", c.Green, c.Reset, killed)
+	ui.StatusOK(os.Stdout, fmt.Sprintf("Killed %d process(es).", killed))
 	return 0
 }
 
 func cmdKillInteractive() int {
-	c := ui.Colors()
 	entries, err := collectPorts()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "  %sERR%s   %v\n", c.Red, c.Reset, err)
+		ui.StatusErr(os.Stderr, err.Error())
 		return 1
 	}
 	if len(entries) == 0 {
@@ -347,17 +370,7 @@ func cmdKillInteractive() int {
 		return 0
 	}
 
-	var sysList, dkrList, usrList []portEntry
-	for _, e := range entries {
-		switch portClass(e.Port, e.PID) {
-		case "system":
-			sysList = append(sysList, e)
-		case "docker":
-			dkrList = append(dkrList, e)
-		default:
-			usrList = append(usrList, e)
-		}
-	}
+	sysList, dkrList, usrList := groupPortsByClass(entries)
 	ordered := append(append(sysList, dkrList...), usrList...)
 
 	fmt.Println("Listening ports:")
@@ -375,116 +388,137 @@ func cmdKillInteractive() int {
 	fmt.Println("")
 
 	fmt.Print("Select (index/port, space or comma separated, q to quit): ")
-	choice, _ := ui.ReadLine()
+	choice, readErr := ui.ReadLine()
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		ui.StatusErr(os.Stderr, fmt.Sprintf("reading selection: %v", readErr))
+		return 1
+	}
 	choice = strings.TrimSpace(choice)
-	if choice == "" || choice == "q" {
+	if choice == "" || strings.EqualFold(choice, "q") {
 		return 0
 	}
 
-	tokens := strings.Fields(strings.ReplaceAll(choice, ",", " "))
-	var dockerNames, pids, report, risky []string
-	seenPorts := make(map[string]bool)
-	seenDocker := make(map[string]bool)
-	seenPIDs := make(map[string]bool)
-	seenRisky := make(map[string]bool)
-	for _, tok := range tokens {
-		var selected *portEntry
-		if idx, err := strconv.Atoi(tok); err == nil && idx >= 1 && idx <= len(ordered) {
-			selected = &ordered[idx-1]
-		}
-		if selected == nil {
-			for i := range ordered {
-				if ordered[i].Port == tok {
-					selected = &ordered[i]
-					break
-				}
-			}
-		}
-		if selected == nil {
-			fmt.Printf("  %sWARN%s  Not found: %s\n", c.Yellow, c.Reset, tok)
-			continue
-		}
-		if seenPorts[selected.Port] {
-			continue
-		}
-		seenPorts[selected.Port] = true
-
-		if selected.PID == "docker" {
-			if !seenDocker[selected.Command] {
-				seenDocker[selected.Command] = true
-				dockerNames = append(dockerNames, selected.Command)
-			}
-			report = append(report, fmt.Sprintf("port %s -> docker container %s", selected.Port, selected.Command))
-		} else if selected.PID == "" || selected.PID == "-" {
-			report = append(report, fmt.Sprintf("port %s -> no PID visible (elevated privileges may be needed)", selected.Port))
-		} else {
-			if !seenPIDs[selected.PID] {
-				seenPIDs[selected.PID] = true
-				pids = append(pids, selected.PID)
-			}
-			report = append(report, fmt.Sprintf("port %s -> PID %s (%s)", selected.Port, selected.PID, selected.Command))
-		}
-		if portClass(selected.Port, selected.PID) == "system" && !seenRisky[selected.Port] {
-			seenRisky[selected.Port] = true
-			risky = append(risky, selected.Port)
-		}
+	plan := buildKillPlan(choice, ordered)
+	for _, missingTok := range plan.notFound {
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("Not found: %s", missingTok))
 	}
-
-	if len(dockerNames) == 0 && len(pids) == 0 {
+	if len(plan.dockerNames) == 0 && len(plan.pids) == 0 {
 		ui.PrintDim(os.Stdout, "Nothing to kill.")
 		return 0
 	}
 
 	fmt.Println("")
 	fmt.Println("Targets:")
-	for _, r := range report {
-		fmt.Printf("  - %s\n", r)
+	for _, item := range plan.report {
+		fmt.Printf("  - %s\n", item)
 	}
 
-	if len(risky) > 0 {
+	if len(plan.risky) > 0 {
 		fmt.Println("")
-		fmt.Printf("  %sWARN%s  You are about to stop system service port(s): %s\n", c.Yellow, c.Reset, strings.Join(risky, " "))
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("You are about to stop system service port(s): %s", strings.Join(plan.risky, " ")))
 		fmt.Println("         This can break networking, printing, databases, or other")
 		fmt.Println("         system services. Proceed with extreme caution.")
 		fmt.Println("")
-		if !confirmYes("Really continue? [y/N] ") {
+		if !ui.ConfirmYes(os.Stdout, "Really continue? [y/N] ") {
 			ui.PrintDim(os.Stdout, "Cancelled.")
 			return 0
 		}
 	} else {
 		fmt.Println("")
-		if !confirmYes("Proceed? [y/N] ") {
+		if !ui.ConfirmYes(os.Stdout, "Proceed? [y/N] ") {
 			ui.PrintDim(os.Stdout, "Cancelled.")
 			return 0
 		}
 	}
 
+	hasFailure := false
 	fmt.Println("")
-	if len(dockerNames) > 0 {
-		cmdArgs := append([]string{"stop"}, dockerNames...)
+	if len(plan.dockerNames) > 0 {
+		cmdArgs := append([]string{"stop"}, plan.dockerNames...)
 		if err := exec.Command("docker", cmdArgs...).Run(); err == nil {
-			fmt.Printf("  %sOK%s    stopped container(s): %s\n", c.Green, c.Reset, strings.Join(dockerNames, " "))
+			ui.StatusOK(os.Stdout, fmt.Sprintf("stopped container(s): %s", strings.Join(plan.dockerNames, " ")))
 		} else {
-			fmt.Fprintf(os.Stderr, "  %sERR%s   failed to stop container(s): %s\n", c.Red, c.Reset, strings.Join(dockerNames, " "))
+			ui.StatusErr(os.Stderr, fmt.Sprintf("failed to stop container(s): %s", strings.Join(plan.dockerNames, " ")))
+			hasFailure = true
 		}
 	}
-	if len(pids) > 0 {
-		killed := killPIDs(pids)
+	if len(plan.pids) > 0 {
+		killed := killPIDs(plan.pids)
 		if killed == 0 {
+			ui.StatusFail(os.Stdout, "Could not terminate process(es) (Permission Denied)")
 			if runtime.GOOS == "windows" {
-				fmt.Printf("  %sFAIL%s  Could not terminate process(es) (Permission Denied)\n", c.Red, c.Reset)
 				fmt.Println("         Fix: Re-run PowerShell or Terminal as Administrator.")
 			} else {
-				fmt.Printf("  %sFAIL%s  Could not terminate process(es) (Permission Denied)\n", c.Red, c.Reset)
 				fmt.Println("         Fix: Retry with sudo: sudo reta port kill ...")
 			}
+			hasFailure = true
 		} else {
-			fmt.Printf("  %sOK%s    killed %d process(es)\n", c.Green, c.Reset, killed)
+			ui.StatusOK(os.Stdout, fmt.Sprintf("killed %d process(es)", killed))
 		}
+	}
+	if hasFailure {
+		return 1
 	}
 	return 0
 }
 
+func buildKillPlan(choice string, ordered []portEntry) killPlan {
+	var plan killPlan
+	seenEntries := make(map[string]bool)
+	seenDocker := make(map[string]bool)
+	seenPIDs := make(map[string]bool)
+	seenRisky := make(map[string]bool)
+
+	for _, tok := range strings.Fields(strings.ReplaceAll(choice, ",", " ")) {
+		var matches []portEntry
+		if idx, err := strconv.Atoi(tok); err == nil && idx >= 1 && idx <= len(ordered) {
+			matches = append(matches, ordered[idx-1])
+		}
+		if len(matches) == 0 {
+			for i := range ordered {
+				if ordered[i].Port == tok {
+					matches = append(matches, ordered[i])
+				}
+			}
+		}
+		if len(matches) == 0 {
+			plan.notFound = append(plan.notFound, tok)
+			continue
+		}
+
+		for _, selected := range matches {
+			entryKey := selected.Port + "\x00" + selected.PID
+			if seenEntries[entryKey] {
+				continue
+			}
+			seenEntries[entryKey] = true
+
+			switch selected.PID {
+			case "docker":
+				if !seenDocker[selected.Command] {
+					seenDocker[selected.Command] = true
+					plan.dockerNames = append(plan.dockerNames, selected.Command)
+				}
+				plan.report = append(plan.report, fmt.Sprintf("port %s -> docker container %s", selected.Port, selected.Command))
+			case "", "-":
+				plan.report = append(plan.report, fmt.Sprintf("port %s -> no PID visible (elevated privileges may be needed)", selected.Port))
+			default:
+				if !seenPIDs[selected.PID] {
+					seenPIDs[selected.PID] = true
+					plan.pids = append(plan.pids, selected.PID)
+				}
+				plan.report = append(plan.report, fmt.Sprintf("port %s -> PID %s (%s)", selected.Port, selected.PID, selected.Command))
+			}
+			if portClass(selected.Port, selected.PID) == "system" && !seenRisky[selected.Port] {
+				seenRisky[selected.Port] = true
+				plan.risky = append(plan.risky, selected.Port)
+			}
+		}
+	}
+	return plan
+}
+
+// Run manages listening ports.
 func Run(args []string) error {
 	if len(args) == 0 {
 		printHelp()
@@ -519,7 +553,7 @@ func Run(args []string) error {
 		printHelp()
 		return nil
 	default:
-		fmt.Fprintf(os.Stderr, "  %sERR%s   Unknown subcommand: %s\n", ui.Colors().Red, ui.Colors().Reset, sub)
+		ui.StatusErr(os.Stderr, fmt.Sprintf("Unknown subcommand: %s", sub))
 		fmt.Println("Run: reta port help")
 		return cli.Exit(1, "")
 	}

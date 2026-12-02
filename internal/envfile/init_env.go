@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/eraygdev/reta-toolkit/internal/cli"
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
+	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
 
@@ -23,17 +25,18 @@ func printInitEnvHelp() {
 	fmt.Println("  -h, --help         Show this help message")
 }
 
+// RunInitEnv generates .env file.
 func RunInitEnv(args []string) error {
 	parser := cli.NewParser()
 	inputPath := ".env.example"
 	outputPath := ".env"
-	var force bool
-	var dryRun bool
+	var shouldForce bool
+	var isDryRun bool
 	var showHelp bool
 
 	parser.Bool(&showHelp, "help", "h")
-	parser.Bool(&force, "force", "f")
-	parser.Bool(&dryRun, "dry-run", "n")
+	parser.Bool(&shouldForce, "force", "f")
+	parser.Bool(&isDryRun, "dry-run", "n")
 	parser.String(&inputPath, "input", "i")
 	parser.String(&outputPath, "output", "o")
 
@@ -48,6 +51,9 @@ func RunInitEnv(args []string) error {
 	if len(pos) > 0 {
 		return cli.Exit(2, "unexpected argument: %s", pos[0])
 	}
+	if err := retasign.RequireSignatureForPath(filepath.Dir(inputPath)); err != nil {
+		return cli.Exit(1, "%s", err.Error())
+	}
 
 	c := ui.Colors()
 	if _, err := os.Stat(inputPath); err != nil {
@@ -55,7 +61,7 @@ func RunInitEnv(args []string) error {
 		return cli.Exit(1, "%s not found in %s", inputPath, cwd)
 	}
 
-	if _, err := os.Stat(outputPath); err == nil && !force {
+	if _, err := os.Stat(outputPath); err == nil && !shouldForce {
 		return cli.Exit(1, "%s already exists. Use %s--force%s to overwrite.", outputPath, c.Bold, c.Reset)
 	}
 
@@ -69,8 +75,7 @@ func RunInitEnv(args []string) error {
 	fmt.Printf("  output: %s\n", outputPath)
 	fmt.Println()
 
-	cleanedRaw := strings.TrimPrefix(string(rawData), "\xef\xbb\xbf")
-	text := strings.TrimSuffix(strings.ReplaceAll(cleanedRaw, "\r\n", "\n"), "\n")
+	text := strings.TrimSuffix(fsutil.NormalizeText(string(rawData)), "\n")
 	rawLines := strings.Split(text, "\n")
 	outputLines := make([]string, 0, len(rawLines))
 	secretCount, hashCount, promptCount, skipCount := 0, 0, 0, 0
@@ -84,12 +89,12 @@ func RunInitEnv(args []string) error {
 		}
 
 		if strings.Contains(rawLine, "=") {
-			exportPrefix := ""
+			linePrefix := ""
 			lineBody := rawLine
-			if strings.HasPrefix(stripped, "export ") {
-				idx := strings.Index(rawLine, "export ")
-				exportPrefix = rawLine[:idx+7]
-				lineBody = rawLine[idx+7:]
+			if strings.HasPrefix(stripped, exportPrefix) {
+				idx := strings.Index(rawLine, exportPrefix)
+				linePrefix = rawLine[:idx+len(exportPrefix)]
+				lineBody = rawLine[idx+len(exportPrefix):]
 			}
 
 			key, value, _ := strings.Cut(lineBody, "=")
@@ -100,48 +105,23 @@ func RunInitEnv(args []string) error {
 				continue
 			}
 
-			switch marker {
-			case "GENERATE_SECRET":
-				newVal, err := generateSecret()
-				if err != nil {
-					return cli.Wrap(1, err, "")
-				}
-				outputLines = append(outputLines, fmt.Sprintf("%s%s=%s", exportPrefix, key, newVal))
+			resolved, kind, resolveErr := resolveEnvMarker(key, marker, tty)
+			if resolveErr != nil {
+				return cli.Wrap(1, resolveErr, "")
+			}
+			switch kind {
+			case "secret":
 				secretCount++
-				fmt.Printf("  %sgenerated%s %s%s%s\n", c.Green, c.Reset, c.Cyan, key, c.Reset)
-			case "AUTO_HASH":
-				if !tty {
-					fmt.Printf("  %sskip%s %s (non-interactive)\n", c.Yellow, c.Reset, key)
-					outputLines = append(outputLines, fmt.Sprintf("%s%s=", exportPrefix, key))
-					skipCount++
-				} else {
-					pw, err := readPasswordPrompt(fmt.Sprintf("  password for %s: ", key))
-					if err != nil || pw == "" {
-						fmt.Printf("  %sskip%s %s (empty password)\n", c.Yellow, c.Reset, key)
-						outputLines = append(outputLines, fmt.Sprintf("%s%s=", exportPrefix, key))
-						skipCount++
-					} else {
-						h, err := hashPassword(pw)
-						if err != nil {
-							return cli.Wrap(1, err, "")
-						}
-						outputLines = append(outputLines, fmt.Sprintf("%s%s=%s", exportPrefix, key, h))
-						hashCount++
-						fmt.Printf("  %shashed%s %s%s%s\n", c.Green, c.Reset, c.Cyan, key, c.Reset)
-					}
-				}
-			case "":
-				userVal := ""
-				if tty {
-					userVal = readLinePrompt(fmt.Sprintf("  %s %s(press Enter to skip)%s: ", key, c.Dim, c.Reset))
-				}
-				outputLines = append(outputLines, fmt.Sprintf("%s%s=%s", exportPrefix, key, userVal))
+				outputLines = append(outputLines, fmt.Sprintf("%s%s=%s", linePrefix, key, resolved))
+			case "hash":
+				hashCount++
+				outputLines = append(outputLines, fmt.Sprintf("%s%s=%s", linePrefix, key, resolved))
+			case "skip":
+				skipCount++
+				outputLines = append(outputLines, fmt.Sprintf("%s%s=", linePrefix, key))
+			case "prompt":
 				promptCount++
-				if userVal != "" {
-					fmt.Printf("  %sset%s %s%s%s\n", c.Green, c.Reset, c.Cyan, key, c.Reset)
-				} else {
-					fmt.Printf("  %sskip%s %s\n", c.Yellow, c.Reset, key)
-				}
+				outputLines = append(outputLines, fmt.Sprintf("%s%s=%s", linePrefix, key, resolved))
 			default:
 				outputLines = append(outputLines, rawLine)
 			}
@@ -151,46 +131,24 @@ func RunInitEnv(args []string) error {
 	}
 
 	result := strings.Join(outputLines, "\n") + "\n"
-	if dryRun {
+	if isDryRun {
 		fmt.Printf("\n%s--- dry run, would write: ---%s\n", c.Dim, c.Reset)
 		fmt.Print(result)
 		fmt.Printf("%s--- end ---%s\n", c.Dim, c.Reset)
 		return nil
 	}
 
-	if dir := filepath.Dir(outputPath); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return cli.Wrap(1, err, "")
-		}
-	}
-	if err := os.WriteFile(outputPath, []byte(result), 0o600); err != nil {
+	if err := writePrivateFile(outputPath, result); err != nil {
 		return cli.Wrap(1, err, "")
 	}
-	_ = os.Chmod(outputPath, 0o600)
 
 	fmt.Println()
 	fmt.Printf("%sdone%s %s\n", c.Green, c.Reset, outputPath)
 	fmt.Printf("  %d secret(s), %d hash(es), %d prompt(s), %d skipped\n", secretCount, hashCount, promptCount, skipCount)
 
-	if giData, err := os.ReadFile(".gitignore"); err == nil {
-		ignored := false
-		patterns := map[string]bool{
-			".env": true, "/.env": true, ".env*": true, "/.env*": true,
-			"*.env": true, "**/.env": true, "**/.env*": true,
-		}
-		for _, raw := range strings.Split(string(giData), "\n") {
-			pat := strings.TrimSpace(raw)
-			if pat == "" || strings.HasPrefix(pat, "#") {
-				continue
-			}
-			if patterns[pat] {
-				ignored = true
-				break
-			}
-		}
-		if !ignored {
-			fmt.Printf("\n%swarn%s .env is not in .gitignore — add it before committing!\n", c.Yellow, c.Reset)
-		}
+	if _, err := os.Stat(".gitignore"); err == nil && !fsutil.IsEnvGitignored(".") {
+		fmt.Println("")
+		ui.StatusWarn(os.Stdout, ".env is not in .gitignore — add it before committing!")
 	}
 
 	steps := []string{

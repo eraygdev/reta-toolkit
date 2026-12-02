@@ -12,6 +12,8 @@ import (
 
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/config"
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
+	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
@@ -41,38 +43,29 @@ func printHelp() {
 }
 
 func registryFile() string {
-	home, err := os.UserHomeDir()
+	p, err := paths.ProjectsFile()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".config", "reta", "projects.txt")
+	return p
 }
+
+const defaultProjectColWidth = 20
 
 func jumpFile() string {
-	home, err := os.UserHomeDir()
+	p, err := paths.JumpFile()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".cache", "reta", "last_path")
-}
-
-func resolvePath(p string) string {
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		abs = filepath.Clean(p)
-	}
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
-		return real
-	}
-	return abs
+	return p
 }
 
 func isSkippedPath(p string) bool {
-	resolved := resolvePath(p)
-	home, err := os.UserHomeDir()
+	resolved := paths.ResolveAbs(p)
+	home, err := paths.HomeDir()
 	var parts []string
 	if err == nil {
-		homeResolved := resolvePath(home)
+		homeResolved := paths.ResolveAbs(home)
 		if rel, err := filepath.Rel(homeResolved, resolved); err == nil && !strings.HasPrefix(rel, "..") && rel != "." {
 			parts = strings.Split(filepath.ToSlash(rel), "/")
 		}
@@ -97,27 +90,54 @@ func isSkippedPath(p string) bool {
 	return false
 }
 
-func saveProjects(paths []string) {
+func saveProjects(projectPaths []string) error {
 	rf := registryFile()
 	if rf == "" {
-		return
+		return fmt.Errorf("resolving project registry path")
 	}
 	seen := make(map[string]bool)
-	unique := make([]string, 0, len(paths))
-	for _, p := range paths {
-		rp := resolvePath(p)
+	unique := make([]string, 0, len(projectPaths))
+	for _, p := range projectPaths {
+		rp := paths.ResolveAbs(p)
 		if !seen[rp] {
 			seen[rp] = true
 			unique = append(unique, rp)
 		}
 	}
 	sort.Strings(unique)
-	_ = os.MkdirAll(filepath.Dir(rf), 0o755)
+	if err := os.MkdirAll(filepath.Dir(rf), 0o755); err != nil {
+		return fmt.Errorf("creating registry directory: %w", err)
+	}
 	content := strings.Join(unique, "\n")
 	if len(unique) > 0 {
 		content += "\n"
 	}
-	_ = os.WriteFile(rf, []byte(content), 0o644)
+	if err := os.WriteFile(rf, []byte(content), 0o644); err != nil {
+		return fmt.Errorf("writing %s: %w", rf, err)
+	}
+	return nil
+}
+
+func promptAddSignature(dir string) (sigID string, isEOF bool, err error) {
+	c := ui.Colors()
+	ui.StatusWarn(os.Stderr, fmt.Sprintf("%s missing .retasign", dir))
+	fmt.Fprint(os.Stderr, "[y/N] Add signature? (No removes from cache) ")
+	ans, readErr := ui.ReadLine()
+	if readErr != nil && ans == "" {
+		fmt.Fprintln(os.Stderr, "")
+		return "", true, nil
+	}
+	ans = strings.ToLower(strings.TrimSpace(ans))
+	if ans == "y" || ans == "yes" {
+		newSig, wErr := retasign.WriteSignature(dir)
+		if wErr != nil {
+			return "", false, wErr
+		}
+		ui.StatusOK(os.Stderr, fmt.Sprintf("added .retasign (%s)", newSig))
+		return newSig, false, nil
+	}
+	fmt.Fprintf(os.Stderr, "  %sRemoved:%s %s\n", c.Dim, c.Reset, dir)
+	return "", false, nil
 }
 
 func loadAndValidateCache(promptMissing bool) ([]string, map[string]string) {
@@ -130,89 +150,81 @@ func loadAndValidateCache(promptMissing bool) ([]string, map[string]string) {
 	if err != nil {
 		return nil, idMap
 	}
-	c := ui.Colors()
-	rawLines := strings.Split(strings.TrimSuffix(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n"), "\n")
+	rawLines := strings.Split(strings.TrimSuffix(fsutil.NormalizeText(string(data)), "\n"), "\n")
 	if len(rawLines) == 1 && rawLines[0] == "" {
 		rawLines = nil
 	}
 
-	var paths []string
+	var validPaths []string
 	seen := make(map[string]bool)
-	dirty := false
+	isDirty := false
 
 	for _, line := range rawLines {
 		stripped := strings.TrimSpace(line)
 		if stripped == "" {
-			dirty = true
+			isDirty = true
 			continue
 		}
 		info, err := os.Stat(stripped)
 		if err != nil || !info.IsDir() {
-			dirty = true
+			isDirty = true
 			continue
 		}
-		resolved := resolvePath(stripped)
+		resolved := paths.ResolveAbs(stripped)
 		if seen[resolved] || isSkippedPath(resolved) {
-			dirty = true
+			isDirty = true
 			continue
 		}
 
 		sigID := retasign.ReadSignatureID(resolved)
 		if sigID != "" {
 			seen[resolved] = true
-			paths = append(paths, resolved)
+			validPaths = append(validPaths, resolved)
 			idMap[resolved] = sigID
 			continue
 		}
 
 		if !promptMissing {
-			dirty = true
+			isDirty = true
 			continue
 		}
 
-		fmt.Fprintf(os.Stderr, "%sWarn:%s %s missing .retasign\n", c.Yellow, c.Reset, resolved)
-		fmt.Fprint(os.Stderr, "[y/N] Add signature? (No removes from cache) ")
-		ans, readErr := ui.ReadLine()
-		if readErr != nil && ans == "" {
-			fmt.Fprintln(os.Stderr, "")
+		newSig, isEOF, sigErr := promptAddSignature(resolved)
+		if isEOF {
 			seen[resolved] = true
-			paths = append(paths, resolved)
+			validPaths = append(validPaths, resolved)
 			idMap[resolved] = "rid?r"
 			continue
 		}
-		ans = strings.ToLower(strings.TrimSpace(ans))
-		if ans == "y" || ans == "yes" {
-			newSig, wErr := retasign.WriteSignature(resolved)
-			if wErr == nil {
-				fmt.Fprintf(os.Stderr, "  %sOK%s    added .retasign (%s)\n", c.Green, c.Reset, newSig)
-				seen[resolved] = true
-				paths = append(paths, resolved)
-				idMap[resolved] = newSig
-			}
+		if sigErr == nil && newSig != "" {
+			seen[resolved] = true
+			validPaths = append(validPaths, resolved)
+			idMap[resolved] = newSig
 		} else {
-			dirty = true
-			fmt.Fprintf(os.Stderr, "  %sRemoved:%s %s\n", c.Dim, c.Reset, resolved)
+			isDirty = true
 		}
 	}
 
-	sort.Strings(paths)
+	sort.Strings(validPaths)
 	rawStripped := make([]string, 0, len(rawLines))
 	for _, ln := range rawLines {
 		rawStripped = append(rawStripped, strings.TrimSpace(ln))
 	}
-	same := len(paths) == len(rawStripped)
-	if same {
-		for i := range paths {
-			if paths[i] != rawStripped[i] {
-				same = false
+	isSame := len(validPaths) == len(rawStripped)
+	if isSame {
+		for i := range validPaths {
+			if validPaths[i] != rawStripped[i] {
+				isSame = false
 				break
 			}
 		}
 	}
-	if dirty || !same {
-		saveProjects(paths)
+	if isDirty || !isSame {
+		if err := saveProjects(validPaths); err != nil {
+			ui.StatusWarn(os.Stderr, err.Error())
+		}
 	}
-	return paths, idMap
+	return validPaths, idMap
 }
 
 func scanHomeForProjects(root string, maxDepth int) map[string]string {
@@ -256,7 +268,7 @@ func scanHomeForProjects(root string, maxDepth int) map[string]string {
 			}
 			subPath := filepath.Join(cur.path, entry.Name())
 			if sigID := retasign.ReadSignatureID(subPath); sigID != "" {
-				found[resolvePath(subPath)] = sigID
+				found[paths.ResolveAbs(subPath)] = sigID
 			}
 			if nextDepth < maxDepth {
 				stack = append(stack, frame{path: subPath, depth: nextDepth})
@@ -295,14 +307,17 @@ func mergeDiscovered(projects []string, idMap map[string]string, discovered map[
 		}
 	}
 	if changed || !same {
-		saveProjects(mergedPaths)
+		if err := saveProjects(mergedPaths); err != nil {
+			ui.StatusWarn(os.Stderr, err.Error())
+		}
 	}
 	return mergedPaths, mergedMap
 }
 
+// RegisterDir caches signed project directory.
 func RegisterDir(dir string) {
 	projects, idMap := loadAndValidateCache(false)
-	resolved := resolvePath(dir)
+	resolved := paths.ResolveAbs(dir)
 	if isSkippedPath(resolved) {
 		return
 	}
@@ -315,123 +330,137 @@ func RegisterDir(dir string) {
 	}
 	idMap[resolved] = sigID
 	projects = append(projects, resolved)
-	saveProjects(projects)
+	if err := saveProjects(projects); err != nil {
+		ui.StatusWarn(os.Stderr, err.Error())
+	}
 }
 
-func removeFromCache(target string) {
+func removeFromCache(target string) error {
 	rf := registryFile()
 	if rf == "" {
-		return
+		return nil
 	}
-	data, err := os.ReadFile(rf)
+	rawBytes, err := os.ReadFile(rf)
 	if err != nil {
-		return
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("reading %s: %w", rf, err)
 	}
 	var kept []string
-	for _, raw := range strings.Split(string(data), "\n") {
-		s := strings.TrimSpace(raw)
-		if s != "" && s != target {
-			kept = append(kept, s)
+	for _, raw := range strings.Split(string(rawBytes), "\n") {
+		entry := strings.TrimSpace(raw)
+		if entry != "" && entry != target {
+			kept = append(kept, entry)
 		}
 	}
 	content := strings.Join(kept, "\n")
 	if len(kept) > 0 {
 		content += "\n"
 	}
-	_ = os.WriteFile(rf, []byte(content), 0o644)
+	if err := os.WriteFile(rf, []byte(content), 0o644); err != nil {
+		return fmt.Errorf("writing %s: %w", rf, err)
+	}
+	return nil
 }
 
-func ensureInCache(target string) {
+func ensureInCache(target string) error {
 	rf := registryFile()
 	if rf == "" {
-		return
+		return fmt.Errorf("resolving project registry path")
 	}
-	resolved := resolvePath(target)
+	resolved := paths.ResolveAbs(target)
 	seen := make(map[string]bool)
 	var lines []string
-	if data, err := os.ReadFile(rf); err == nil {
-		for _, raw := range strings.Split(string(data), "\n") {
-			s := strings.TrimSpace(raw)
-			if s != "" && !seen[s] {
-				seen[s] = true
-				lines = append(lines, s)
-			}
+	rawBytes, err := os.ReadFile(rf)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("reading %s: %w", rf, err)
+	}
+	for _, raw := range strings.Split(string(rawBytes), "\n") {
+		entry := strings.TrimSpace(raw)
+		if entry != "" && !seen[entry] {
+			seen[entry] = true
+			lines = append(lines, entry)
 		}
 	}
-	if !seen[resolved] {
-		lines = append(lines, resolved)
-		sort.Strings(lines)
-		_ = os.MkdirAll(filepath.Dir(rf), 0o755)
-		_ = os.WriteFile(rf, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	if seen[resolved] {
+		return nil
 	}
+	lines = append(lines, resolved)
+	sort.Strings(lines)
+	if err := os.MkdirAll(filepath.Dir(rf), 0o755); err != nil {
+		return fmt.Errorf("creating registry directory: %w", err)
+	}
+	if err := os.WriteFile(rf, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		return fmt.Errorf("writing %s: %w", rf, err)
+	}
+	return nil
 }
 
-func clearJump() {
-	if jf := jumpFile(); jf != "" {
-		_ = os.Remove(jf)
+func clearJump() error {
+	jf := jumpFile()
+	if jf == "" {
+		return nil
 	}
+	if err := os.Remove(jf); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("clearing jump file %s: %w", jf, err)
+	}
+	return nil
 }
 
 func writeJump(target string) bool {
-	c := ui.Colors()
 	info, err := os.Stat(target)
 	if err != nil || !info.IsDir() {
-		fmt.Fprintf(os.Stderr, "%sError:%s Directory not found: %s\n", c.Red, c.Reset, target)
-		removeFromCache(target)
+		ui.PrintError(os.Stderr, fmt.Sprintf("Directory not found: %s", target))
+		if rmErr := removeFromCache(target); rmErr != nil {
+			ui.StatusWarn(os.Stderr, rmErr.Error())
+		}
 		return false
 	}
-	resolved := resolvePath(target)
+	resolved := paths.ResolveAbs(target)
 	if isSkippedPath(resolved) {
-		fmt.Fprintf(os.Stderr, "%sError:%s Directory not found: %s\n", c.Red, c.Reset, target)
-		removeFromCache(target)
+		ui.PrintError(os.Stderr, fmt.Sprintf("Directory not found: %s", target))
+		if rmErr := removeFromCache(target); rmErr != nil {
+			ui.StatusWarn(os.Stderr, rmErr.Error())
+		}
 		return false
 	}
 	if retasign.ReadSignatureID(resolved) == "" {
-		fmt.Fprintf(os.Stderr, "%sWarn:%s %s missing .retasign\n", c.Yellow, c.Reset, resolved)
-		fmt.Fprint(os.Stderr, "[y/N] Add signature? (No removes from cache) ")
-		ans, readErr := ui.ReadLine()
-		if readErr != nil && ans == "" {
-			fmt.Fprintln(os.Stderr, "")
+		sigID, isEOF, sigErr := promptAddSignature(resolved)
+		if isEOF {
 			return false
 		}
-		ans = strings.ToLower(strings.TrimSpace(ans))
-		if ans == "y" || ans == "yes" {
-			if sigID, err := retasign.WriteSignature(resolved); err == nil {
-				fmt.Fprintf(os.Stderr, "  %sOK%s    added .retasign (%s)\n", c.Green, c.Reset, sigID)
+		if sigErr != nil {
+			ui.PrintError(os.Stderr, sigErr.Error())
+			return false
+		}
+		if sigID == "" {
+			if rmErr := removeFromCache(resolved); rmErr != nil {
+				ui.StatusWarn(os.Stderr, rmErr.Error())
 			}
-		} else {
-			removeFromCache(resolved)
-			fmt.Fprintf(os.Stderr, "  %sRemoved:%s %s\n", c.Dim, c.Reset, resolved)
 			return false
 		}
 	}
 
-	ensureInCache(resolved)
+	if err := ensureInCache(resolved); err != nil {
+		ui.PrintError(os.Stderr, err.Error())
+		return false
+	}
 	jf := jumpFile()
-	if jf != "" {
-		_ = os.MkdirAll(filepath.Dir(jf), 0o755)
-		_ = os.WriteFile(jf, []byte(resolved), 0o644)
+	if jf == "" {
+		ui.PrintError(os.Stderr, "resolving jump file path")
+		return false
+	}
+	if err := os.MkdirAll(filepath.Dir(jf), 0o755); err != nil {
+		ui.PrintError(os.Stderr, fmt.Sprintf("creating jump directory: %v", err))
+		return false
+	}
+	if err := os.WriteFile(jf, []byte(resolved), 0o644); err != nil {
+		ui.PrintError(os.Stderr, fmt.Sprintf("writing %s: %v", jf, err))
+		return false
 	}
 	fmt.Printf("Jumping to %s\n", resolved)
 	return true
-}
-
-func formatDisplayPath(p string) string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return p
-	}
-	fullStr := filepath.Clean(p)
-	for _, candidate := range []string{filepath.Clean(home), resolvePath(home)} {
-		if fullStr == candidate {
-			return "~"
-		}
-		prefix := candidate + string(filepath.Separator)
-		if strings.HasPrefix(fullStr, prefix) {
-			return "~/" + filepath.ToSlash(strings.TrimPrefix(fullStr, prefix))
-		}
-	}
-	return fullStr
 }
 
 func printDepthHint() {
@@ -445,7 +474,7 @@ func printProjectList(projects []string, idMap map[string]string) {
 		counts[filepath.Base(p)]++
 	}
 
-	colWidth := 20
+	colWidth := defaultProjectColWidth
 	for _, p := range projects {
 		name := filepath.Base(p)
 		w := utf8.RuneCountInString(name)
@@ -460,7 +489,7 @@ func printProjectList(projects []string, idMap map[string]string) {
 	fmt.Fprintf(os.Stderr, "%sProjects:%s\n", c.Bold, c.Reset)
 	for i, p := range projects {
 		name := filepath.Base(p)
-		rel := formatDisplayPath(p)
+		rel := paths.DisplayPath(p)
 		label := name
 		visLen := utf8.RuneCountInString(name)
 		if counts[name] > 1 {
@@ -507,11 +536,12 @@ func resolveQuery(query string, projects []string) (string, []string) {
 	return "none", nil
 }
 
+// Run executes reta search.
 func Run(args []string) error {
 	parser := cli.NewParser()
-	var register bool
+	var shouldRegister bool
 	var showHelp bool
-	parser.Bool(&register, "register", "")
+	parser.Bool(&shouldRegister, "register", "")
 	parser.Bool(&showHelp, "help", "h")
 
 	pos, err := parser.Parse(args)
@@ -530,28 +560,35 @@ func Run(args []string) error {
 		return cli.Exit(2, "unexpected argument: %s", pos[1])
 	}
 
-	projects, idMap := loadAndValidateCache(!register)
+	projects, idMap := loadAndValidateCache(!shouldRegister)
 	if cwd, err := os.Getwd(); err == nil {
-		resolved := resolvePath(cwd)
+		resolved := paths.ResolveAbs(cwd)
 		if !isSkippedPath(resolved) {
 			if sigID := retasign.ReadSignatureID(resolved); sigID != "" {
 				if _, exists := idMap[resolved]; !exists {
 					idMap[resolved] = sigID
 					projects = append(projects, resolved)
 					sort.Strings(projects)
-					saveProjects(projects)
+					if saveErr := saveProjects(projects); saveErr != nil {
+						return cli.Wrap(1, saveErr, "")
+					}
 				}
 			}
 		}
 	}
 
-	if register {
+	if shouldRegister {
 		return nil
 	}
 
-	clearJump()
+	if err := clearJump(); err != nil {
+		return cli.Wrap(1, err, "")
+	}
 	searchDepth := config.SearchDepth()
-	home, _ := os.UserHomeDir()
+	home, err := paths.HomeDir()
+	if err != nil {
+		return cli.Wrap(1, err, "")
+	}
 
 	if query != "" {
 		status, matched := resolveQuery(query, projects)

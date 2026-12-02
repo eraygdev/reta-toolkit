@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// ExitError represents an error associated with a specific CLI exit code.
+// ExitError pairs an exit code.
 type ExitError struct {
 	Code    int
 	Message string
@@ -26,7 +26,7 @@ func (e *ExitError) Unwrap() error {
 	return e.Err
 }
 
-// Exit returns an ExitError with the specified exit code and formatted message.
+// Exit creates an ExitError.
 func Exit(code int, format string, a ...any) error {
 	msg := ""
 	if format != "" || len(a) > 0 {
@@ -38,7 +38,7 @@ func Exit(code int, format string, a ...any) error {
 	}
 }
 
-// Wrap returns an ExitError wrapping an underlying error with a code and optional message.
+// Wrap wraps an ExitError.
 func Wrap(code int, err error, format string, a ...any) error {
 	msg := ""
 	if format != "" || len(a) > 0 {
@@ -51,16 +51,15 @@ func Wrap(code int, err error, format string, a ...any) error {
 	}
 }
 
-// Parser provides lightweight POSIX/GNU style CLI flag parsing without external dependencies.
+// Parser parses POSIX/GNU CLI flags.
 type Parser struct {
 	boolFlags   map[string]*bool
 	stringFlags map[string]*string
 	stringLists map[string]*[]string
 	aliases     map[string]string
-	args        []string
 }
 
-// NewParser initializes a clean CLI argument parser.
+// NewParser creates a Parser.
 func NewParser() *Parser {
 	return &Parser{
 		boolFlags:   make(map[string]*bool),
@@ -70,7 +69,7 @@ func NewParser() *Parser {
 	}
 }
 
-// Bool registers a boolean flag with an optional short alias.
+// Bool registers a boolean flag.
 func (p *Parser) Bool(target *bool, name string, short string) {
 	p.boolFlags[name] = target
 	if short != "" {
@@ -78,7 +77,7 @@ func (p *Parser) Bool(target *bool, name string, short string) {
 	}
 }
 
-// String registers a string flag with an optional short alias.
+// String registers a string flag.
 func (p *Parser) String(target *string, name string, short string) {
 	p.stringFlags[name] = target
 	if short != "" {
@@ -86,7 +85,7 @@ func (p *Parser) String(target *string, name string, short string) {
 	}
 }
 
-// StringSlice registers a repeatable string slice flag with an optional short alias.
+// StringSlice registers repeatable string flags.
 func (p *Parser) StringSlice(target *[]string, name string, short string) {
 	p.stringLists[name] = target
 	if short != "" {
@@ -94,7 +93,7 @@ func (p *Parser) StringSlice(target *[]string, name string, short string) {
 	}
 }
 
-// Parse processes arguments, updates bound flag pointers, and returns non-flag positional arguments.
+// Parse parses flags and positionals.
 func (p *Parser) Parse(args []string) ([]string, error) {
 	var positional []string
 	n := len(args)
@@ -189,6 +188,5 @@ func (p *Parser) Parse(args []string) ([]string, error) {
 		positional = append(positional, arg)
 	}
 
-	p.args = positional
 	return positional, nil
 }

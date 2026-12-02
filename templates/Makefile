@@ -1,11 +1,15 @@
-# Project Makefile (powered by ~/.reta/lib/base.mk)
+# ===RETA*===
+# DO NOT EDIT THIS BLOCK — managed by reta (update with: reta init --update).
 #
 # Rules & usage:
 #   - Do NOT define `help:` — `base.mk` generates a combined `help` for all targets.
-#   - Override any other base target (e.g. `clean`, `up`) by defining it below
-#     `include $(RETA_BASE)`.
+#   - Override any base target (e.g. `clean`, `up`, `check`, `test`) below `# ===========`.
 #   - Section heading: `# === Section Name ===` (shown as a bold yellow header).
-#   - Documented target: `name:  ## Short description`.
+#   - Documented target: `name:  ## Short description` (targets without `##` run
+#     normally, but stay hidden from `make help`).
+#   - Next-step hints: place `# Next 1: <cmd>  <desc>` (or `# Next: ...`) directly
+#     above a target and end its recipe with `@$(NEXT)`. Respects
+#     `RETA_HINTS=off` and `reta config hints off`.
 
 RETA_BASE := $(HOME)/.reta/lib/base.mk
 ifeq ($(wildcard $(RETA_BASE)),)
@@ -16,69 +20,33 @@ endif
 include $(RETA_BASE)
 
 # === BASE_MATRIX ===
+# ===========
 
 # ===========================================================================
 # Project Targets
 #
-# Testing guideline:
-#   - Standard assertion library: ~/.reta/lib/test.sh
-#   - Place test scripts in tests/ and run via `make test` or `make check`.
+# Quality & Test Runner (~/.reta/lib/check.sh):
+#   - `make check` runs ruff, mypy, and `$(TEST_CMD)`. `make test` runs only
+#     `$(TEST_CMD)` (both targets are provided by base.mk).
+#   - Host vs Docker: checks `.venv/bin`, `venv/bin`, and host `PATH` first. If
+#     a tool is missing on host and a Compose file exists, it inspects running
+#     containers (`docker exec`). If Docker or containers are stopped, it prints
+#     a clear warning instead of a misleading install hint.
+#   - `SERVICE`: optional (`SERVICE ?= app` or `make check SERVICE=app`). Leave
+#     unset to auto-detect across all running Compose containers.
+#   - `TEST_CMD`: defaults to `bash tests/run.sh` if `tests/run.sh` exists,
+#     otherwise `pytest`. Multi-word commands/flags work (e.g.
+#     `TEST_CMD ?= python -m pytest -q`).
+#
+# Test formatting & assertion library (~/.reta/lib/test.sh):
+#   - Source `~/.reta/lib/test.sh` inside your Bash test scripts (e.g.
+#     `tests/run.sh`) for colored PASS/FAIL output, assertions (`assert_eq`,
+#     `assert_contains`, `assert_exit_code`), `run_test`, and `report`.
+#   - Example `tests/run.sh`:
+#       source "$HOME/.reta/lib/test.sh"
+#       test_unit() { pytest -q; }   # works with any CLI, Go, or Python command
+#       run_test "unit suite" test_unit
+#       report
 # ===========================================================================
 
-TEST_CMD ?= pytest
-
-# === Quality & Tests ===
-
-# Next 1: git status -sb     Review modified files
-# Next 2: git commit -m "..." Commit verified changes
-check:  ## Run linters (ruff, mypy) and test suite
-	@echo "Running code quality checks..."
-	@VENV_BIN=$$( [ -d .venv/bin ] && echo ".venv/bin" || ( [ -d venv/bin ] && echo "venv/bin" || echo "" ) ); \
-	RUFF=$$( [ -n "$$VENV_BIN" ] && [ -x "$$VENV_BIN/ruff" ] && echo "$$VENV_BIN/ruff" || command -v ruff 2>/dev/null ); \
-	MYPY=$$( [ -n "$$VENV_BIN" ] && [ -x "$$VENV_BIN/mypy" ] && echo "$$VENV_BIN/mypy" || command -v mypy 2>/dev/null ); \
-	HAS_ERRORS=0; \
-	if [ -z "$$RUFF" ]; then \
-		printf "  \033[1;33mWARN\033[0m  ruff not found. Install: pip install ruff (or uv add --dev ruff)\n"; \
-	else \
-		printf "  \033[36m[1/3] Ruff check & format...\033[0m\n"; \
-		if ! "$$RUFF" check . || ! "$$RUFF" format --check .; then \
-			if [ -t 0 ]; then \
-				printf "\n  \033[1;33mApply automatic fixes? [y/N]\033[0m "; \
-				read -r ans; \
-				case "$$ans" in \
-					[yY]|[yY][eE][sS]) \
-						"$$RUFF" check --fix . && "$$RUFF" format . && \
-						printf "  \033[32mOK\033[0m    ruff fixes applied\n" || HAS_ERRORS=1 ;; \
-					*) \
-						printf "  \033[2mSkipped automatic fixes.\033[0m\n"; HAS_ERRORS=1 ;; \
-				esac; \
-			else \
-				HAS_ERRORS=1; \
-			fi; \
-		else \
-			printf "  \033[32mOK\033[0m    ruff passed\n"; \
-		fi; \
-	fi; \
-	if [ -z "$$MYPY" ]; then \
-		printf "  \033[1;33mWARN\033[0m  mypy not found. Install: pip install mypy (or uv add --dev mypy)\n"; \
-	else \
-		printf "  \033[36m[2/3] Mypy type check...\033[0m\n"; \
-		if ! "$$MYPY" . ; then \
-			HAS_ERRORS=1; \
-		else \
-			printf "  \033[32mOK\033[0m    mypy passed\n"; \
-		fi; \
-	fi; \
-	printf "  \033[36m[3/3] Running tests...\033[0m\n"; \
-	if command -v $(firstword $(TEST_CMD)) >/dev/null 2>&1 || ( [ -n "$$VENV_BIN" ] && [ -x "$$VENV_BIN/$(firstword $(TEST_CMD))" ] ); then \
-		CMD=$$( [ -n "$$VENV_BIN" ] && [ -x "$$VENV_BIN/$(firstword $(TEST_CMD))" ] && echo "$$VENV_BIN/$(TEST_CMD)" || echo "$(TEST_CMD)" ); \
-		$$CMD || HAS_ERRORS=1; \
-	else \
-		printf "  \033[2mNo test runner found ($(TEST_CMD)). Customize TEST_CMD in Makefile.\033[0m\n"; \
-	fi; \
-	if [ "$$HAS_ERRORS" -ne 0 ]; then \
-		printf "\n  \033[31mFAIL\033[0m  Code quality checks failed.\n"; \
-		exit 1; \
-	fi; \
-	printf "\n  \033[32mOK\033[0m    All checks passed.\n"
-	@$(NEXT)
+TEST_CMD ?= $(if $(wildcard tests/run.sh),bash tests/run.sh,pytest)

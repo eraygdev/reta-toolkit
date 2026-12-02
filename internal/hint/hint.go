@@ -2,31 +2,31 @@ package hint
 
 import (
 	"bufio"
+	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
+	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
 
 var nextCommentRE = regexp.MustCompile(`(?i)^\s*#\s*next(?:\s+\d+)?:\s*(.+)$`)
 var targetHeaderRE = regexp.MustCompile(`^([a-zA-Z0-9_.-]+)\s*:`)
 
-// PrintTargetNextSteps scans makefile for target and prints associated Next steps.
-func PrintTargetNextSteps(makefile, target string) error {
-	if !ui.HintsEnabled() {
-		return nil
-	}
-
+func findTargetNextSteps(makefile, target string) ([]string, error) {
 	f, err := os.Open(makefile)
 	if err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("opening %s: %w", makefile, err)
 	}
 	defer f.Close()
 
 	scanner := bufio.NewScanner(f)
 	var pending []string
-	var matchedSteps []string
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -42,10 +42,8 @@ func PrintTargetNextSteps(makefile, target string) error {
 		}
 
 		if m := targetHeaderRE.FindStringSubmatch(line); len(m) == 2 {
-			tName := m[1]
-			if tName == target && len(pending) > 0 {
-				matchedSteps = append([]string{}, pending...)
-				break
+			if m[1] == target && len(pending) > 0 {
+				return append([]string{}, pending...), nil
 			}
 			pending = nil
 			continue
@@ -53,22 +51,61 @@ func PrintTargetNextSteps(makefile, target string) error {
 
 		pending = nil
 	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("reading %s: %w", makefile, err)
+	}
+	return nil, nil
+}
 
+// PrintTargetNextSteps prints target Next steps.
+func PrintTargetNextSteps(makefile, target string) error {
+	if !ui.HintsEnabled() {
+		return nil
+	}
+
+	matchedSteps, err := findTargetNextSteps(makefile, target)
+	if err != nil {
+		return err
+	}
 	if len(matchedSteps) > 0 {
 		ui.NextSteps(matchedSteps)
 	}
 	return nil
 }
 
-// Run executes the hint command from CLI arguments.
+// Run prints Makefile target hints.
 func Run(args []string) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
 		return nil
 	}
-	target := args[0]
-	mkPath := "Makefile"
-	if len(args) > 1 {
-		mkPath = args[1]
+	if !ui.HintsEnabled() {
+		return nil
 	}
-	return PrintTargetNextSteps(mkPath, target)
+
+	target := args[0]
+	if len(args) > 1 {
+		return PrintTargetNextSteps(args[1], target)
+	}
+
+	steps, err := findTargetNextSteps("Makefile", target)
+	if err != nil {
+		return err
+	}
+	if len(steps) > 0 {
+		ui.NextSteps(steps)
+		return nil
+	}
+	retaRoot, err := paths.RetaRoot()
+	if err != nil {
+		return err
+	}
+	baseMK := filepath.Join(retaRoot, "lib", "base.mk")
+	steps, err = findTargetNextSteps(baseMK, target)
+	if err != nil {
+		return err
+	}
+	if len(steps) > 0 {
+		ui.NextSteps(steps)
+	}
+	return nil
 }

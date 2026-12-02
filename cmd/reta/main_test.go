@@ -1,15 +1,16 @@
 package main
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
 )
 
 func TestCommandsRegistryAndHelp(t *testing.T) {
-	testutil.SilenceStdio(t)
-	t.Setenv("NO_COLOR", "1")
-	t.Setenv("RETA_HINTS", "off")
+	testutil.SetupEnv(t)
 
 	seen := make(map[string]bool)
 	for _, cmd := range commands {
@@ -24,6 +25,12 @@ func TestCommandsRegistryAndHelp(t *testing.T) {
 		if findCommand(cmd.Name) == nil {
 			t.Fatalf("findCommand(%q) returned nil", cmd.Name)
 		}
+		for _, alias := range cmd.Aliases {
+			found := findCommand(alias)
+			if found == nil || found.Name != cmd.Name {
+				t.Fatalf("findCommand(%q) = %+v, want %q", alias, found, cmd.Name)
+			}
+		}
 		if err := cmd.Run([]string{"--help"}); err != nil {
 			t.Fatalf("command %q --help returned error: %v, want nil", cmd.Name, err)
 		}
@@ -34,22 +41,89 @@ func TestCommandsRegistryAndHelp(t *testing.T) {
 	}
 }
 
-func TestHiddenCommandsOmittedFromHelp(t *testing.T) {
-	testutil.SilenceStdio(t)
-	t.Setenv("NO_COLOR", "1")
+func TestShouldWarnOutdatedTemplate(t *testing.T) {
+	cases := []struct {
+		name string
+		cmd  string
+		args []string
+		want bool
+	}{
+		{"skip_init", "init", nil, false},
+		{"skip_hint", "hint", nil, false},
+		{"skip_template_check", "template-check", nil, false},
+		{"skip_export", "export", nil, false},
+		{"skip_export_context", "export-context", nil, false},
+		{"skip_check_secrets", "check-secrets", nil, false},
+		{"skip_completion", "completion", nil, false},
+		{"skip_shell_init", "shell-init", nil, false},
+		{"skip_help", "help", nil, false},
+		{"skip_long_help_flag", "env", []string{"--help"}, false},
+		{"skip_short_help_flag", "env", []string{"-h"}, false},
+		{"warn_normal_subcommand", "env", []string{"check"}, true},
+	}
 
-	hidden := map[string]bool{
-		"check-secrets": true,
-		"export":        true,
-		"hint":          true,
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldWarnOutdatedTemplate(tc.cmd, tc.args); got != tc.want {
+				t.Fatalf("shouldWarnOutdatedTemplate(%q, %v) = %v, want %v", tc.cmd, tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHiddenCommandsOmittedFromHelp(t *testing.T) {
+	testutil.SetupEnv(t)
+
+	internal := map[string]bool{
+		"check-secrets":  true,
+		"export":         true,
+		"export-context": true,
+		"hint":           true,
+		"template-check": true,
 	}
 
 	for _, cmd := range commands {
-		if hidden[cmd.Name] && !cmd.Hidden {
-			t.Fatalf("expected command %q to have Hidden: true", cmd.Name)
-		}
-		if !hidden[cmd.Name] && cmd.Hidden {
-			t.Fatalf("command %q should not be marked Hidden", cmd.Name)
+		if internal[cmd.Name] {
+			t.Fatalf("internal command %q must not be registered in public commands", cmd.Name)
 		}
 	}
+
+	helpOut := testutil.CaptureStdout(t, func() {
+		printMainHelp("0.3.0")
+	})
+
+	testutil.AssertContains(t, helpOut, "reta v0.3.0")
+	for name := range internal {
+		testutil.AssertNotContains(t, helpOut, "  "+name+" ")
+	}
+	for _, visible := range []string{"Setup", "Utilities", "Diagnostics", "init", "clean", "doctor"} {
+		testutil.AssertContains(t, helpOut, visible)
+	}
+	if strings.Index(helpOut, "  init ") > strings.Index(helpOut, "  uninstall ") {
+		t.Fatalf("expected Setup commands to preserve ascending order:\n%s", helpOut)
+	}
+}
+
+func TestRunTemplateCheck(t *testing.T) {
+	testutil.SetupEnv(t)
+	dir := testutil.ChdirTemp(t)
+
+	for _, flag := range []string{"--help", "-h"} {
+		err, out := testutil.CaptureStdoutErr(t, func() error { return runTemplateCheck([]string{flag}) })
+		testutil.AssertExitCode(t, err, 0)
+		testutil.AssertContains(t, out, "reta template-check")
+	}
+
+	var checkErr error
+	cleanStderr := testutil.CaptureStderr(t, func() { checkErr = runTemplateCheck(nil) })
+	testutil.AssertExitCode(t, checkErr, 0)
+	if cleanStderr != "" {
+		t.Fatalf("expected empty stderr without .retasign, got %q", cleanStderr)
+	}
+
+	testutil.WriteFile(t, filepath.Join(dir, retasign.SignFilename), "RETA*rid111222333444r\ntemplate=0.0.1\n")
+	warnStderr := testutil.CaptureStderr(t, func() { checkErr = runTemplateCheck(nil) })
+	testutil.AssertExitCode(t, checkErr, 0)
+	testutil.AssertContains(t, warnStderr, "v0.0.1")
+	testutil.AssertContains(t, warnStderr, "reta init --update")
 }

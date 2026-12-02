@@ -2,6 +2,7 @@
 # Test runner. Sources every test_*.sh and executes registered tests.
 
 set -uo pipefail
+unset RETA_INTERNAL
 
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RETA_ROOT="$(cd "$TESTS_DIR/.." && pwd)"

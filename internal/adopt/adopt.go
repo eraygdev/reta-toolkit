@@ -12,18 +12,33 @@ import (
 
 	reta "github.com/eraygdev/reta-toolkit"
 	"github.com/eraygdev/reta-toolkit/internal/cli"
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
+	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
 
-const HIBlock = "hi:  ## Say hello\n\t@echo \"Hi👋\"\n"
+const (
+	// ManagedStartMarker opens the managed block.
+	ManagedStartMarker = "# ===RETA*==="
+	// ManagedEndMarker closes the managed block.
+	ManagedEndMarker = "# ==========="
+	// HIBlock defines the greeting target.
+	HIBlock               = "hi:  ## Say hello\n\t@echo \"Hi👋\"\n"
+	maxBannerHeadingRunes = 100
+	maxPlainHeadingRunes  = 48
+	maxDescCommentRunes   = 80
+	maxHeadingWords       = 5
+	maxTitleCaseWords     = 3
+	maxConsecutiveBlanks  = 2
+	summaryPreviewLimit   = 5
+)
 
-const fallbackHeader = `# Project Makefile (powered by ~/.reta/lib/base.mk)
+const fallbackHeader = `# ===RETA*===
+# DO NOT EDIT THIS BLOCK — managed by reta (update with: reta init --update).
 #
 # Rules & usage:
 #   - Do NOT define ` + "`help:`" + ` — ` + "`base.mk`" + ` generates a combined ` + "`help`" + ` for all targets.
-#   - Override any other base target (e.g. ` + "`clean`" + `, ` + "`up`" + `) by defining it below
-#     ` + "`include $(RETA_BASE)`" + `. (Converted Makefiles comment out colliding rules
-#     first; uncomment any of them to restore your custom behavior.)
+#   - Override any base target (e.g. ` + "`clean`" + `, ` + "`up`" + `, ` + "`check`" + `, ` + "`test`" + `) below ` + "`# ===========`" + `.
 #   - Section heading: ` + "`# === Section Name ===`" + ` (shown as a bold yellow header).
 #   - Documented target: ` + "`name:  ## Short description`" + ` (targets without ` + "`##`" + `
 #     still run normally, but stay hidden from ` + "`make help`" + `).
@@ -35,6 +50,7 @@ $(info Install: git clone https://github.com/eraygdev/reta-toolkit.git ~/.reta &
 $(error $(RETA_BASE) missing)
 endif
 include $(RETA_BASE)
+# ===========
 `
 
 var (
@@ -74,6 +90,7 @@ type block struct {
 	Lines []string
 }
 
+// Report summarizes Makefile conversion.
 type Report struct {
 	Headings         []string
 	CommentedTargets []string
@@ -82,11 +99,13 @@ type Report struct {
 	EditHere         []string
 }
 
+// Options configures Makefile adoption.
 type Options struct {
-	DryRun      bool
-	NoBackup    bool
-	NoHints     bool
-	SummaryOnly bool
+	DryRun        bool
+	NoBackup      bool
+	NoHints       bool
+	SummaryOnly   bool
+	SkipSignature bool
 }
 
 func matchTargetLine(line string) (targetsPart, rest string, ok bool) {
@@ -100,6 +119,7 @@ func matchTargetLine(line string) (targetsPart, rest string, ok bool) {
 	return m[1], m[2], true
 }
 
+// GenerateBaseMatrix lists base targets.
 func GenerateBaseMatrix(baseMK string) string {
 	type targetDoc struct {
 		name   string
@@ -111,7 +131,7 @@ func GenerateBaseMatrix(baseMK string) string {
 	maxDescLen := 0
 	pendingCmd := ""
 
-	for _, raw := range strings.Split(strings.ReplaceAll(baseMK, "\r\n", "\n"), "\n") {
+	for _, raw := range strings.Split(fsutil.NormalizeText(baseMK), "\n") {
 		line := strings.TrimSpace(raw)
 		if m := baseCmdRE.FindStringSubmatch(line); len(m) == 2 {
 			pendingCmd = strings.TrimSpace(m[1])
@@ -168,6 +188,7 @@ func GenerateBaseMatrix(baseMK string) string {
 	return strings.Join(lines, "\n")
 }
 
+// LoadTemplateHeader builds Makefile template header.
 func LoadTemplateHeader(forAdopt, includeHI bool) string {
 	matrix := GenerateBaseMatrix(reta.BaseMK)
 	wantHI := forAdopt && includeHI
@@ -176,7 +197,7 @@ func LoadTemplateHeader(forAdopt, includeHI bool) string {
 	if err != nil {
 		base := fallbackHeader
 		if matrix != "" {
-			base += "\n\n" + matrix
+			base = strings.Replace(base, ManagedEndMarker, strings.TrimSpace(matrix)+"\n"+ManagedEndMarker, 1)
 		}
 		if wantHI {
 			return strings.TrimRight(base, "\n") + "\n\n" + HIBlock
@@ -184,45 +205,237 @@ func LoadTemplateHeader(forAdopt, includeHI bool) string {
 		return base
 	}
 
-	content := strings.ReplaceAll(string(tplBytes), "\r\n", "\n")
+	content := fsutil.NormalizeText(string(tplBytes))
 	if strings.Contains(content, HIBlock) {
 		content = strings.Replace(content, HIBlock, "", 1)
 	}
 
-	hiTrimmed := strings.TrimRight(HIBlock, "\n")
 	if strings.Contains(content, "# === BASE_MATRIX ===") {
-		matrixBlock := strings.TrimSpace(matrix)
-		if wantHI {
-			replacement := hiTrimmed
-			if matrixBlock != "" {
-				replacement = matrixBlock + "\n\n" + hiTrimmed
-			}
-			content = strings.ReplaceAll(content, "# === BASE_MATRIX ===", replacement)
-		} else {
-			content = strings.ReplaceAll(content, "# === BASE_MATRIX ===", matrixBlock)
-		}
+		content = strings.ReplaceAll(content, "# === BASE_MATRIX ===", strings.TrimSpace(matrix))
 	} else if matrix != "" && strings.Contains(content, "include $(RETA_BASE)") {
-		extra := "\n\n" + strings.TrimSpace(matrix)
-		if wantHI {
-			extra += "\n\n" + hiTrimmed
-		}
-		content = strings.ReplaceAll(content, "include $(RETA_BASE)", "include $(RETA_BASE)"+extra)
-	} else if wantHI {
-		content = strings.ReplaceAll(content, "include $(RETA_BASE)", "include $(RETA_BASE)\n\n"+hiTrimmed)
+		content = strings.ReplaceAll(content, "include $(RETA_BASE)", "include $(RETA_BASE)\n\n"+strings.TrimSpace(matrix))
 	}
 
 	if forAdopt {
-		if idx := strings.Index(content, "# === Quality & Tests ==="); idx >= 0 {
-			content = strings.TrimRight(content[:idx], "\n \t") + "\n"
+		lines := strings.Split(content, "\n")
+		for i, ln := range lines {
+			if strings.TrimSpace(ln) == ManagedEndMarker {
+				content = strings.Join(lines[:i+1], "\n") + "\n"
+				break
+			}
+		}
+		if wantHI {
+			content = strings.TrimRight(content, "\n \t") + "\n\n" + HIBlock
 		}
 	}
 
 	return strings.TrimRight(content, "\n \t") + "\n"
 }
 
+// LoadManagedBlock returns managed Makefile block.
+func LoadManagedBlock() string {
+	return LoadTemplateHeader(true, false)
+}
+
+func isExpectedManagedLine(trimmed string) bool {
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return true
+	}
+	switch trimmed {
+	case "RETA_BASE := $(HOME)/.reta/lib/base.mk",
+		"ifeq ($(wildcard $(RETA_BASE)),)",
+		"$(info ❌ [reta] reta toolkit is not installed.)",
+		"$(info Install: git clone https://github.com/eraygdev/reta-toolkit.git ~/.reta && ~/.reta/install.sh)",
+		"$(error $(RETA_BASE) missing)",
+		"endif",
+		"include $(RETA_BASE)":
+		return true
+	}
+	return false
+}
+
+func findMarkerIndices(lines []string) (startIdx, endIdx int, err error) {
+	startIdx, endIdx = -1, -1
+	for i, raw := range lines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == ManagedStartMarker && startIdx == -1 {
+			startIdx = i
+		} else if trimmed == ManagedEndMarker && startIdx != -1 && endIdx == -1 {
+			endIdx = i
+		}
+	}
+	if startIdx == -1 && endIdx == -1 {
+		for _, raw := range lines {
+			if strings.TrimSpace(raw) == ManagedEndMarker {
+				return -1, -1, fmt.Errorf("found '%s' without matching '%s'", ManagedEndMarker, ManagedStartMarker)
+			}
+		}
+		return -1, -1, nil
+	}
+	if startIdx != -1 && endIdx == -1 {
+		return -1, -1, fmt.Errorf("found '%s' without matching '%s'", ManagedStartMarker, ManagedEndMarker)
+	}
+	return startIdx, endIdx, nil
+}
+
+func commentLegacyQualityTargets(bodyLines []string) ([]string, []string) {
+	blocks := splitBlocks(bodyLines)
+	var out []string
+	var warnings []string
+
+	for _, b := range blocks {
+		if b.Kind == "target" && len(b.Lines) > 0 {
+			tp, _, ok := matchTargetLine(b.Lines[0])
+			names := strings.Fields(tp)
+			joined := strings.Join(b.Lines, "\n")
+			isLegacyCheck := ok && len(names) == 1 && (names[0] == "check" || names[0] == "test") && strings.Contains(joined, "/.reta/lib/check.sh")
+			if isLegacyCheck {
+				out = append(out, fmt.Sprintf("# [reta] Commented out '%s' (now provided by base.mk; uncomment to override)", names[0]))
+				for _, ln := range b.Lines {
+					if ln != "" {
+						out = append(out, "# "+ln)
+					} else {
+						out = append(out, "#")
+					}
+				}
+				warnings = append(warnings, fmt.Sprintf("commented out redundant '%s' target (now provided by base.mk)", names[0]))
+				continue
+			}
+		}
+		out = append(out, b.Lines...)
+	}
+
+	for i, ln := range out {
+		if strings.TrimSpace(ln) != "# === Quality & Tests ===" {
+			continue
+		}
+		hasTarget := false
+		for j := i + 1; j < len(out); j++ {
+			t := strings.TrimSpace(out[j])
+			if t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(out[j], "\t") {
+				continue
+			}
+			if strings.HasPrefix(t, "# === ") {
+				break
+			}
+			if _, _, ok := matchTargetLine(out[j]); ok {
+				hasTarget = true
+				break
+			}
+		}
+		if !hasTarget {
+			out[i] = "# Quality & Tests"
+		}
+	}
+
+	return out, warnings
+}
+
+func findLegacyHeaderSpan(lines []string) (spanStart, spanEnd int, ok bool) {
+	includeIdx := -1
+	for i, raw := range lines {
+		s := strings.TrimSpace(raw)
+		if strings.HasPrefix(s, "#") {
+			continue
+		}
+		if strings.Contains(s, "RETA_BASE") || (strings.Contains(s, "base.mk") && strings.Contains(s, "include")) {
+			if strings.HasPrefix(s, "include") {
+				includeIdx = i
+				break
+			}
+		}
+	}
+	if includeIdx == -1 {
+		return 0, 0, false
+	}
+
+	spanStart = includeIdx
+	for i := includeIdx - 1; i >= 0; i-- {
+		s := strings.TrimSpace(lines[i])
+		if isExpectedManagedLine(s) {
+			spanStart = i
+			continue
+		}
+		break
+	}
+
+	spanEnd = includeIdx + 1
+	inMatrix := false
+	for spanEnd < len(lines) {
+		s := strings.TrimSpace(lines[spanEnd])
+		if s == "" {
+			spanEnd++
+			continue
+		}
+		if strings.HasPrefix(s, "# Inherited base targets") {
+			inMatrix = true
+			spanEnd++
+			continue
+		}
+		if inMatrix && strings.HasPrefix(lines[spanEnd], "#   ") {
+			spanEnd++
+			continue
+		}
+		break
+	}
+	return spanStart, spanEnd, true
+}
+
+// UpgradeManagedBlock refreshes managed Makefile block.
+func UpgradeManagedBlock(content, newBlock string) (updated string, warnings []string, err error) {
+	normalized := fsutil.NormalizeText(content)
+	if !AlreadyUsesReta(normalized) {
+		return "", nil, fmt.Errorf("Makefile does not use base.mk")
+	}
+
+	lines := strings.Split(strings.TrimSuffix(normalized, "\n"), "\n")
+	newBlockLines := strings.Split(strings.TrimRight(fsutil.NormalizeText(newBlock), "\n"), "\n")
+
+	startIdx, endIdx, err := findMarkerIndices(lines)
+	if err != nil {
+		return "", nil, err
+	}
+
+	if startIdx != -1 {
+		for i := startIdx + 1; i < endIdx; i++ {
+			trimmed := strings.TrimSpace(lines[i])
+			if !isExpectedManagedLine(trimmed) {
+				warnings = append(warnings, fmt.Sprintf("custom line %d inside managed block (%s) was replaced; original saved to backup", i+1, trimmed))
+			}
+		}
+		restBody, legacyWarnings := commentLegacyQualityTargets(lines[endIdx+1:])
+		warnings = append(warnings, legacyWarnings...)
+
+		combined := make([]string, 0, len(lines)-(endIdx-startIdx+1)+len(newBlockLines))
+		combined = append(combined, lines[:startIdx]...)
+		combined = append(combined, newBlockLines...)
+		combined = append(combined, restBody...)
+		return strings.TrimRight(strings.Join(combined, "\n"), "\n \t") + "\n", warnings, nil
+	}
+
+	spanStart, spanEnd, found := findLegacyHeaderSpan(lines)
+	if !found {
+		return "", nil, fmt.Errorf("could not locate RETA_BASE include block in Makefile")
+	}
+
+	restBody, legacyWarnings := commentLegacyQualityTargets(lines[spanEnd:])
+	warnings = append(warnings, legacyWarnings...)
+
+	combined := make([]string, 0, spanStart+len(newBlockLines)+1+len(restBody))
+	combined = append(combined, lines[:spanStart]...)
+	combined = append(combined, newBlockLines...)
+	if len(restBody) > 0 && strings.TrimSpace(restBody[0]) != "" {
+		combined = append(combined, "")
+	}
+	combined = append(combined, restBody...)
+
+	return strings.TrimRight(strings.Join(combined, "\n"), "\n \t") + "\n", warnings, nil
+}
+
+// LoadBaseTargets collects base target names.
 func LoadBaseTargets(baseMK string) map[string]bool {
 	targets := map[string]bool{"help": true}
-	for _, line := range strings.Split(strings.ReplaceAll(baseMK, "\r\n", "\n"), "\n") {
+	for _, line := range strings.Split(fsutil.NormalizeText(baseMK), "\n") {
 		if strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "#") || strings.TrimSpace(line) == "" {
 			continue
 		}
@@ -239,8 +452,9 @@ func LoadBaseTargets(baseMK string) map[string]bool {
 	return targets
 }
 
+// AlreadyUsesReta checks for base.mk.
 func AlreadyUsesReta(text string) bool {
-	for _, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+	for _, raw := range strings.Split(fsutil.NormalizeText(text), "\n") {
 		s := strings.TrimSpace(raw)
 		if strings.HasPrefix(s, "#") {
 			continue
@@ -306,13 +520,9 @@ func splitBlocks(lines []string) []block {
 		}
 
 		if !strings.HasPrefix(line, "\t") && assignRE.MatchString(line) {
-			chunk := []string{line}
-			for strings.HasSuffix(strings.TrimRight(chunk[len(chunk)-1], " \t"), `\`) && i+1 < n {
-				i++
-				chunk = append(chunk, lines[i])
-			}
+			chunk, nextIdx := collectLineContinuation(lines, i)
 			blocks = append(blocks, block{Kind: "directive", Lines: chunk})
-			i++
+			i = nextIdx
 			continue
 		}
 
@@ -324,48 +534,14 @@ func splitBlocks(lines []string) []block {
 					firstTok = fields[0]
 				}
 				if directives[firstTok] || strings.HasPrefix(firstTok, ".") {
-					chunk := []string{line}
-					for strings.HasSuffix(strings.TrimRight(chunk[len(chunk)-1], " \t"), `\`) && i+1 < n {
-						i++
-						chunk = append(chunk, lines[i])
-					}
+					chunk, nextIdx := collectLineContinuation(lines, i)
 					blocks = append(blocks, block{Kind: "directive", Lines: chunk})
-					i++
+					i = nextIdx
 					continue
 				}
-
-				chunk := []string{line}
-				for strings.HasSuffix(strings.TrimRight(chunk[len(chunk)-1], " \t"), `\`) && i+1 < n {
-					i++
-					chunk = append(chunk, lines[i])
-				}
-				i++
-
-				for i < n {
-					nxt := lines[i]
-					if strings.HasPrefix(nxt, "\t") {
-						chunk = append(chunk, nxt)
-						for strings.HasSuffix(strings.TrimRight(chunk[len(chunk)-1], " \t"), `\`) && i+1 < n {
-							i++
-							chunk = append(chunk, lines[i])
-						}
-						i++
-					} else if strings.TrimSpace(nxt) == "" {
-						look := i + 1
-						for look < n && strings.TrimSpace(lines[look]) == "" {
-							look++
-						}
-						if look < n && strings.HasPrefix(lines[look], "\t") {
-							chunk = append(chunk, nxt)
-							i++
-						} else {
-							break
-						}
-					} else {
-						break
-					}
-				}
+				chunk, nextIdx := collectTargetBlock(lines, i)
 				blocks = append(blocks, block{Kind: "target", Lines: chunk})
+				i = nextIdx
 				continue
 			}
 		}
@@ -374,6 +550,44 @@ func splitBlocks(lines []string) []block {
 		i++
 	}
 	return blocks
+}
+
+func collectLineContinuation(lines []string, idx int) ([]string, int) {
+	chunk := []string{lines[idx]}
+	n := len(lines)
+	for strings.HasSuffix(strings.TrimRight(chunk[len(chunk)-1], " \t"), `\`) && idx+1 < n {
+		idx++
+		chunk = append(chunk, lines[idx])
+	}
+	return chunk, idx + 1
+}
+
+func collectTargetBlock(lines []string, idx int) ([]string, int) {
+	chunk, i := collectLineContinuation(lines, idx)
+	n := len(lines)
+	for i < n {
+		nxt := lines[i]
+		if strings.HasPrefix(nxt, "\t") {
+			recipeChunk, nextIdx := collectLineContinuation(lines, i)
+			chunk = append(chunk, recipeChunk...)
+			i = nextIdx
+			continue
+		}
+		if strings.TrimSpace(nxt) != "" {
+			break
+		}
+		look := i + 1
+		for look < n && strings.TrimSpace(lines[look]) == "" {
+			look++
+		}
+		if look < n && strings.HasPrefix(lines[look], "\t") {
+			chunk = append(chunk, nxt)
+			i++
+			continue
+		}
+		break
+	}
+	return chunk, i
 }
 
 func collectTargetNames(blocks []block) map[string]bool {
@@ -476,17 +690,17 @@ func classifyHeading(blocks []block, idx int) (status, title string) {
 	nextIsBanner := idx+1 < len(blocks) && blocks[idx+1].Kind == "comment" && bannerLineRE.MatchString(strings.TrimSpace(blocks[idx+1].Lines[0]))
 
 	runeLen := utf8.RuneCountInString(text)
-	if prevIsBanner && nextIsBanner && runeLen <= 100 {
+	if prevIsBanner && nextIsBanner && runeLen <= maxBannerHeadingRunes {
 		return "heading", text
 	}
-	if runeLen > 48 {
+	if runeLen > maxPlainHeadingRunes {
 		return "normal", ""
 	}
 
 	nxt := nextNonBlankKind(blocks, idx)
 	words := strings.Fields(text)
 	hasLetter := strings.IndexFunc(text, unicode.IsLetter) >= 0
-	looksUpper := text == strings.ToUpper(text) && hasLetter && len(words) <= 5 && !strings.Contains(text, "=") && !strings.Contains(text, ":")
+	looksUpper := text == strings.ToUpper(text) && hasLetter && len(words) <= maxHeadingWords && !strings.Contains(text, "=") && !strings.Contains(text, ":")
 
 	if looksUpper && prevIsBlankOrBanner && nxt == "target" {
 		return "heading", text
@@ -502,7 +716,7 @@ func classifyHeading(blocks []block, idx int) (status, title string) {
 		}
 	}
 
-	allTitleCase := len(words) >= 1 && len(words) <= 3
+	allTitleCase := len(words) >= 1 && len(words) <= maxTitleCaseWords
 	if allTitleCase {
 		for _, w := range words {
 			r, _ := utf8.DecodeRuneInString(w)
@@ -539,10 +753,10 @@ func adjacentCommentDesc(blocks []block, targetIdx int) string {
 			continue
 		}
 		low := strings.ToLower(text)
-		if strings.HasPrefix(low, "kullanim:") || strings.HasPrefix(low, "usage:") || strings.HasPrefix(low, "[reta]") || strings.HasPrefix(low, "edit_here") {
+		if strings.HasPrefix(low, "usage:") || strings.HasPrefix(low, "[reta]") || strings.HasPrefix(low, "edit_here") {
 			continue
 		}
-		if utf8.RuneCountInString(text) <= 80 {
+		if utf8.RuneCountInString(text) <= maxDescCommentRunes {
 			return text
 		}
 	}
@@ -588,8 +802,9 @@ func convertTargetHeader(headerLine string, helpDescs map[string]string, fallbac
 	return "placeholder", fmt.Sprintf("%s:%s%s## EDIT_HERE: add description", targetsPart, cleanRest, sep)
 }
 
+// ConvertMakefile migrates Makefile content.
 func ConvertMakefile(content string, baseTargets map[string]bool, headerBlock string) (string, Report) {
-	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	normalized := fsutil.NormalizeText(content)
 	lines := strings.Split(strings.TrimSuffix(normalized, "\n"), "\n")
 	blocks := splitBlocks(lines)
 	helpDescs := extractHelpDescriptions(blocks)
@@ -698,16 +913,22 @@ func ConvertMakefile(content string, baseTargets map[string]bool, headerBlock st
 	}
 
 	bodyLines := outLines[1:]
+	demoteEmptyHeadings(bodyLines, &report)
+	cleaned := collapseBlankLines(append([]string{outLines[0]}, bodyLines...))
+	result := strings.TrimRight(strings.Join(cleaned, "\n"), "\n \t") + "\n"
+	return result, report
+}
+
+func demoteEmptyHeadings(bodyLines []string, report *Report) {
 	var boundaryIndices []int
 	for idx, ln := range bodyLines {
 		if (strings.HasPrefix(ln, "# === ") && strings.HasSuffix(ln, " ===")) || strings.HasPrefix(ln, "# EDIT_HERE: verify if ") {
 			boundaryIndices = append(boundaryIndices, idx)
 		}
 	}
-
 	for pos, hIdx := range boundaryIndices {
 		lnHead := bodyLines[hIdx]
-		if !(strings.HasPrefix(lnHead, "# === ") && strings.HasSuffix(lnHead, " ===")) {
+		if !strings.HasPrefix(lnHead, "# === ") || !strings.HasSuffix(lnHead, " ===") {
 			continue
 		}
 		title := strings.TrimSpace(lnHead[6 : len(lnHead)-4])
@@ -715,55 +936,48 @@ func ConvertMakefile(content string, baseTargets map[string]bool, headerBlock st
 		if pos+1 < len(boundaryIndices) {
 			endIdx = boundaryIndices[pos+1]
 		}
-		sectionSlice := bodyLines[hIdx+1 : endIdx]
-
-		isHelpSection := false
-		if strings.ToUpper(title) == "HELP" {
-			for _, ln := range sectionSlice {
-				if strings.HasPrefix(ln, "# [reta] Commented out old 'help' target") {
-					isHelpSection = true
-					break
-				}
-			}
+		if sectionHasActiveTargets(title, bodyLines[hIdx+1:endIdx]) {
+			continue
 		}
-
-		hasActiveTarget := false
-		if !isHelpSection {
-			for _, ln := range sectionSlice {
-				if strings.TrimSpace(ln) == "" || strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, "\t") {
-					continue
-				}
-				if assignRE.MatchString(ln) {
-					continue
-				}
-				if tp, _, ok := matchTargetLine(ln); ok {
-					fields := strings.Fields(tp)
-					if len(fields) > 0 && !directives[fields[0]] && !strings.HasPrefix(fields[0], ".") {
-						hasActiveTarget = true
-						break
-					}
-				}
-			}
-		}
-
-		if !hasActiveTarget {
-			bodyLines[hIdx] = "# " + title
-			for idx, h := range report.Headings {
-				if h == title {
-					report.Headings = append(report.Headings[:idx], report.Headings[idx+1:]...)
-					break
-				}
+		bodyLines[hIdx] = "# " + title
+		for idx, h := range report.Headings {
+			if h == title {
+				report.Headings = append(report.Headings[:idx], report.Headings[idx+1:]...)
+				break
 			}
 		}
 	}
+}
 
-	combined := append([]string{outLines[0]}, bodyLines...)
+func sectionHasActiveTargets(title string, sectionSlice []string) bool {
+	if strings.ToUpper(title) == "HELP" {
+		for _, ln := range sectionSlice {
+			if strings.HasPrefix(ln, "# [reta] Commented out old 'help' target") {
+				return false
+			}
+		}
+	}
+	for _, ln := range sectionSlice {
+		if strings.TrimSpace(ln) == "" || strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, "\t") || assignRE.MatchString(ln) {
+			continue
+		}
+		if tp, _, ok := matchTargetLine(ln); ok {
+			fields := strings.Fields(tp)
+			if len(fields) > 0 && !directives[fields[0]] && !strings.HasPrefix(fields[0], ".") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func collapseBlankLines(lines []string) []string {
 	var cleaned []string
 	blankRun := 0
-	for _, ln := range combined {
+	for _, ln := range lines {
 		if strings.TrimSpace(ln) == "" {
 			blankRun++
-			if blankRun <= 2 {
+			if blankRun <= maxConsecutiveBlanks {
 				cleaned = append(cleaned, "")
 			}
 		} else {
@@ -771,9 +985,7 @@ func ConvertMakefile(content string, baseTargets map[string]bool, headerBlock st
 			cleaned = append(cleaned, ln)
 		}
 	}
-
-	result := strings.TrimRight(strings.Join(cleaned, "\n"), "\n \t") + "\n"
-	return result, report
+	return cleaned
 }
 
 func fmtList(items []string, limit int) string {
@@ -783,6 +995,7 @@ func fmtList(items []string, limit int) string {
 	return fmt.Sprintf("%s (+%d more)", strings.Join(items[:limit], ", "), len(items)-limit)
 }
 
+// AdoptFile converts a Makefile file.
 func AdoptFile(targetPath string, opts Options) (bool, Report, error) {
 	c := ui.Colors()
 	data, err := os.ReadFile(targetPath)
@@ -792,13 +1005,13 @@ func AdoptFile(targetPath string, opts Options) (bool, Report, error) {
 	original := string(data)
 	if AlreadyUsesReta(original) {
 		if !opts.SummaryOnly {
-			fmt.Printf("  %sskip  %s (already uses base.mk)%s\n", c.Dim, filepath.Base(targetPath), c.Reset)
+			ui.StatusSkip(os.Stdout, fmt.Sprintf("%s (already uses base.mk)", filepath.Base(targetPath)))
 		}
 		return false, Report{}, nil
 	}
 
 	baseTargets := LoadBaseTargets(reta.BaseMK)
-	normalized := strings.ReplaceAll(original, "\r\n", "\n")
+	normalized := fsutil.NormalizeText(original)
 	blocks := splitBlocks(strings.Split(strings.TrimSuffix(normalized, "\n"), "\n"))
 	hasCustomHI := collectTargetNames(blocks)["hi"]
 	headerBlock := LoadTemplateHeader(true, !hasCustomHI)
@@ -821,9 +1034,18 @@ func AdoptFile(targetPath string, opts Options) (bool, Report, error) {
 			return false, report, err
 		}
 		if !opts.SummaryOnly {
-			fmt.Printf("  %sconv  %s%s\n", c.Green, name, c.Reset)
+			ui.StatusOK(os.Stdout, fmt.Sprintf("converted %s", name))
 			if !opts.NoBackup {
-				fmt.Printf("  %sbackup %s%s\n", c.Dim, filepath.Base(backupPath), c.Reset)
+				ui.PrintDim(os.Stdout, fmt.Sprintf("backup: %s", filepath.Base(backupPath)))
+			}
+		}
+		projectDir := filepath.Dir(targetPath)
+		if !opts.SkipSignature && retasign.ReadSignatureID(projectDir) == "" {
+			if _, sigErr := retasign.WriteSignature(projectDir); sigErr != nil {
+				return false, report, sigErr
+			}
+			if !opts.SummaryOnly {
+				ui.StatusOK(os.Stdout, fmt.Sprintf("created %s", retasign.SignFilename))
 			}
 		}
 	}
@@ -832,16 +1054,16 @@ func AdoptFile(targetPath string, opts Options) (bool, Report, error) {
 		fmt.Println("")
 	}
 	if len(report.Headings) > 0 {
-		fmt.Printf("  %sHeadings:%s          %s\n", c.Cyan, c.Reset, fmtList(report.Headings, 5))
+		fmt.Printf("  %sHeadings:%s          %s\n", c.Cyan, c.Reset, fmtList(report.Headings, summaryPreviewLimit))
 	}
 	if len(report.AnnotatedTargets) > 0 {
-		fmt.Printf("  %sAdded '##': %s       %s\n", c.Cyan, c.Reset, fmtList(report.AnnotatedTargets, 5))
+		fmt.Printf("  %sAdded '##': %s       %s\n", c.Cyan, c.Reset, fmtList(report.AnnotatedTargets, summaryPreviewLimit))
 	}
 	if len(report.HiddenTargets) > 0 {
-		fmt.Printf("  %sNeeds description:%s %s %s(marked with EDIT_HERE)%s\n", c.Yellow, c.Reset, fmtList(report.HiddenTargets, 5), c.Dim, c.Reset)
+		fmt.Printf("  %sNeeds description:%s %s %s(marked with EDIT_HERE)%s\n", c.Yellow, c.Reset, fmtList(report.HiddenTargets, summaryPreviewLimit), c.Dim, c.Reset)
 	}
 	if len(report.CommentedTargets) > 0 {
-		fmt.Printf("  %sCommented out:%s     %s %s(already in base.mk; uncomment to override)%s\n", c.Yellow, c.Reset, fmtList(report.CommentedTargets, 5), c.Dim, c.Reset)
+		fmt.Printf("  %sCommented out:%s     %s %s(already in base.mk; uncomment to override)%s\n", c.Yellow, c.Reset, fmtList(report.CommentedTargets, summaryPreviewLimit), c.Dim, c.Reset)
 	}
 	if len(report.EditHere) > 0 {
 		fmt.Printf("  %sReview EDIT_HERE:%s  %d item(s) marked in %s\n", c.Yellow, c.Reset, len(report.EditHere), name)
@@ -873,6 +1095,7 @@ func printHelp() {
 	fmt.Println("  -h, --help          Show this help message")
 }
 
+// Run executes adopt-makefile.
 func Run(args []string) error {
 	parser := cli.NewParser()
 	var showHelp bool

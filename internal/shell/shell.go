@@ -12,7 +12,7 @@ import (
 
 var allCommands = []string{
 	"init", "init-env", "env", "config", "hook", "update", "uninstall",
-	"clean", "search", "check-secrets", "export", "adopt-makefile", "port",
+	"clean", "search", "c", "copy", "adopt-makefile", "port",
 	"doctor", "completion", "shell-init", "help",
 }
 
@@ -27,6 +27,7 @@ func detectShell() string {
 	return "bash"
 }
 
+// RunShellInit prints rcd hook.
 func RunShellInit(args []string) error {
 	parser := cli.NewParser()
 	var showHelp bool
@@ -100,6 +101,7 @@ func RunShellInit(args []string) error {
 	return nil
 }
 
+// RunCompletion prints shell completions.
 func RunCompletion(args []string) error {
 	parser := cli.NewParser()
 	var showHelp bool
@@ -151,7 +153,7 @@ func RunCompletion(args []string) error {
             [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$cmds" -- "$cur"))
             ;;
         init)
-            COMPREPLY=($(compgen -d -W "--convert -h --help" -- "$cur"))
+            COMPREPLY=($(compgen -d -W "--convert --update --dry-run -n --no-backup -h --help" -- "$cur"))
             ;;
         init-env)
             case "$prev" in
@@ -186,6 +188,15 @@ func RunCompletion(args []string) error {
         hook)
             [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "install remove status -h --help" -- "$cur"))
             ;;
+        c|copy)
+            if [ "$prev" = "-f" ] || [ "$prev" = "--file" ]; then
+                COMPREPLY=($(compgen -f -- "$cur"))
+            elif [ "$COMP_CWORD" -eq 2 ]; then
+                COMPREPLY=($(compgen -W "set desc list ls show get rm remove delete export exports help -f --file -v --verbose -h --help" -- "$cur"))
+            else
+                COMPREPLY=($(compgen -f -W "-f --file -d --desc -v --verbose -t --text --stdin -h --help" -- "$cur"))
+            fi
+            ;;
         completion|shell-init)
             [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "bash zsh powershell -h --help" -- "$cur"))
             ;;
@@ -210,11 +221,12 @@ _reta() {
         args)
             case "$words[1]" in
                 help) _describe 'command' cmds ;;
-                init) _arguments '--convert[convert Makefile]' '1:directory:_directories' ;;
+                init) _arguments '--convert[convert Makefile]' '--update[update managed Makefile block]' '(-n --dry-run)'{-n,--dry-run}'[preview without writing]' '--no-backup[skip Makefile.bak]' '1:directory:_directories' ;;
                 env) _values 'env' check list diff sync --show -n --dry-run --env --example ;;
                 config) _values 'config' agents-file agents-template hints learn search-depth --reset ;;
                 port) _values 'port' list kill docker ps help ;;
                 hook) _values 'hook' install remove status ;;
+                c|copy) _values 'c' set desc list ls show get rm remove delete export exports help -f --file -d --desc -v --verbose -t --text --stdin ;;
                 completion|shell-init) _values 'shell' bash zsh powershell ;;
             esac
             ;;

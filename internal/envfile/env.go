@@ -3,10 +3,12 @@ package envfile
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/eraygdev/reta-toolkit/internal/cli"
+	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
 
@@ -30,7 +32,7 @@ func printEnvHelp() {
 
 func dieMissing(path string, hints []string) {
 	c := ui.Colors()
-	fmt.Fprintf(os.Stderr, "%sError:%s %s not found.\n", c.Red, c.Reset, path)
+	ui.PrintError(os.Stderr, fmt.Sprintf("%s not found.", path))
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Next steps:")
 	for _, h := range hints {
@@ -38,45 +40,72 @@ func dieMissing(path string, hints []string) {
 	}
 }
 
-func cmdCheck(example, env parsedEnv) int {
-	c := ui.Colors()
-	var missing, empty []string
+const minMaskThresholdLen = 3
+
+type envCheckResult struct {
+	missing []string
+	empty   []string
+}
+
+type envDiffResult struct {
+	onlyExample []string
+	onlyEnv     []string
+	commonCount int
+}
+
+func evaluateEnvCheck(example, env parsedEnv) envCheckResult {
+	var res envCheckResult
 	for _, k := range example.Order {
 		v, ok := env.Values[k]
 		if !ok {
-			missing = append(missing, k)
+			res.missing = append(res.missing, k)
 		} else if v == "" {
-			empty = append(empty, k)
+			res.empty = append(res.empty, k)
 		}
 	}
+	return res
+}
 
-	if len(missing) == 0 && len(empty) == 0 {
-		fmt.Printf("%sOK%s .env is in sync with .env.example (%d keys)\n", c.Green, c.Reset, len(example.Order))
+func renderEnvCheck(res envCheckResult, totalKeys int) int {
+	c := ui.Colors()
+	if len(res.missing) == 0 && len(res.empty) == 0 {
+		fmt.Printf("%sOK%s .env is in sync with .env.example (%d keys)\n", c.Green, c.Reset, totalKeys)
 		return 0
 	}
-
-	if len(missing) > 0 {
-		fmt.Printf("%sMissing%s in .env (%d):\n", c.Red, c.Reset, len(missing))
-		for _, k := range missing {
+	if len(res.missing) > 0 {
+		fmt.Printf("%sMissing%s in .env (%d):\n", c.Red, c.Reset, len(res.missing))
+		for _, k := range res.missing {
 			fmt.Printf("  %s%s%s\n", c.Cyan, k, c.Reset)
 		}
 	}
-	if len(empty) > 0 {
-		if len(missing) > 0 {
+	if len(res.empty) > 0 {
+		if len(res.missing) > 0 {
 			fmt.Println("")
 		}
-		fmt.Printf("%sEmpty%s values in .env (%d):\n", c.Yellow, c.Reset, len(empty))
-		for _, k := range empty {
+		fmt.Printf("%sEmpty%s values in .env (%d):\n", c.Yellow, c.Reset, len(res.empty))
+		for _, k := range res.empty {
 			fmt.Printf("  %s%s%s\n", c.Cyan, k, c.Reset)
 		}
 	}
-
 	fmt.Println("")
 	fmt.Printf("%sHint:%s Fill these in .env, or ignore if not used.\n", c.Dim, c.Reset)
 	return 1
 }
 
-func cmdList(env parsedEnv, show bool) int {
+func formatMaskedValue(val string, shouldShow bool, c ui.Palette) string {
+	switch {
+	case val == "":
+		return fmt.Sprintf("%s(empty)%s", c.Dim, c.Reset)
+	case shouldShow:
+		return val
+	case len(val) > minMaskThresholdLen:
+		return "***"
+	default:
+		return "*"
+	}
+}
+
+func cmdList(env parsedEnv, shouldShow bool) int {
 	c := ui.Colors()
 	if len(env.Values) == 0 {
 		fmt.Println("No keys found in .env")
@@ -94,78 +123,89 @@ func cmdList(env parsedEnv, show bool) int {
 	sort.Strings(keys)
 
 	for _, k := range keys {
-		v := env.Values[k]
-		var masked string
-		switch {
-		case v == "":
-			masked = fmt.Sprintf("%s(empty)%s", c.Dim, c.Reset)
-		case show:
-			masked = v
-		case len(v) > 3:
-			masked = "***"
-		default:
-			masked = "*"
-		}
-		fmt.Printf("  %s%-*s%s  %s\n", c.Cyan, width, k, c.Reset, masked)
+		fmt.Printf("  %s%-*s%s  %s\n", c.Cyan, width, k, c.Reset, formatMaskedValue(env.Values[k], shouldShow, c))
 	}
 	return 0
 }
 
-func cmdDiff(example, env parsedEnv) int {
-	c := ui.Colors()
-	var onlyExample, onlyEnv, common []string
+func evaluateEnvDiff(example, env parsedEnv) envDiffResult {
+	var res envDiffResult
 	for k := range example.Values {
 		if _, ok := env.Values[k]; ok {
-			common = append(common, k)
+			res.commonCount++
 		} else {
-			onlyExample = append(onlyExample, k)
+			res.onlyExample = append(res.onlyExample, k)
 		}
 	}
 	for k := range env.Values {
 		if _, ok := example.Values[k]; !ok {
-			onlyEnv = append(onlyEnv, k)
+			res.onlyEnv = append(res.onlyEnv, k)
 		}
 	}
-	sort.Strings(onlyExample)
-	sort.Strings(onlyEnv)
+	sort.Strings(res.onlyExample)
+	sort.Strings(res.onlyEnv)
+	return res
+}
 
-	if len(onlyExample) == 0 && len(onlyEnv) == 0 {
-		fmt.Printf("%sOK%s .env and .env.example have identical keys (%d)\n", c.Green, c.Reset, len(common))
+func renderEnvDiff(res envDiffResult) int {
+	c := ui.Colors()
+	if len(res.onlyExample) == 0 && len(res.onlyEnv) == 0 {
+		fmt.Printf("%sOK%s .env and .env.example have identical keys (%d)\n", c.Green, c.Reset, res.commonCount)
 		return 0
 	}
-	if len(onlyExample) > 0 {
-		fmt.Printf("%sOnly in .env.example%s (%d):\n", c.Red, c.Reset, len(onlyExample))
-		for _, k := range onlyExample {
+	if len(res.onlyExample) > 0 {
+		fmt.Printf("%sOnly in .env.example%s (%d):\n", c.Red, c.Reset, len(res.onlyExample))
+		for _, k := range res.onlyExample {
 			fmt.Printf("  - %s%s%s\n", c.Cyan, k, c.Reset)
 		}
 	}
-	if len(onlyEnv) > 0 {
-		if len(onlyExample) > 0 {
+	if len(res.onlyEnv) > 0 {
+		if len(res.onlyExample) > 0 {
 			fmt.Println("")
 		}
-		fmt.Printf("%sOnly in .env%s (%d):\n", c.Yellow, c.Reset, len(onlyEnv))
-		for _, k := range onlyEnv {
+		fmt.Printf("%sOnly in .env%s (%d):\n", c.Yellow, c.Reset, len(res.onlyEnv))
+		for _, k := range res.onlyEnv {
 			fmt.Printf("  + %s%s%s\n", c.Cyan, k, c.Reset)
 		}
 	}
 	return 1
 }
 
-func cmdSync(example, env parsedEnv, envPath string, dryRun bool) int {
-	c := ui.Colors()
+func missingExampleKeys(example, env parsedEnv) []string {
 	var missing []string
 	for _, k := range example.Order {
 		if _, ok := env.Values[k]; !ok {
 			missing = append(missing, k)
 		}
 	}
+	return missing
+}
 
+func appendEnvLines(envPath string, newLines []string) error {
+	existingBytes, err := os.ReadFile(envPath)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", envPath, err)
+	}
+	existing := string(existingBytes)
+	prefix := ""
+	if existing != "" && !strings.HasSuffix(existing, "\n") {
+		prefix = "\n"
+	}
+	if err := writePrivateFile(envPath, existing+prefix+strings.Join(newLines, "\n")+"\n"); err != nil {
+		return fmt.Errorf("writing %s: %w", envPath, err)
+	}
+	return nil
+}
+
+func cmdSync(example, env parsedEnv, envPath string, isDryRun bool) int {
+	c := ui.Colors()
+	missing := missingExampleKeys(example, env)
 	if len(missing) == 0 {
 		fmt.Printf("%sOK%s .env already has all keys from .env.example (%d keys)\n", c.Green, c.Reset, len(example.Order))
 		return 0
 	}
 
-	tty := isStdinTTY()
+	isTTY := isStdinTTY()
 	newLines := make([]string, 0, len(missing))
 	for _, k := range missing {
 		val := example.RawValues[k]
@@ -174,54 +214,18 @@ func cmdSync(example, env parsedEnv, envPath string, dryRun bool) int {
 			newLines = append(newLines, fmt.Sprintf("%s=%s", k, val))
 			continue
 		}
-		marker := val
-
-		var resolved string
-		switch marker {
-		case "GENERATE_SECRET":
-			sec, err := generateSecret()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "%sError:%s %v\n", c.Red, c.Reset, err)
-				return 1
-			}
-			resolved = sec
-			fmt.Printf("  %sgenerated%s %s%s%s\n", c.Green, c.Reset, c.Cyan, k, c.Reset)
-		case "AUTO_HASH":
-			if !tty {
-				resolved = ""
-				fmt.Printf("  %sskip%s %s (non-interactive)\n", c.Yellow, c.Reset, k)
-			} else {
-				pw, err := readPasswordPrompt(fmt.Sprintf("  password for %s: ", k))
-				if err != nil || pw == "" {
-					resolved = ""
-					fmt.Printf("  %sskip%s %s (empty password)\n", c.Yellow, c.Reset, k)
-				} else {
-					h, err := hashPassword(pw)
-					if err != nil {
-						fmt.Fprintf(os.Stderr, "%sError:%s %v\n", c.Red, c.Reset, err)
-						return 1
-					}
-					resolved = h
-					fmt.Printf("  %shashed%s %s%s%s\n", c.Green, c.Reset, c.Cyan, k, c.Reset)
-				}
-			}
-		case "":
-			if tty {
-				resolved = readLinePrompt(fmt.Sprintf("  %s %s(press Enter to skip)%s: ", k, c.Dim, c.Reset))
-			}
-			if resolved != "" {
-				fmt.Printf("  %sset%s %s%s%s\n", c.Green, c.Reset, c.Cyan, k, c.Reset)
-			} else {
-				fmt.Printf("  %sskip%s %s\n", c.Yellow, c.Reset, k)
-			}
-		default:
-			resolved = marker
+		resolved, kind, resolveErr := resolveEnvMarker(k, val, isTTY)
+		if resolveErr != nil {
+			ui.PrintError(os.Stderr, resolveErr.Error())
+			return 1
+		}
+		if kind == "" {
 			fmt.Printf("  %sadded%s %s%s%s\n", c.Green, c.Reset, c.Cyan, k, c.Reset)
 		}
 		newLines = append(newLines, fmt.Sprintf("%s=%s", k, resolved))
 	}
 
-	if dryRun {
+	if isDryRun {
 		fmt.Printf("\n%s--- dry run, would append to %s: ---%s\n", c.Dim, envPath, c.Reset)
 		for _, ln := range newLines {
 			fmt.Println(ln)
@@ -230,38 +234,28 @@ func cmdSync(example, env parsedEnv, envPath string, dryRun bool) int {
 		return 0
 	}
 
-	existingBytes, err := os.ReadFile(envPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "%sError:%s %v\n", c.Red, c.Reset, err)
+	if err := appendEnvLines(envPath, newLines); err != nil {
+		ui.PrintError(os.Stderr, err.Error())
 		return 1
 	}
-	existing := string(existingBytes)
-	prefix := ""
-	if existing != "" && !strings.HasSuffix(existing, "\n") {
-		prefix = "\n"
-	}
-	if err := os.WriteFile(envPath, []byte(existing+prefix+strings.Join(newLines, "\n")+"\n"), 0o600); err != nil {
-		fmt.Fprintf(os.Stderr, "%sError:%s %v\n", c.Red, c.Reset, err)
-		return 1
-	}
-	_ = os.Chmod(envPath, 0o600)
 
 	fmt.Println()
 	fmt.Printf("%sdone%s synced %d key(s) into %s\n", c.Green, c.Reset, len(newLines), envPath)
 	return 0
 }
 
+// RunEnv inspects .env files.
 func RunEnv(args []string) error {
 	parser := cli.NewParser()
 	envPath := ".env"
 	examplePath := ".env.example"
-	var show bool
-	var dryRun bool
+	var shouldShow bool
+	var isDryRun bool
 	var showHelp bool
 
 	parser.Bool(&showHelp, "help", "h")
-	parser.Bool(&show, "show", "")
-	parser.Bool(&dryRun, "dry-run", "n")
+	parser.Bool(&shouldShow, "show", "")
+	parser.Bool(&isDryRun, "dry-run", "n")
 	parser.String(&envPath, "env", "")
 	parser.String(&examplePath, "example", "")
 
@@ -285,6 +279,9 @@ func RunEnv(args []string) error {
 
 	if cmd != "check" && cmd != "list" && cmd != "diff" && cmd != "sync" {
 		return cli.Exit(2, "unknown subcommand '%s'.", cmd)
+	}
+	if err := retasign.RequireSignatureForPath(filepath.Dir(envPath)); err != nil {
+		return cli.Exit(1, "%s", err.Error())
 	}
 
 	if _, err := os.Stat(examplePath); err != nil {
@@ -327,7 +324,7 @@ func RunEnv(args []string) error {
 
 	switch cmd {
 	case "check":
-		code := cmdCheck(example, env)
+		code := renderEnvCheck(evaluateEnvCheck(example, env), len(example.Order))
 		if code == 0 {
 			ui.NextSteps([]string{
 				"reta env diff      Confirm .env.example keys match .env",
@@ -344,7 +341,7 @@ func RunEnv(args []string) error {
 		}
 		return nil
 	case "list":
-		code := cmdList(env, show)
+		code := cmdList(env, shouldShow)
 		if code == 0 {
 			ui.NextSteps([]string{
 				"reta env check     Verify all keys are set",
@@ -356,7 +353,7 @@ func RunEnv(args []string) error {
 		}
 		return nil
 	case "diff":
-		code := cmdDiff(example, env)
+		code := renderEnvDiff(evaluateEnvDiff(example, env))
 		if code == 0 {
 			ui.NextSteps([]string{
 				"reta env check     Ensure values are filled",
@@ -373,8 +370,8 @@ func RunEnv(args []string) error {
 		}
 		return nil
 	case "sync":
-		code := cmdSync(example, env, envPath, dryRun)
-		if code == 0 && !dryRun {
+		code := cmdSync(example, env, envPath, isDryRun)
+		if code == 0 && !isDryRun {
 			ui.NextSteps([]string{
 				"reta env check     Verify all keys are filled",
 				"reta env list      Preview keys with masked values",

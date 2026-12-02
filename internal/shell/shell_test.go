@@ -1,74 +1,41 @@
 package shell
 
 import (
-	"bytes"
-	"errors"
-	"io"
-	"os"
-	"strings"
+	"runtime"
 	"testing"
 
-	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
 )
 
-func captureStdout(t *testing.T, fn func() error) (error, string) {
-	t.Helper()
-	orig := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stdout = w
-	cmdErr := fn()
-	_ = w.Close()
-	os.Stdout = orig
-	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
-	_ = r.Close()
-	return cmdErr, buf.String()
-}
-
-func assertExitCode(t *testing.T, err error, want int) {
-	t.Helper()
-	if want == 0 {
-		if err != nil {
-			t.Fatalf("expected nil error, got %v", err)
-		}
-		return
-	}
-	var exitErr *cli.ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != want {
-		t.Fatalf("expected exit code %d, got %v", want, err)
-	}
-}
-
 func TestRunShellInitOutputs(t *testing.T) {
 	testutil.SilenceStdio(t)
-	for _, sh := range []string{"bash", "zsh"} {
-		err, out := captureStdout(t, func() error {
-			return RunShellInit([]string{sh})
+
+	cases := []struct {
+		shell     string
+		wantParts []string
+	}{
+		{"bash", []string{"rcd()", "reta search"}},
+		{"zsh", []string{"rcd()", "reta search"}},
+		{"powershell", []string{"function rcd", "Set-Location"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.shell, func(t *testing.T) {
+			err, out := testutil.CaptureStdoutErr(t, func() error {
+				return RunShellInit([]string{tc.shell})
+			})
+			testutil.AssertExitCode(t, err, 0)
+			for _, w := range tc.wantParts {
+				testutil.AssertContains(t, out, w)
+			}
 		})
-		assertExitCode(t, err, 0)
-		if !strings.Contains(out, "rcd()") || !strings.Contains(out, "reta search") {
-			t.Fatalf("unexpected %s shell-init output:\n%s", sh, out)
-		}
 	}
-
-	err, psOut := captureStdout(t, func() error {
-		return RunShellInit([]string{"powershell"})
-	})
-	assertExitCode(t, err, 0)
-	if !strings.Contains(psOut, "function rcd") || !strings.Contains(psOut, "Set-Location") {
-		t.Fatalf("unexpected powershell shell-init output:\n%s", psOut)
-	}
-
-	assertExitCode(t, RunShellInit([]string{"fish"}), 2)
 }
 
 func TestRunCompletionOutputs(t *testing.T) {
 	testutil.SilenceStdio(t)
-	tests := []struct {
+
+	cases := []struct {
 		shell string
 		want  string
 	}{
@@ -76,20 +43,52 @@ func TestRunCompletionOutputs(t *testing.T) {
 		{"zsh", "#compdef reta"},
 		{"powershell", "Register-ArgumentCompleter"},
 	}
-	for _, tc := range tests {
-		err, out := captureStdout(t, func() error {
-			return RunCompletion([]string{tc.shell})
-		})
-		assertExitCode(t, err, 0)
-		if !strings.Contains(out, tc.want) {
-			t.Fatalf("completion for %s missing %q", tc.shell, tc.want)
-		}
-		for _, cmd := range allCommands {
-			if !strings.Contains(out, cmd) {
-				t.Fatalf("completion for %s missing command %q", tc.shell, cmd)
+
+	for _, tc := range cases {
+		t.Run(tc.shell, func(t *testing.T) {
+			err, out := testutil.CaptureStdoutErr(t, func() error {
+				return RunCompletion([]string{tc.shell})
+			})
+			testutil.AssertExitCode(t, err, 0)
+			testutil.AssertContains(t, out, tc.want)
+			for _, cmd := range allCommands {
+				testutil.AssertContains(t, out, cmd)
 			}
-		}
+		})
+	}
+}
+
+func TestShellHelpErrorsAndAutoDetect(t *testing.T) {
+	testutil.SilenceStdio(t)
+
+	errCases := []struct {
+		name string
+		fn   func([]string) error
+		args []string
+		code int
+	}{
+		{"shell_init_help", RunShellInit, []string{"--help"}, 0},
+		{"completion_help", RunCompletion, []string{"--help"}, 0},
+		{"shell_init_unsupported", RunShellInit, []string{"fish"}, 2},
+		{"completion_unsupported", RunCompletion, []string{"tcsh"}, 2},
+		{"shell_init_extra_arg", RunShellInit, []string{"bash", "extra"}, 2},
+		{"completion_extra_arg", RunCompletion, []string{"bash", "extra"}, 2},
 	}
 
-	assertExitCode(t, RunCompletion([]string{"tcsh"}), 2)
+	for _, tc := range errCases {
+		t.Run(tc.name, func(t *testing.T) {
+			testutil.AssertExitCode(t, tc.fn(tc.args), tc.code)
+		})
+	}
+
+	if runtime.GOOS != "windows" {
+		t.Setenv("SHELL", "/bin/zsh")
+		err, initOut := testutil.CaptureStdoutErr(t, func() error { return RunShellInit(nil) })
+		testutil.AssertExitCode(t, err, 0)
+		testutil.AssertContains(t, initOut, "rcd()")
+
+		err, compOut := testutil.CaptureStdoutErr(t, func() error { return RunCompletion(nil) })
+		testutil.AssertExitCode(t, err, 0)
+		testutil.AssertContains(t, compOut, "#compdef reta")
+	}
 }

@@ -3,8 +3,8 @@
 
 test_runtime_rcd_jumps_in_live_bash() {
     mkdir -p fakehome/work/alpha fakehome/work/beta
-    echo "RETA*rid101010101010r" > fakehome/work/alpha/.retasign
-    echo "RETA*rid202020202020r" > fakehome/work/beta/.retasign
+    write_retasign fakehome/work/alpha "RETA*rid101010101010r"
+    write_retasign fakehome/work/beta "RETA*rid202020202020r"
 
     local landed
     landed=$(HOME="$PWD/fakehome" NO_COLOR=1 bash -c '
@@ -65,7 +65,7 @@ test_runtime_cross_os_test_compile() {
         (
             cd "$RETA_ROOT"
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -o "$PWD/xbuild/reta-${goos}" ./cmd/reta
-            for pkg in ./cmd/reta ./internal/clean ./internal/port ./internal/doctor ./internal/shell; do
+            for pkg in ./cmd/reta ./internal/clean ./internal/clip ./internal/port ./internal/doctor ./internal/shell; do
                 CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go test -c -o "$PWD/xbuild/$(basename "$pkg")-${goos}.test" "$pkg"
             done
         )

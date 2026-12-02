@@ -7,18 +7,43 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+
+	reta "github.com/eraygdev/reta-toolkit"
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
+	"github.com/eraygdev/reta-toolkit/internal/paths"
+	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
 
-const SignFilename = ".retasign"
+const (
+	// SignFilename names project signature file.
+	SignFilename = ".retasign"
+	// TemplateVersionPrefix marks template version line.
+	TemplateVersionPrefix = "template="
+	signatureDigitCount   = 12
+)
 
 var signPattern = regexp.MustCompile(`^RETA\*rid([0-9]+)r$`)
 
+// CurrentTemplateVersion returns embedded toolkit version.
+func CurrentTemplateVersion() string {
+	return normalizeVersion(reta.VersionRaw)
+}
+
+func normalizeVersion(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	trimmed = strings.TrimPrefix(trimmed, "v")
+	trimmed = strings.TrimPrefix(trimmed, "V")
+	return trimmed
+}
+
+// GenerateSignature creates project signature.
 func GenerateSignature() (string, error) {
 	var b strings.Builder
-	b.Grow(12)
+	b.Grow(signatureDigitCount)
 	ten := big.NewInt(10)
-	for i := 0; i < 12; i++ {
+	for i := 0; i < signatureDigitCount; i++ {
 		n, err := rand.Int(rand.Reader, ten)
 		if err != nil {
 			return "", err
@@ -28,17 +53,22 @@ func GenerateSignature() (string, error) {
 	return fmt.Sprintf("RETA*rid%sr", b.String()), nil
 }
 
-func ReadSignatureID(projectDir string) string {
+func readSignLines(projectDir string) []string {
 	signFile := filepath.Join(projectDir, SignFilename)
 	info, err := os.Stat(signFile)
 	if err != nil || info.IsDir() {
-		return ""
+		return nil
 	}
 	data, err := os.ReadFile(signFile)
 	if err != nil {
-		return ""
+		return nil
 	}
-	for _, raw := range strings.Split(string(data), "\n") {
+	return strings.Split(fsutil.NormalizeText(string(data)), "\n")
+}
+
+// ReadSignatureID extracts project ID.
+func ReadSignatureID(projectDir string) string {
+	for _, raw := range readSignLines(projectDir) {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
@@ -50,15 +80,208 @@ func ReadSignatureID(projectDir string) string {
 	return ""
 }
 
+// RequireSignature requires valid project signature.
+func RequireSignature(projectDir string) error {
+	if ReadSignatureID(projectDir) == "" {
+		return fmt.Errorf("this project is not initialized with reta. Run 'reta init' first")
+	}
+	return nil
+}
+
+// RequireSignatureForPath requires signature on path.
+func RequireSignatureForPath(targetDir string) error {
+	if ReadSignatureID(targetDir) != "" {
+		return nil
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		absTarget := paths.ResolveAbs(targetDir)
+		absCwd := paths.ResolveAbs(cwd)
+		if rel, relErr := filepath.Rel(absCwd, absTarget); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			if ReadSignatureID(absCwd) != "" {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("this project is not initialized with reta. Run 'reta init' first")
+}
+
+// ReadTemplateVersion reads .retasign template version.
+func ReadTemplateVersion(projectDir string) string {
+	for _, raw := range readSignLines(projectDir) {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, TemplateVersionPrefix) {
+			return normalizeVersion(strings.TrimPrefix(line, TemplateVersionPrefix))
+		}
+	}
+	return ""
+}
+
+func formatSignFileContent(sigID, version string) string {
+	sigLine := "RETA*" + sigID
+	cleanVer := normalizeVersion(version)
+	if cleanVer == "" || cleanVer == "unknown" {
+		return sigLine + "\n"
+	}
+	return fmt.Sprintf("%s\n%s%s\n", sigLine, TemplateVersionPrefix, cleanVer)
+}
+
+// WriteSignature writes new .retasign file.
 func WriteSignature(projectDir string) (string, error) {
+	return WriteSignatureWithVersion(projectDir, CurrentTemplateVersion())
+}
+
+// WriteSignatureWithVersion writes versioned .retasign.
+func WriteSignatureWithVersion(projectDir, version string) (string, error) {
 	sig, err := GenerateSignature()
 	if err != nil {
 		return "", err
 	}
-	signFile := filepath.Join(projectDir, SignFilename)
-	if err := os.WriteFile(signFile, []byte(sig+"\n"), 0o644); err != nil {
-		return "", err
-	}
 	m := signPattern.FindStringSubmatch(sig)
-	return "rid" + m[1] + "r", nil
+	sigID := "rid" + m[1] + "r"
+	signFile := filepath.Join(projectDir, SignFilename)
+	if err := os.WriteFile(signFile, []byte(formatSignFileContent(sigID, version)), 0o644); err != nil {
+		return "", fmt.Errorf("writing %s: %w", signFile, err)
+	}
+	return sigID, nil
+}
+
+// UpdateSignatureVersion updates .retasign template version.
+func UpdateSignatureVersion(projectDir, version string) (sigID string, prevVersion string, isChanged bool, err error) {
+	cleanVer := normalizeVersion(version)
+	existingID := ReadSignatureID(projectDir)
+	prevVersion = ReadTemplateVersion(projectDir)
+
+	if existingID != "" && prevVersion == cleanVer && cleanVer != "" {
+		return existingID, prevVersion, false, nil
+	}
+
+	if existingID == "" {
+		sig, genErr := GenerateSignature()
+		if genErr != nil {
+			return "", prevVersion, false, genErr
+		}
+		m := signPattern.FindStringSubmatch(sig)
+		existingID = "rid" + m[1] + "r"
+	}
+
+	signFile := filepath.Join(projectDir, SignFilename)
+	if wErr := os.WriteFile(signFile, []byte(formatSignFileContent(existingID, cleanVer)), 0o644); wErr != nil {
+		return "", prevVersion, false, fmt.Errorf("updating %s: %w", signFile, wErr)
+	}
+	return existingID, prevVersion, true, nil
+}
+
+type semverParts struct {
+	major      int
+	minor      int
+	patch      int
+	prerelease string
+	isValid    bool
+}
+
+func parseSemver(raw string) semverParts {
+	clean := normalizeVersion(raw)
+	if clean == "" {
+		return semverParts{}
+	}
+	core, prerelease, _ := strings.Cut(clean, "-")
+	fields := strings.Split(core, ".")
+	if len(fields) == 0 || len(fields) > 3 {
+		return semverParts{}
+	}
+	var nums [3]int
+	for i, f := range fields {
+		n, err := strconv.Atoi(f)
+		if err != nil || n < 0 {
+			return semverParts{}
+		}
+		nums[i] = n
+	}
+	return semverParts{
+		major:      nums[0],
+		minor:      nums[1],
+		patch:      nums[2],
+		prerelease: prerelease,
+		isValid:    true,
+	}
+}
+
+// CompareSemver compares semantic version strings.
+func CompareSemver(a, b string) int {
+	pa := parseSemver(a)
+	pb := parseSemver(b)
+	if !pa.isValid || !pb.isValid {
+		na := normalizeVersion(a)
+		nb := normalizeVersion(b)
+		if na < nb {
+			return -1
+		}
+		if na > nb {
+			return 1
+		}
+		return 0
+	}
+	for _, pair := range [][2]int{
+		{pa.major, pb.major},
+		{pa.minor, pb.minor},
+		{pa.patch, pb.patch},
+	} {
+		if pair[0] < pair[1] {
+			return -1
+		}
+		if pair[0] > pair[1] {
+			return 1
+		}
+	}
+	if pa.prerelease == pb.prerelease {
+		return 0
+	}
+	// Pre-release precedes stable version.
+	if pa.prerelease != "" && pb.prerelease == "" {
+		return -1
+	}
+	if pa.prerelease == "" && pb.prerelease != "" {
+		return 1
+	}
+	if pa.prerelease < pb.prerelease {
+		return -1
+	}
+	return 1
+}
+
+// CheckTemplateVersion checks outdated template version.
+func CheckTemplateVersion(projectDir string) (installedVer string, currentVer string, isOutdated bool) {
+	if ReadSignatureID(projectDir) == "" {
+		return "", "", false
+	}
+	currentVer = CurrentTemplateVersion()
+	if currentVer == "" || currentVer == "unknown" {
+		return "", currentVer, false
+	}
+	installedVer = ReadTemplateVersion(projectDir)
+	if installedVer == "" {
+		return "", currentVer, true
+	}
+	if CompareSemver(installedVer, currentVer) < 0 {
+		return installedVer, currentVer, true
+	}
+	return installedVer, currentVer, false
+}
+
+// FormatOutdatedNotice formats template update notice.
+func FormatOutdatedNotice(installedVer, currentVer string) string {
+	if installedVer == "" {
+		return fmt.Sprintf("Note: Project template is outdated (latest: v%s). Run 'reta init --update' to update.", currentVer)
+	}
+	return fmt.Sprintf("Note: Project template is v%s (latest: v%s). Run 'reta init --update' to update.", installedVer, currentVer)
+}
+
+// WarnIfOutdated warns on outdated template.
+func WarnIfOutdated(projectDir string) bool {
+	installedVer, currentVer, isOutdated := CheckTemplateVersion(projectDir)
+	if !isOutdated {
+		return false
+	}
+	ui.PrintDim(os.Stderr, FormatOutdatedNotice(installedVer, currentVer))
+	return true
 }

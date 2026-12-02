@@ -27,17 +27,49 @@ esac
 
 ASSET="reta-${OS}-${ARCH}"
 URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
+CHECKSUM_URL="https://github.com/${REPO}/releases/latest/download/checksums.txt"
+
+TMP_DIR="$(mktemp -d)"
+cleanup_tmp() {
+    rm -rf "$TMP_DIR"
+}
+trap cleanup_tmp EXIT
+
+TMP_BIN="${TMP_DIR}/${ASSET}"
+TMP_SUMS="${TMP_DIR}/checksums.txt"
 
 mkdir -p "$INSTALL_DIR"
 echo "Downloading ${ASSET}..."
 if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$URL" -o "$BIN_PATH"
+    curl -fsSL "$URL" -o "$TMP_BIN"
+    curl -fsSL "$CHECKSUM_URL" -o "$TMP_SUMS"
 elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$BIN_PATH" "$URL"
+    wget -qO "$TMP_BIN" "$URL"
+    wget -qO "$TMP_SUMS" "$CHECKSUM_URL"
 else
     echo "Error: curl or wget is required." >&2
     exit 1
 fi
+
+EXPECTED_HASH="$(awk -v asset="$ASSET" '{ f=$2; sub(/^\*/, "", f); if (f == asset) { print tolower($1); exit } }' "$TMP_SUMS")"
+if [ -z "$EXPECTED_HASH" ]; then
+    echo "Error: checksum entry not found for ${ASSET}." >&2
+    exit 1
+fi
+if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL_HASH="$(sha256sum "$TMP_BIN" | awk '{print tolower($1)}')"
+elif command -v shasum >/dev/null 2>&1; then
+    ACTUAL_HASH="$(shasum -a 256 "$TMP_BIN" | awk '{print tolower($1)}')"
+else
+    echo "Error: sha256sum or shasum is required to verify download." >&2
+    exit 1
+fi
+if [ "$ACTUAL_HASH" != "$EXPECTED_HASH" ]; then
+    echo "Error: checksum mismatch for ${ASSET}." >&2
+    exit 1
+fi
+
+mv "$TMP_BIN" "$BIN_PATH"
 chmod +x "$BIN_PATH"
 
 if [ "$OS" = "darwin" ] && command -v xattr >/dev/null 2>&1; then

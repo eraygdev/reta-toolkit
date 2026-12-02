@@ -5,11 +5,18 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/term"
+)
+
+const (
+	secretByteLength = 32
+	exportPrefix     = "export "
 )
 
 type parsedEnv struct {
@@ -21,7 +28,7 @@ type parsedEnv struct {
 }
 
 func generateSecret() (string, error) {
-	buf := make([]byte, 32)
+	buf := make([]byte, secretByteLength)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
@@ -99,15 +106,15 @@ func parseEnvFile(path string) (parsedEnv, error) {
 	if err != nil {
 		return out, err
 	}
-	content := strings.TrimPrefix(string(data), "\xef\xbb\xbf")
+	content := fsutil.NormalizeText(string(data))
 	seenDup := make(map[string]bool)
 	for _, raw := range strings.Split(content, "\n") {
-		line := strings.TrimSpace(strings.TrimRight(raw, "\r"))
+		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if strings.HasPrefix(line, "export ") {
-			line = strings.TrimLeft(line[7:], " \t")
+		if strings.HasPrefix(line, exportPrefix) {
+			line = strings.TrimLeft(line[len(exportPrefix):], " \t")
 		}
 		if !strings.Contains(line, "=") {
 			continue
@@ -128,4 +135,58 @@ func parseEnvFile(path string) (parsedEnv, error) {
 		out.Quoted[key] = isQuoted
 	}
 	return out, nil
+}
+
+func resolveEnvMarker(key, marker string, isTTY bool) (resolved, kind string, err error) {
+	c := ui.Colors()
+	switch marker {
+	case "GENERATE_SECRET":
+		secret, genErr := generateSecret()
+		if genErr != nil {
+			return "", "", genErr
+		}
+		fmt.Printf("  %sgenerated%s %s%s%s\n", c.Green, c.Reset, c.Cyan, key, c.Reset)
+		return secret, "secret", nil
+	case "AUTO_HASH":
+		if !isTTY {
+			fmt.Printf("  %sskip%s %s (non-interactive)\n", c.Yellow, c.Reset, key)
+			return "", "skip", nil
+		}
+		pw, pwErr := readPasswordPrompt(fmt.Sprintf("  password for %s: ", key))
+		if pwErr != nil || pw == "" {
+			fmt.Printf("  %sskip%s %s (empty password)\n", c.Yellow, c.Reset, key)
+			return "", "skip", nil
+		}
+		hashed, hashErr := hashPassword(pw)
+		if hashErr != nil {
+			return "", "", hashErr
+		}
+		fmt.Printf("  %shashed%s %s%s%s\n", c.Green, c.Reset, c.Cyan, key, c.Reset)
+		return hashed, "hash", nil
+	case "":
+		userVal := ""
+		if isTTY {
+			userVal = readLinePrompt(fmt.Sprintf("  %s %s(press Enter to skip)%s: ", key, c.Dim, c.Reset))
+		}
+		if userVal != "" {
+			fmt.Printf("  %sset%s %s%s%s\n", c.Green, c.Reset, c.Cyan, key, c.Reset)
+		} else {
+			fmt.Printf("  %sskip%s %s\n", c.Yellow, c.Reset, key)
+		}
+		return userVal, "prompt", nil
+	default:
+		return marker, "", nil
+	}
+}
+
+func writePrivateFile(path, content string) error {
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
 }

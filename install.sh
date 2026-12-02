@@ -74,6 +74,14 @@ command -v reta >/dev/null 2>&1 && eval "$(reta shell-init)"
 for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
     [ -f "$rc" ] || continue
     if grep -Fqsx "$RCD_START" "$rc" 2>/dev/null; then
+        if ! awk -v start="$RCD_START" -v end="$RCD_END" '
+            $0 == start { in_block = 1; next }
+            in_block && $0 == end { closed = 1; exit 0 }
+            END { exit(closed ? 0 : 1) }
+        ' "$rc"; then
+            echo "  WARN  found '$RCD_START' without closing '$RCD_END' in $rc; skipped"
+            continue
+        fi
         tmp="$(mktemp)"
         awk -v start="$RCD_START" -v end="$RCD_END" -v block="$RCD_BLOCK" '
             $0 == start { print block; skip = 1; next }

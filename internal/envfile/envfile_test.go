@@ -1,39 +1,18 @@
 package envfile
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
+	"golang.org/x/crypto/bcrypt"
 )
 
-func enterTempDir(t *testing.T) string {
-	t.Helper()
-	origWd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmp := t.TempDir()
-	t.Cleanup(func() { _ = os.Chdir(origWd) })
-	if err := os.Chdir(tmp); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", tmp)
-	t.Setenv("USERPROFILE", tmp)
-	t.Setenv("NO_COLOR", "1")
-	t.Setenv("RETA_HINTS", "off")
-	return tmp
-}
-
 func TestParseEnvFileCRLFQuotesAndDuplicates(t *testing.T) {
-	dir := t.TempDir()
-	p := filepath.Join(dir, ".env")
-	raw := "# header\r\nexport APP_NAME=\"my app\"\r\nSINGLE='val'\r\nDUP=first\r\nDUP=second\r\n"
-	if err := os.WriteFile(p, []byte(raw), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	p := testutil.WriteFile(t, filepath.Join(t.TempDir(), ".env"),
+		"# header\r\nexport APP_NAME=\"my app\"\r\nSINGLE='val'\r\nDUP=first\r\nDUP=second\r\n")
 
 	parsed, err := parseEnvFile(p)
 	if err != nil {
@@ -55,7 +34,10 @@ func TestParseEnvFileCRLFQuotesAndDuplicates(t *testing.T) {
 
 func TestRunInitEnvAndEnvSubcommands(t *testing.T) {
 	testutil.SilenceStdio(t)
-	enterTempDir(t)
+	testutil.EnterTempDir(t)
+	if _, err := retasign.WriteSignature("."); err != nil {
+		t.Fatal(err)
+	}
 
 	example := strings.Join([]string{
 		"APP_KEY=GENERATE_SECRET # random key",
@@ -63,75 +45,40 @@ func TestRunInitEnvAndEnvSubcommands(t *testing.T) {
 		"EMPTY_KEY=",
 		"QUOTED=\"hello world\"",
 	}, "\r\n") + "\r\n"
-	if err := os.WriteFile(".env.example", []byte(example), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.WriteFile(t, ".env.example", example)
 
-	if err := RunInitEnv([]string{"--dry-run"}); err != nil {
-		t.Fatalf("RunInitEnv(--dry-run) failed: %v", err)
-	}
-	if _, err := os.Stat(".env"); !os.IsNotExist(err) {
-		t.Fatal("--dry-run must not write .env")
-	}
+	testutil.AssertExitCode(t, RunInitEnv([]string{"--dry-run"}), 0)
+	testutil.AssertFileNotExists(t, ".env")
 
-	if err := RunInitEnv(nil); err != nil {
-		t.Fatalf("RunInitEnv() failed: %v", err)
-	}
-	if err := RunInitEnv(nil); err == nil {
-		t.Fatal("expected RunInitEnv without --force to fail when .env exists")
-	}
-	if err := RunInitEnv([]string{"--force"}); err != nil {
-		t.Fatalf("RunInitEnv(--force) failed: %v", err)
-	}
+	testutil.AssertExitCode(t, RunInitEnv(nil), 0)
+	testutil.AssertExitCode(t, RunInitEnv(nil), 1)
+	testutil.AssertExitCode(t, RunInitEnv([]string{"--force"}), 0)
 
-	data, err := os.ReadFile(".env")
-	if err != nil {
-		t.Fatal(err)
-	}
-	txt := string(data)
-	if strings.Contains(txt, "GENERATE_SECRET") {
-		t.Fatalf("GENERATE_SECRET was not resolved:\n%s", txt)
-	}
-	if !strings.Contains(txt, "export MODE=production") {
-		t.Fatalf("export line lost:\n%s", txt)
-	}
+	txt := testutil.ReadFile(t, ".env")
+	testutil.AssertNotContains(t, txt, "GENERATE_SECRET")
+	testutil.AssertContains(t, txt, "export MODE=production")
 
-	// EMPTY_KEY is empty -> check exits 1
-	if err := RunEnv([]string{"check"}); err == nil {
-		t.Fatal("RunEnv(check) with empty key should fail")
-	}
-	if err := RunEnv([]string{"diff"}); err != nil {
-		t.Fatalf("RunEnv(diff) with identical keys failed: %v", err)
-	}
-	if err := RunEnv([]string{"list", "--show"}); err != nil {
-		t.Fatalf("RunEnv(list --show) failed: %v", err)
-	}
+	testutil.AssertExitCode(t, RunEnv([]string{"check"}), 1)
+	testutil.AssertExitCode(t, RunEnv([]string{"diff"}), 0)
+	testutil.AssertExitCode(t, RunEnv([]string{"list", "--show"}), 0)
 
-	// Add a new key to .env.example and sync
 	example += "NEW_SECRET=GENERATE_SECRET\nCOMMENTED= # ignored comment\n"
-	if err := os.WriteFile(".env.example", []byte(example), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := RunEnv([]string{"diff"}); err == nil {
-		t.Fatal("RunEnv(diff) with missing keys should fail")
-	}
-	if err := RunEnv([]string{"sync"}); err != nil {
-		t.Fatalf("RunEnv(sync) failed: %v", err)
-	}
+	testutil.WriteFile(t, ".env.example", example)
+	testutil.AssertExitCode(t, RunEnv([]string{"diff"}), 1)
+	testutil.AssertExitCode(t, RunEnv([]string{"sync"}), 0)
 
-	syncedBytes, _ := os.ReadFile(".env")
-	synced := string(syncedBytes)
-	if !strings.Contains(synced, "NEW_SECRET=") || strings.Contains(synced, "GENERATE_SECRET") {
-		t.Fatalf("sync did not resolve NEW_SECRET:\n%s", synced)
-	}
-	if strings.Contains(synced, "# ignored comment") {
-		t.Fatalf("inline comment leaked into synced value:\n%s", synced)
-	}
+	synced := testutil.ReadFile(t, ".env")
+	testutil.AssertContains(t, synced, "NEW_SECRET=")
+	testutil.AssertNotContains(t, synced, "GENERATE_SECRET")
+	testutil.AssertNotContains(t, synced, "# ignored comment")
 }
 
 func TestInlineCommentsQuotedValuesAndUrls(t *testing.T) {
 	testutil.SilenceStdio(t)
-	enterTempDir(t)
+	testutil.EnterTempDir(t)
+	if _, err := retasign.WriteSignature("."); err != nil {
+		t.Fatal(err)
+	}
 
 	example := strings.Join([]string{
 		"PORT=8080 # server port",
@@ -140,43 +87,149 @@ func TestInlineCommentsQuotedValuesAndUrls(t *testing.T) {
 		"EMPTY_COMMENTED= # fill later",
 		`QUOTED_SECRET="GENERATE_SECRET"`,
 	}, "\n") + "\n"
-	if err := os.WriteFile(".env.example", []byte(example), 0o644); err != nil {
-		t.Fatal(err)
+	testutil.WriteFile(t, ".env.example", example)
+
+	testutil.AssertExitCode(t, RunInitEnv(nil), 0)
+	initOut := testutil.ReadFile(t, ".env")
+	for _, want := range []string{
+		"PORT=8080 # server port\n",
+		`COLOR="#ffffff" # hex color` + "\n",
+		"DOC_URL=https://example.com#section\n",
+		"EMPTY_COMMENTED=\n",
+		`QUOTED_SECRET="GENERATE_SECRET"`,
+	} {
+		testutil.AssertContains(t, initOut, want)
 	}
 
-	if err := RunInitEnv(nil); err != nil {
-		t.Fatalf("RunInitEnv() failed: %v", err)
-	}
-	initBytes, _ := os.ReadFile(".env")
-	if !strings.Contains(string(initBytes), `QUOTED_SECRET="GENERATE_SECRET"`) {
-		t.Fatalf("quoted GENERATE_SECRET should remain literal:\n%s", string(initBytes))
-	}
+	testutil.AssertExitCode(t, RunEnv([]string{"check"}), 1)
 
-	// EMPTY_COMMENTED is empty -> check must fail with 1
-	if err := RunEnv([]string{"check"}); err == nil {
-		t.Fatal("RunEnv(check) with EMPTY_COMMENTED should fail")
-	}
+	testutil.WriteFile(t, ".env", "EMPTY_COMMENTED=ok\n")
+	testutil.AssertExitCode(t, RunEnv([]string{"sync"}), 0)
 
-	// Verify sync strips trailing comments on unquoted defaults and preserves URL fragments
-	if err := os.WriteFile(".env", []byte("EMPTY_COMMENTED=ok\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := RunEnv([]string{"sync"}); err != nil {
-		t.Fatalf("RunEnv(sync) failed: %v", err)
-	}
-	syncedBytes, _ := os.ReadFile(".env")
-	synced := string(syncedBytes)
+	synced := testutil.ReadFile(t, ".env")
 	for _, want := range []string{
 		"PORT=8080\n",
 		`COLOR="#ffffff"` + "\n",
 		"DOC_URL=https://example.com#section\n",
 		`QUOTED_SECRET="GENERATE_SECRET"`,
 	} {
-		if !strings.Contains(synced, want) {
-			t.Fatalf("synced .env missing %q:\n%s", want, synced)
-		}
+		testutil.AssertContains(t, synced, want)
 	}
-	if strings.Contains(synced, "# server port") || strings.Contains(synced, "# hex color") {
-		t.Fatalf("inline comment leaked into synced .env:\n%s", synced)
+	testutil.AssertNotContains(t, synced, "# server port")
+	testutil.AssertNotContains(t, synced, "# hex color")
+}
+
+func TestEnvErrorPathsMaskingDryRunAndBOM(t *testing.T) {
+	testutil.SilenceStdio(t)
+	testutil.EnterTempDir(t)
+
+	cliCases := []struct {
+		name string
+		fn   func([]string) error
+		args []string
+		code int
+	}{
+		{"init_env_help", RunInitEnv, []string{"--help"}, 0},
+		{"init_env_extra", RunInitEnv, []string{"extra"}, 2},
+		{"init_env_unsigned", RunInitEnv, nil, 1},
+		{"env_no_args", RunEnv, nil, 0},
+		{"env_help", RunEnv, []string{"--help"}, 0},
+		{"env_unknown", RunEnv, []string{"unknown"}, 2},
+		{"env_extra", RunEnv, []string{"check", "extra"}, 2},
+		{"env_unsigned", RunEnv, []string{"check"}, 1},
 	}
+	for _, tc := range cliCases {
+		t.Run(tc.name, func(t *testing.T) {
+			testutil.AssertExitCode(t, tc.fn(tc.args), tc.code)
+		})
+	}
+
+	if _, signErr := retasign.WriteSignature("."); signErr != nil {
+		t.Fatal(signErr)
+	}
+	testutil.AssertExitCode(t, RunEnv([]string{"check"}), 1)
+
+	testutil.FeedStdinEOF(t)
+	testutil.WriteFile(t, ".env.example", "\xef\xbb\xbfADMIN_PASS=AUTO_HASH\nLONG=secret123\nTINY=ab\nEMPTY=\n")
+	testutil.AssertExitCode(t, RunInitEnv([]string{"-i", ".env.example", "-o", ".env"}), 0)
+	testutil.AssertContains(t, testutil.ReadFile(t, ".env"), "ADMIN_PASS=\n")
+
+	err, listOut := testutil.CaptureStdoutErr(t, func() error { return RunEnv([]string{"list"}) })
+	testutil.AssertExitCode(t, err, 0)
+	for _, want := range []string{"***", "*", "(empty)"} {
+		testutil.AssertContains(t, listOut, want)
+	}
+	testutil.AssertNotContains(t, listOut, "secret123")
+
+	testutil.WriteFile(t, ".env.example", "ADMIN_PASS=ok\nLONG=secret123\nTINY=ab\nEMPTY=filled\nNEW_VAR=1\n")
+	err, dryOut := testutil.CaptureStdoutErr(t, func() error { return RunEnv([]string{"sync", "--dry-run"}) })
+	testutil.AssertExitCode(t, err, 0)
+	testutil.AssertContains(t, dryOut, "NEW_VAR=1")
+	testutil.AssertNotContains(t, testutil.ReadFile(t, ".env"), "NEW_VAR")
+
+	testutil.AssertExitCode(t, RunEnv([]string{"sync"}), 0)
+	testutil.AssertExitCode(t, RunEnv([]string{"sync"}), 0)
+	testutil.WriteFile(t, ".env", "ADMIN_PASS=ok\nLONG=secret123\nTINY=ab\nEMPTY=filled\nNEW_VAR=1\n")
+	testutil.AssertExitCode(t, RunEnv([]string{"check"}), 0)
+
+	testutil.WriteFile(t, ".env", "# only comment\n")
+	testutil.AssertExitCode(t, RunEnv([]string{"list"}), 1)
+
+	hashed, err := hashPassword("my-secret-pw")
+	if err != nil {
+		t.Fatalf("hashPassword failed: %v", err)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(hashed), []byte("my-secret-pw")); err != nil {
+		t.Fatalf("bcrypt verification failed: %v", err)
+	}
+}
+
+func TestSplitEnvValueDuplicatesAndGitignoreWarn(t *testing.T) {
+	testutil.SilenceStdio(t)
+	dir := testutil.EnterTempDir(t)
+	if _, err := retasign.WriteSignature(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	splitCases := []struct {
+		name      string
+		raw       string
+		wantVal   string
+		wantClean string
+		wantQ     bool
+	}{
+		{"empty", "   ", "", "", false},
+		{"escaped_double_quotes", ` "hello \"world\" # keep" # trailing`, `hello \"world\" # keep`, `"hello \"world\" # keep"`, true},
+		{"single_quotes_with_hash", " 'foo#bar' # comment", "foo#bar", "'foo#bar'", true},
+		{"unclosed_quote", ` "abc`, `"abc`, `"abc`, false},
+		{"inline_comment", " 8080 # port", "8080", "8080", false},
+	}
+	for _, tc := range splitCases {
+		t.Run("splitEnvValue/"+tc.name, func(t *testing.T) {
+			val, clean, isQ := splitEnvValue(tc.raw)
+			if val != tc.wantVal || clean != tc.wantClean || isQ != tc.wantQ {
+				t.Fatalf("splitEnvValue(%q) = (%q, %q, %v), want (%q, %q, %v)", tc.raw, val, clean, isQ, tc.wantVal, tc.wantClean, tc.wantQ)
+			}
+		})
+	}
+
+	testutil.WriteFile(t, ".gitignore", "dist/\n")
+	testutil.WriteFile(t, "custom.example", "A=1\nA=2\nB=\n")
+	err, initWarn := testutil.CaptureStdoutErr(t, func() error {
+		return RunInitEnv([]string{"-i", "custom.example", "-o", "custom.env"})
+	})
+	testutil.AssertExitCode(t, err, 0)
+	testutil.AssertContains(t, initWarn, ".env is not in .gitignore")
+
+	testutil.WriteFile(t, "custom.env", "A=1\nA=2\nB=\n")
+	err, chkOut := testutil.CaptureStdoutErr(t, func() error {
+		return RunEnv([]string{"check", "--env", "custom.env", "--example", "custom.example"})
+	})
+	testutil.AssertExitCode(t, err, 1)
+	testutil.AssertContains(t, chkOut, "duplicate keys")
+	testutil.AssertContains(t, chkOut, "Empty")
+
+	testutil.WriteFile(t, "custom.env", "A=2\nB=ok\n")
+	testutil.AssertExitCode(t, RunEnv([]string{"check", "--env", "custom.env", "--example", "custom.example"}), 0)
+	testutil.AssertExitCode(t, RunEnv([]string{"diff", "--env", "custom.env", "--example", "custom.example"}), 0)
 }

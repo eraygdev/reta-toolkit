@@ -1,7 +1,17 @@
 #!/usr/bin/env bash
 # Tests for `reta env`.
 
+test_env_requires_retasign() {
+    echo "APP_KEY=abc" > .env.example
+    echo "APP_KEY=abc" > .env
+
+    run_capture env NO_COLOR=1 "$RETA_BIN" env check
+    assert_eq "1" "$CAPTURED_RC" "reta env must require .retasign"
+    assert_contains "$CAPTURED_OUT" "reta init"
+}
+
 test_env_check_missing_key_exits_1() {
+    write_retasign
     cat > .env.example <<'EOF'
 APP_KEY=abc
 MISSING_KEY=xyz
@@ -12,6 +22,7 @@ EOF
 }
 
 test_env_check_in_sync_exits_0() {
+    write_retasign
     echo "APP_KEY=abc" > .env.example
     echo "APP_KEY=abc" > .env
 
@@ -19,24 +30,22 @@ test_env_check_in_sync_exits_0() {
 }
 
 test_env_check_missing_files_exits_1() {
+    write_retasign
     assert_exit_code 1 "$RETA_BIN" env check
 }
 
 test_env_diff_detects_extra_keys() {
-    cat > .env.example <<'EOF'
-APP_KEY=abc
-EOF
-    cat > .env <<'EOF'
-APP_KEY=abc
-EXTRA=value
-EOF
+    write_retasign
+    echo "APP_KEY=abc" > .env.example
+    printf "APP_KEY=abc\nEXTRA=value\n" > .env
 
-    local out
-    out=$("$RETA_BIN" env diff 2>&1) || true
-    assert_contains "$out" "EXTRA"
+    run_capture "$RETA_BIN" env diff
+    assert_eq "1" "$CAPTURED_RC" "expected exit 1 when keys differ"
+    assert_contains "$CAPTURED_OUT" "EXTRA"
 }
 
 test_env_sync_appends_missing_and_preserves_existing() {
+    write_retasign
     cat > .env.example <<'EOF'
 APP_KEY=GENERATE_SECRET
 REDIS_URL=redis://localhost:6379/0
@@ -45,33 +54,29 @@ EOF
     echo "APP_KEY=keep_existing_value" > .env
 
     NO_COLOR=1 "$RETA_BIN" env sync >/dev/null
-    local content
+    local content jwt
     content=$(cat .env)
     assert_contains "$content" "APP_KEY=keep_existing_value"
     assert_contains "$content" "REDIS_URL=redis://localhost:6379/0"
     assert_not_contains "$content" "GENERATE_SECRET"
 
-    local jwt
     jwt=$(grep '^JWT_SECRET=' .env | cut -d= -f2)
     assert_eq "64" "${#jwt}" "JWT_SECRET should be 64 hex chars"
 }
 
 test_env_sync_dry_run_does_not_modify() {
-    cat > .env.example <<'EOF'
-APP_KEY=abc
-NEW_KEY=xyz
-EOF
+    write_retasign
+    printf "APP_KEY=abc\nNEW_KEY=xyz\n" > .env.example
     echo "APP_KEY=abc" > .env
 
     local out
     out=$(NO_COLOR=1 "$RETA_BIN" env sync --dry-run)
     assert_contains "$out" "NEW_KEY=xyz"
-    local content
-    content=$(cat .env)
-    assert_not_contains "$content" "NEW_KEY"
+    assert_not_contains "$(cat .env)" "NEW_KEY"
 }
 
 test_env_sync_handles_inline_comments_and_quotes() {
+    write_retasign
     cat > .env.example <<'EOF'
 APP_KEY=abc
 EMPTY_WITH_COMMENT= # fill later
@@ -87,6 +92,7 @@ EOF
     assert_not_contains "$content" "# fill later"
 }
 
+run_test "reta env requires .retasign"                 test_env_requires_retasign
 run_test "reta env check exits 1 when missing"      test_env_check_missing_key_exits_1
 run_test "reta env check exits 0 when in sync"      test_env_check_in_sync_exits_0
 run_test "reta env check exits 1 when no files"     test_env_check_missing_files_exits_1

@@ -5,6 +5,7 @@ package port
 import (
 	"encoding/csv"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -64,7 +65,6 @@ func isPIDAliveWindows(pid string) bool {
 }
 
 func killPIDs(pids []string) int {
-	c := ui.Colors()
 	killed := 0
 	graceful := make(map[string]bool)
 	for _, pid := range pids {
@@ -79,7 +79,7 @@ func killPIDs(pids []string) int {
 	for _, pid := range pids {
 		if isPIDAliveWindows(pid) {
 			if graceful[pid] {
-				fmt.Printf("  %sWARN%s  PID %s did not exit, forcing termination...\n", c.Yellow, c.Reset, pid)
+				ui.StatusWarn(os.Stdout, fmt.Sprintf("PID %s did not exit, forcing termination...", pid))
 			}
 			if err := exec.Command("taskkill", "/F", "/PID", pid, "/T").Run(); err == nil && !graceful[pid] {
 				killed++

@@ -2,12 +2,11 @@
 # Tests for reta dispatcher (help, version).
 
 test_help_lists_all_subcommands() {
-    local out
+    local out cmd
     out=$("$RETA_BIN" help 2>&1)
-    assert_contains "$out" "doctor"
-    assert_contains "$out" "init"
-    assert_contains "$out" "port"
-    assert_contains "$out" "env"
+    for cmd in doctor init port env; do
+        assert_contains "$out" "$cmd"
+    done
 }
 
 test_help_subcommand_delegates() {
