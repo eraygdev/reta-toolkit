@@ -1,6 +1,7 @@
 package apply
 
 import (
+	"embed"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -18,6 +19,9 @@ const (
 	serverWriteTimeout = 15 * time.Second
 	shutdownGraceDelay = 200 * time.Millisecond
 )
+
+//go:embed web/index.html web/styles.css web/app.js
+var webFS embed.FS
 
 type serverState struct {
 	sync.Mutex
@@ -62,6 +66,8 @@ func StartInteractiveUI(root, initialMarkdown string) error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", state.handleIndex)
+	mux.HandleFunc("/styles.css", handleStaticAsset("web/styles.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("/app.js", handleStaticAsset("web/app.js", "application/javascript; charset=utf-8"))
 	mux.HandleFunc("/api/analyze", state.handleAPIAnalyze)
 	mux.HandleFunc("/api/clipboard", state.handleAPIClipboard)
 	mux.HandleFunc("/api/apply", state.handleAPIApply)
@@ -97,13 +103,40 @@ func (s *serverState) checkToken(r *http.Request) bool {
 	return t == s.Token
 }
 
+func handleStaticAsset(assetPath, contentType string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		data, err := webFS.ReadFile(assetPath)
+		if err != nil {
+			http.Error(w, "Asset not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(data)
+	}
+}
+
 func (s *serverState) handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
 	if !s.checkToken(r) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	data, err := webFS.ReadFile("web/index.html")
+	if err != nil {
+		http.Error(w, "UI template missing", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(uiHTMLTemplate))
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(data)
 }
 
 func (s *serverState) handleAPIClipboard(w http.ResponseWriter, r *http.Request) {
