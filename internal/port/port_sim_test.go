@@ -62,6 +62,10 @@ curl      33333 eray    6u  IPv4 0x123456789abcdef3      0t0  TCP 127.0.0.1:5100
 }
 
 func TestLinuxSSSimulation(t *testing.T) {
+	want9090Cmd := serviceNameFor("9090")
+	if want9090Cmd == "" {
+		want9090Cmd = "-"
+	}
 	cases := []struct {
 		name   string
 		ssOut  string
@@ -89,7 +93,7 @@ tcp   LISTEN 0      128    0.0.0.0:8080       0.0.0.0:*         users:(("docker-
 `,
 			dkrMap: map[string]string{"8080": "web-api"},
 			want: []portEntry{
-				{Port: "9090", Command: "-", PID: "-", Addr: "[::]:9090"},
+				{Port: "9090", Command: want9090Cmd, PID: "-", Addr: "[::]:9090"},
 				{Port: "8080", Command: "web-api", PID: "docker", Addr: "0.0.0.0:8080"},
 			},
 		},

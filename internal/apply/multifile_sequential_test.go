@@ -81,7 +81,7 @@ func TestParseMarkdownMultiFileHeaders(t *testing.T) {
 
 func TestAnalyzeMultiFileAndPathlessFallback(t *testing.T) {
 	root := setupApplyWorkspace(t, map[string]string{
-		"internal/envfile/common.go":   "package envfile\n\nfunc sharedHelper() {}\n",
+		"internal/envfile/common.go":   "package envfile\n\nfunc sharedHelper() int {\n\treturn 0\n}\n",
 		"internal/envfile/env.go":      "package envfile\n\nfunc runEnvCommand() int {\n\treturn 0\n}\n",
 		"internal/envfile/init_env.go": "package envfile\n\nfunc runInitCommand() int {\n\treturn 0\n}\n",
 		"dup/one.go":                   "package dup\n\nfunc sameSnippet() {\n\tprintln(1)\n}\n",
@@ -102,6 +102,13 @@ Bul:
 Değiştir:
 ` + "```go\nfunc runInitCommand() int {\n\treturn 2\n}\n```" + `
 
+### Other Changes
+
+Bul:
+` + "```go\nfunc sharedHelper() int {\n\treturn 0\n}\n```" + `
+Değiştir:
+` + "```go\nfunc sharedHelper() int {\n\treturn 3\n}\n```" + `
+
 Bul:
 ` + "```go\nfunc sameSnippet() {\n\tprintln(1)\n}\n```" + `
 Değiştir:
@@ -113,8 +120,8 @@ Değiştir:
 	if err != nil {
 		t.Fatalf("AnalyzeWorkspaceForScope: %v", err)
 	}
-	if len(res.Operations) != 3 {
-		t.Fatalf("got %d analyzed ops, want 3", len(res.Operations))
+	if len(res.Operations) != 4 {
+		t.Fatalf("got %d analyzed ops, want 4", len(res.Operations))
 	}
 
 	op1 := res.Operations[0]
@@ -123,13 +130,18 @@ Değiştir:
 	}
 
 	op2 := res.Operations[1]
-	if op2.FilePath != "internal/envfile/init_env.go" || op2.Tier != TierYellow || !op2.CanApply {
-		t.Fatalf("op2 = %+v, want pathless fallback init_env.go yellow", op2)
+	if op2.FilePath != "internal/envfile/init_env.go" || op2.Tier != TierGreen || !op2.CanApply {
+		t.Fatalf("op2 = %+v, want header preserved across --- as init_env.go green", op2)
 	}
 
 	op3 := res.Operations[2]
-	if op3.Tier != TierRed || !op3.Blocked || !strings.Contains(op3.Reason, "dup/one.go") {
-		t.Fatalf("op3 = %+v, want blocked red listing matching files", op3)
+	if op3.FilePath != "internal/envfile/common.go" || op3.Tier != TierYellow || !op3.CanApply {
+		t.Fatalf("op3 = %+v, want pathless fallback common.go yellow", op3)
+	}
+
+	op4 := res.Operations[3]
+	if op4.Tier != TierRed || !op4.Blocked || !strings.Contains(op4.Reason, "dup/one.go") {
+		t.Fatalf("op4 = %+v, want blocked red listing matching files", op4)
 	}
 }
 

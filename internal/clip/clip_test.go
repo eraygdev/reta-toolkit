@@ -285,7 +285,11 @@ func TestClipEdgeCasesAndErrorPaths(t *testing.T) {
 }
 
 func TestClipExportExportsAndReservedNames(t *testing.T) {
-	dir := testutil.EnterTempDir(t)
+	testutil.EnterTempDir(t)
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, copiedText := setupClipEnv(t)
 	copiedFiles := setupClipFileMock(t)
 
