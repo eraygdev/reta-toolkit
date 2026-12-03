@@ -115,5 +115,4 @@ type AnalyzeResult struct {
 	Editor     string         `json:"editor"`
 	Operations []AnalyzedOp   `json:"operations"`
 	Summary    AnalyzeSummary `json:"summary"`
-	Errors     []string       `json:"errors,omitempty"`
 }

@@ -38,10 +38,10 @@ const (
 )
 
 var (
-	headingFileRE  = regexp.MustCompile(`^#{1,6}\s+(?:(?:File|Path|Dosya)\s*:\s*)?` + "`?" + `([A-Za-z0-9_.\-/\\]+(?:\.[A-Za-z0-9_]+|Makefile|Dockerfile|Containerfile|Justfile|Taskfile\.ya?ml))` + "`?")
-	inlineFileRE   = regexp.MustCompile(`^(?:\*\*|__)?(?:(?:File|Path|Target|Update|Modify|Create|Edit|Dosya)\s*:\s*)?` + "`" + `([A-Za-z0-9_.\-/\\]+(?:\.[A-Za-z0-9_]+|Makefile|Dockerfile))` + "`" + `(?:\*\*|__)?\s*:?\s*$`)
+	headingFileRE  = regexp.MustCompile(`^#{1,6}\s+(?:\d+[.)]\s+|[-*•]\s+)?(?:\*\*|__)?(?:(?:File|Path|Dosya)\s*:\s*)?(?:\*\*|__)?` + "`?" + `((?:[A-Za-z0-9_.\-/\\]*\.[A-Za-z0-9_]+|(?:[A-Za-z0-9_.\-/\\]*[/\\])?(?:Makefile|Dockerfile|Containerfile|Justfile|Taskfile\.ya?ml)))` + "`?")
+	inlineFileRE   = regexp.MustCompile(`^(?:\d+[.)]\s+|[-*•]\s+)?(?:\*\*|__)?(?:(?:File|Path|Target|Update|Modify|Create|Edit|Dosya)\s*:\s*)?(?:\*\*|__)?\s*` + "`" + `((?:[A-Za-z0-9_.\-/\\]*\.[A-Za-z0-9_]+|(?:[A-Za-z0-9_.\-/\\]*[/\\])?(?:Makefile|Dockerfile|Containerfile)))` + "`" + `(?:\*\*|__)?\s*:?\s*$`)
 	plainLabelPath = regexp.MustCompile(`^(?:File|Path|Dosya)\s*:\s*` + "`?" + `([A-Za-z0-9_.\-/\\]+)` + "`?" + `\s*$`)
-	deleteFileRE   = regexp.MustCompile(`(?i)^(?:delete|remove|rm)\s+(?:file\s+)?` + "`?" + `([A-Za-z0-9_.\-/\\]+\.[A-Za-z0-9_]+)` + "`?" + `\s*$`)
+	deleteFileRE   = regexp.MustCompile(`(?i)^(?:delete|remove|rm)\s+(?:file\s+)?` + "`?" + `([A-Za-z0-9_.\-/\\]*\.[A-Za-z0-9_]+)` + "`?" + `\s*$`)
 	scopeMentionRE = regexp.MustCompile("`([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)?)`")
 
 	searchMarkerRE = regexp.MustCompile(`^<{5,9}\s*SEARCH\s*$`)
@@ -193,7 +193,7 @@ func (p *markdownParser) processSearchReplace(seg rawSegment) {
 		Find:       seg.SRFind,
 		Replace:    seg.SRReplace,
 		ScopeHint:  p.pendingScope,
-		HasElision: HasElision(seg.SRReplace),
+		HasElision: HasElision(seg.SRFind) || HasElision(seg.SRReplace),
 	})
 	p.pendingLabel = ""
 	p.pendingScope = ""
@@ -298,7 +298,7 @@ func (p *markdownParser) applyReplaceLabel(fence fencedBlock, filePath string) {
 		Find:       p.pendingFind,
 		Replace:    fence.Body,
 		ScopeHint:  p.pendingScope,
-		HasElision: HasElision(fence.Body),
+		HasElision: HasElision(p.pendingFind) || HasElision(fence.Body),
 	})
 	p.clearPendingFind()
 	p.pendingLabel = ""
@@ -322,7 +322,7 @@ func (p *markdownParser) handleUnlabeledFence(fence fencedBlock, filePath string
 		Find:       p.pendingFind,
 		Replace:    fence.Body,
 		ScopeHint:  p.pendingScope,
-		HasElision: HasElision(fence.Body),
+		HasElision: HasElision(p.pendingFind) || HasElision(fence.Body),
 		IsInferred: true,
 		Warnings:   []string{"Unlabeled consecutive code blocks inferred as Find -> Replace pair."},
 	})
@@ -489,6 +489,21 @@ func classifyLabel(line string) string {
 		return ""
 	}
 	cleaned = strings.TrimLeft(cleaned, "#*-•> ")
+	if dotIdx := strings.IndexAny(cleaned, ".)"); dotIdx > 0 && dotIdx+1 < len(cleaned) {
+		nextCh := cleaned[dotIdx+1]
+		if nextCh == ' ' || nextCh == '*' || nextCh == '_' {
+			isDigits := true
+			for i := 0; i < dotIdx; i++ {
+				if cleaned[i] < '0' || cleaned[i] > '9' {
+					isDigits = false
+					break
+				}
+			}
+			if isDigits {
+				cleaned = strings.TrimSpace(cleaned[dotIdx+1:])
+			}
+		}
+	}
 	cleaned = strings.ReplaceAll(cleaned, "**", "")
 	cleaned = strings.ReplaceAll(cleaned, "__", "")
 	cleaned = strings.TrimSpace(cleaned)
@@ -669,19 +684,47 @@ func parseSearchReplaceBlock(body string) (findText, replaceText string, isMatch
 	return "", "", false
 }
 
+func parseDiffHeaderPath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if tabIdx := strings.IndexByte(trimmed, '\t'); tabIdx >= 0 {
+		trimmed = trimmed[:tabIdx]
+	}
+	trimmed = strings.TrimSpace(trimmed)
+	if trimmed == diffDevNull {
+		return diffDevNull
+	}
+	trimmed = strings.TrimPrefix(trimmed, "a/")
+	trimmed = strings.TrimPrefix(trimmed, diffStripPrefix)
+	return cleanCandidatePath(trimmed)
+}
+
 func parseUnifiedDiff(body, fallbackFile string, startIdx int) []ParsedOp {
 	var ops []ParsedOp
 	lines := strings.Split(body, "\n")
 	currentFile := fallbackFile
+	oldPath := ""
+	newPath := ""
 	opIndex := startIdx
 
 	for i := 0; i < len(lines); {
 		line := lines[i]
+		if strings.HasPrefix(line, diffOldFilePrefix) {
+			oldPath = parseDiffHeaderPath(strings.TrimPrefix(line, diffOldFilePrefix))
+			i++
+			continue
+		}
 		if strings.HasPrefix(line, diffNewFilePrefix) {
-			parsedPath := strings.TrimSpace(strings.TrimPrefix(line, diffNewFilePrefix))
-			parsedPath = strings.TrimPrefix(parsedPath, diffStripPrefix)
-			if parsedPath != "" && parsedPath != diffDevNull {
-				currentFile = cleanCandidatePath(parsedPath)
+			newPath = parseDiffHeaderPath(strings.TrimPrefix(line, diffNewFilePrefix))
+			if newPath == diffDevNull && oldPath != "" && oldPath != diffDevNull {
+				ops = append(ops, ParsedOp{
+					Index:    opIndex,
+					FilePath: oldPath,
+					Language: DetectLanguage(oldPath, ""),
+					Kind:     OpDeleteFile,
+				})
+				opIndex++
+			} else if newPath != "" && newPath != diffDevNull {
+				currentFile = newPath
 			}
 			i++
 			continue
@@ -692,7 +735,22 @@ func parseUnifiedDiff(body, fallbackFile string, startIdx int) []ParsedOp {
 		}
 		findBlock, replaceBlock, nextIdx := collectDiffHunk(lines, i+1)
 		i = nextIdx
+		if newPath == diffDevNull {
+			continue
+		}
 		if findBlock == "" && replaceBlock == "" {
+			continue
+		}
+		if oldPath == diffDevNull && currentFile != "" {
+			ops = append(ops, ParsedOp{
+				Index:      opIndex,
+				FilePath:   currentFile,
+				Language:   DetectLanguage(currentFile, ""),
+				Kind:       OpWriteFile,
+				Replace:    replaceBlock,
+				HasElision: HasElision(replaceBlock),
+			})
+			opIndex++
 			continue
 		}
 		ops = append(ops, ParsedOp{
@@ -702,7 +760,7 @@ func parseUnifiedDiff(body, fallbackFile string, startIdx int) []ParsedOp {
 			Kind:       OpReplace,
 			Find:       findBlock,
 			Replace:    replaceBlock,
-			HasElision: HasElision(replaceBlock),
+			HasElision: HasElision(findBlock) || HasElision(replaceBlock),
 		})
 		opIndex++
 	}
@@ -714,7 +772,11 @@ func collectDiffHunk(lines []string, startIdx int) (findBlock, replaceBlock stri
 	idx := startIdx
 	for idx < len(lines) {
 		line := lines[idx]
-		if strings.HasPrefix(line, diffHunkPrefix) || strings.HasPrefix(line, diffOldFilePrefix) || strings.HasPrefix(line, diffNewFilePrefix) {
+		if strings.HasPrefix(line, diffHunkPrefix) ||
+			strings.HasPrefix(line, diffOldFilePrefix) ||
+			strings.HasPrefix(line, diffNewFilePrefix) ||
+			strings.HasPrefix(line, "diff --git ") ||
+			strings.HasPrefix(line, "index ") {
 			break
 		}
 		switch {
@@ -726,7 +788,7 @@ func collectDiffHunk(lines []string, startIdx int) (findBlock, replaceBlock stri
 			findLines = append(findLines, line[1:])
 			replaceLines = append(replaceLines, line[1:])
 		case line == diffNoNewlineMeta:
-			// Ignore trailing newline git meta marker.
+			// Ignore git no-newline marker.
 		default:
 			findLines = append(findLines, line)
 			replaceLines = append(replaceLines, line)

@@ -276,7 +276,6 @@ func scanFile(path, root string) ([]leakFinding, error) {
 	if fsutil.IsBinaryBytes(data) {
 		return nil, nil
 	}
-	// Gereksiz tekrar kaldırıldı, yukarıda hesaplanan relPosix kullanıldı
 	return scanText(relPosix, string(data)), nil
 }
 

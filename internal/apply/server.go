@@ -7,11 +7,16 @@ import (
 	"net/http"
 	"os/exec"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/eraygdev/reta-toolkit/internal/clip"
+)
+
+const (
+	serverReadTimeout  = 15 * time.Second
+	serverWriteTimeout = 15 * time.Second
+	shutdownGraceDelay = 200 * time.Millisecond
 )
 
 type serverState struct {
@@ -19,7 +24,6 @@ type serverState struct {
 	Root        string
 	Token       string
 	Markdown    string
-	CurrentRes  AnalyzeResult
 	RawOps      []ParsedOp
 	ShutdownSig chan struct{}
 	closeOnce   sync.Once
@@ -36,7 +40,7 @@ func openBrowser(rawURL string) {
 	}
 }
 
-// StartInteractiveUI boots a local web UI server on 127.0.0.1.
+// StartInteractiveUI starts local web UI.
 func StartInteractiveUI(root, initialMarkdown string) error {
 	token, err := GenerateSessionToken()
 	if err != nil {
@@ -56,12 +60,6 @@ func StartInteractiveUI(root, initialMarkdown string) error {
 		ShutdownSig: make(chan struct{}),
 	}
 
-	if state.Markdown == "" {
-		if clipText, clipErr := clip.ReadSystemClipboard(); clipErr == nil && strings.Contains(clipText, "```") {
-			state.Markdown = clipText
-		}
-	}
-
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", state.handleIndex)
 	mux.HandleFunc("/api/analyze", state.handleAPIAnalyze)
@@ -72,8 +70,8 @@ func StartInteractiveUI(root, initialMarkdown string) error {
 
 	srv := &http.Server{
 		Handler:      mux,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
+		ReadTimeout:  serverReadTimeout,
+		WriteTimeout: serverWriteTimeout,
 	}
 
 	go func() {
@@ -148,7 +146,6 @@ func (s *serverState) handleAPIAnalyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.RawOps = rawOps
-	s.CurrentRes = res
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -158,6 +155,10 @@ func (s *serverState) handleAPIAnalyze(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *serverState) handleAPIApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	if !s.checkToken(r) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
@@ -173,23 +174,31 @@ func (s *serverState) handleAPIApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	count, err := ApplySelected(s.Root, s.RawOps, payload.Selected)
+	appliedIDs, err := ApplySelected(s.Root, s.RawOps, payload.Selected)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	res, _ := AnalyzeWorkspace(s.Root, s.RawOps)
-	s.CurrentRes = res
+	res, analyzeErr := AnalyzeWorkspace(s.Root, s.RawOps)
+	if analyzeErr != nil {
+		http.Error(w, analyzeErr.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"applied_count": count,
+		"applied_count": len(appliedIDs),
+		"applied_ids":   appliedIDs,
 		"analysis":      res,
 	})
 }
 
 func (s *serverState) handleAPIUndo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	if !s.checkToken(r) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
@@ -202,8 +211,11 @@ func (s *serverState) handleAPIUndo(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	res, _ := AnalyzeWorkspace(s.Root, s.RawOps)
-	s.CurrentRes = res
+	res, analyzeErr := AnalyzeWorkspace(s.Root, s.RawOps)
+	if analyzeErr != nil {
+		http.Error(w, analyzeErr.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -213,14 +225,19 @@ func (s *serverState) handleAPIUndo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *serverState) handleAPIClose(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	if !s.checkToken(r) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(`{"status":"closed"}`))
 	go func() {
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(shutdownGraceDelay)
 		s.closeOnce.Do(func() {
 			close(s.ShutdownSig)
 		})

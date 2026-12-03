@@ -20,10 +20,13 @@ const DefaultSearchDepth = 4
 // DefaultAgentsFile names default agent file.
 const DefaultAgentsFile = "AGENTS.md"
 
+// DefaultEditor names default editor URI scheme.
+const DefaultEditor = "code"
+
 var defaults = map[string]string{
 	"agents-file":     DefaultAgentsFile,
 	"agents-template": "",
-	"editor":          "code",
+	"editor":          DefaultEditor,
 	"hints":           "on",
 	"learn":           "off",
 	"search-depth":    strconv.Itoa(DefaultSearchDepth),
@@ -134,7 +137,7 @@ func AgentsTemplate() string {
 func Editor() string {
 	val := Load()["editor"]
 	if val == "" {
-		return "code"
+		return DefaultEditor
 	}
 	return val
 }

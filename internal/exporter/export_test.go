@@ -316,16 +316,17 @@ func TestEnsureExportIgnoreSectionsAndCodeFlag(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(proj, "py", "test_app.py"), "def test_ok(): pass\n")
 	testutil.WriteFile(t, filepath.Join(proj, "README.md"), "# Project Docs\n")
 	testutil.WriteFile(t, filepath.Join(proj, "AGENTS.md"), "# Agent Rules\n")
+	testutil.WriteFile(t, filepath.Join(proj, "CLAUDE.md"), "# Claude Rules\n")
 	testutil.WriteFile(t, filepath.Join(proj, "docs", "guide.md"), "# Guide\n")
 
 	outPath := filepath.Join(proj, "exports", "project_export.md")
 	testutil.AssertExitCode(t, Run([]string{"-r", proj, "--code"}), 0)
 	codeOut := testutil.ReadFile(t, outPath)
 
-	for _, kept := range []string{"main.go", "test.go", "lib/test.sh"} {
+	for _, kept := range []string{"main.go", "test.go", "lib/test.sh", "AGENTS.md", "CLAUDE.md"} {
 		testutil.AssertContains(t, codeOut, kept)
 	}
-	for _, omitted := range []string{"main_test.go", "tests/run.sh", "testutil", "app.test.ts", "api.spec.js", "test_app.py", "README.md", "AGENTS.md", "docs/guide.md"} {
+	for _, omitted := range []string{"main_test.go", "tests/run.sh", "testutil", "app.test.ts", "api.spec.js", "test_app.py", "README.md", "docs/guide.md"} {
 		testutil.AssertNotContains(t, codeOut, omitted)
 	}
 }

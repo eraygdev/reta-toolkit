@@ -3,7 +3,7 @@
 
 test_all_subcommands_support_help() {
     local name out
-    for name in init init-env env config hook update uninstall clean search c adopt-makefile port completion shell-init doctor; do
+    for name in init init-env env config hook update uninstall clean search c apply adopt-makefile port completion shell-init doctor; do
         out=$(NO_COLOR=1 "$RETA_BIN" help "$name" 2>&1)
         if [ -z "$out" ]; then
             echo "    expected non-empty help output for $name"

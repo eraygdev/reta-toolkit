@@ -3,6 +3,7 @@ package apply
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,13 +29,46 @@ var protectedPaths = map[string]bool{
 	".git":      true,
 }
 
-// GenerateSessionToken creates a random hex token.
+// GenerateSessionToken creates session token.
 func GenerateSessionToken() (string, error) {
 	b := make([]byte, tokenByteLength)
 	if _, err := rand.Read(b); err != nil {
 		return "", fmt.Errorf("generating session token: %w", err)
 	}
 	return hex.EncodeToString(b), nil
+}
+
+func resolveExistingAncestor(absPath string) (string, error) {
+	cur := absPath
+	var tail []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return absPath, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func isProtectedTarget(base, relPosix string) bool {
+	if protectedPaths[base] || strings.HasPrefix(relPosix, ".git/") {
+		return true
+	}
+	if strings.HasPrefix(base, ".env.") && base != ".env.example" && base != ".env.sample" && base != ".env.template" {
+		return true
+	}
+	return false
 }
 
 func resolveSafeProjectPath(root, rawPath string) (abs string, rel string, err error) {
@@ -45,20 +79,27 @@ func resolveSafeProjectPath(root, rawPath string) (abs string, rel string, err e
 		return "", "", fmt.Errorf("target file path is empty")
 	}
 
-	absPath := filepath.Clean(filepath.Join(root, clean))
-	relPath, err := filepath.Rel(root, absPath)
+	resolvedRoot := paths.ResolveAbs(root)
+	absPath := filepath.Clean(filepath.Join(resolvedRoot, clean))
+	resolvedTarget, symErr := resolveExistingAncestor(absPath)
+	if symErr != nil {
+		return "", "", fmt.Errorf("resolving path '%s': %w", rawPath, symErr)
+	}
+
+	relPath, err := filepath.Rel(resolvedRoot, resolvedTarget)
 	if err != nil || strings.HasPrefix(relPath, "..") || relPath == "." {
 		return "", "", fmt.Errorf("path '%s' escapes project root", rawPath)
 	}
 
-	base := filepath.Base(absPath)
-	if protectedPaths[base] || strings.HasPrefix(relPath, ".git"+string(filepath.Separator)) {
-		return "", "", fmt.Errorf("modifying protected file '%s' is disallowed", relPath)
+	relPosix := filepath.ToSlash(relPath)
+	base := filepath.Base(resolvedTarget)
+	if isProtectedTarget(base, relPosix) {
+		return "", "", fmt.Errorf("modifying protected file '%s' is disallowed", relPosix)
 	}
-	return absPath, filepath.ToSlash(relPath), nil
+	return resolvedTarget, relPosix, nil
 }
 
-// AnalyzeWorkspace resolves parsed operations against project root.
+// AnalyzeWorkspace analyzes parsed edits.
 func AnalyzeWorkspace(root string, rawOps []ParsedOp) (AnalyzeResult, error) {
 	res := AnalyzeResult{
 		Root:   root,
@@ -131,10 +172,11 @@ func AnalyzeWorkspace(root string, rawOps []ParsedOp) (AnalyzeResult, error) {
 			analyzed.Method = MethodDeleteFile
 			if !exists {
 				analyzed.Tier = TierRed
+				analyzed.Blocked = true
 				analyzed.Reason = "File does not exist."
 			} else {
 				analyzed.Tier = TierYellow
-				analyzed.Score = 100
+				analyzed.Score = exactMatchScore
 				analyzed.CanApply = true
 				analyzed.Reason = "File will be deleted."
 			}
@@ -143,13 +185,13 @@ func AnalyzeWorkspace(root string, rawOps []ParsedOp) (AnalyzeResult, error) {
 			if !exists {
 				analyzed.Method = MethodNewFile
 				analyzed.Tier = TierGreen
-				analyzed.Score = 100
+				analyzed.Score = exactMatchScore
 				analyzed.CanApply = true
 				analyzed.Reason = "Create new file."
 			} else {
 				analyzed.Method = MethodFullFile
 				analyzed.Tier = TierYellow
-				analyzed.Score = 100
+				analyzed.Score = exactMatchScore
 				analyzed.CanApply = true
 				analyzed.Reason = "Overwrite entire existing file."
 			}
@@ -158,7 +200,7 @@ func AnalyzeWorkspace(root string, rawOps []ParsedOp) (AnalyzeResult, error) {
 				EndByte:     len(fileText),
 				StartLine:   1,
 				EndLine:     maxInt(1, strings.Count(fileText, "\n")+1),
-				Score:       100,
+				Score:       exactMatchScore,
 				Method:      analyzed.Method,
 				MatchedText: fileText,
 				ReplaceText: op.Replace,
@@ -185,7 +227,7 @@ func AnalyzeWorkspace(root string, rawOps []ParsedOp) (AnalyzeResult, error) {
 				analyzed.Tier = TierRed
 				analyzed.Blocked = true
 			case len(cands) == 1:
-				if bestScore >= 100 {
+				if bestScore >= exactMatchScore {
 					analyzed.Tier = TierGreen
 				} else if bestScore >= minYellowScore {
 					analyzed.Tier = TierYellow
@@ -221,11 +263,11 @@ func AnalyzeWorkspace(root string, rawOps []ParsedOp) (AnalyzeResult, error) {
 	return res, nil
 }
 
-// ApplySelected applies confirmed operations with automatic undo snapshot.
-func ApplySelected(root string, rawOps []ParsedOp, selectedIDs map[string]int) (appliedCount int, err error) {
+// ApplySelected applies confirmed edits.
+func ApplySelected(root string, rawOps []ParsedOp, selectedIDs map[string]int) (appliedIDs []string, err error) {
 	analysis, err := AnalyzeWorkspace(root, rawOps)
 	if err != nil {
-		return 0, fmt.Errorf("analyzing workspace: %w", err)
+		return nil, fmt.Errorf("analyzing workspace: %w", err)
 	}
 
 	var toApply []AnalyzedOp
@@ -233,7 +275,7 @@ func ApplySelected(root string, rawOps []ParsedOp, selectedIDs map[string]int) (
 
 	for _, op := range analysis.Operations {
 		candIdx, isSelected := selectedIDs[op.ID]
-		if !isSelected || op.Blocked {
+		if !isSelected || op.Blocked || !op.CanApply {
 			continue
 		}
 		if candIdx >= 0 && candIdx < len(op.Candidates) {
@@ -244,33 +286,43 @@ func ApplySelected(root string, rawOps []ParsedOp, selectedIDs map[string]int) (
 	}
 
 	if len(toApply) == 0 {
-		return 0, nil
+		return nil, nil
 	}
 
 	if err := createUndoSnapshot(root, affectedPaths); err != nil {
-		return 0, fmt.Errorf("saving undo backup: %w", err)
+		return nil, fmt.Errorf("saving undo backup: %w", err)
 	}
 
 	fileGroups := make(map[string][]AnalyzedOp)
+	var groupOrder []string
 	for _, op := range toApply {
+		if _, seen := fileGroups[op.AbsPath]; !seen {
+			groupOrder = append(groupOrder, op.AbsPath)
+		}
 		fileGroups[op.AbsPath] = append(fileGroups[op.AbsPath], op)
 	}
 
-	for absPath, ops := range fileGroups {
+	for _, absPath := range groupOrder {
+		ops := fileGroups[absPath]
 		if err := applyFileOps(absPath, ops); err != nil {
-			return appliedCount, fmt.Errorf("patching %s: %w", absPath, err)
+			return appliedIDs, fmt.Errorf("patching %s: %w", absPath, err)
 		}
-		appliedCount += len(ops)
+		for _, op := range ops {
+			appliedIDs = append(appliedIDs, op.ID)
+		}
 	}
-	return appliedCount, nil
+	return appliedIDs, nil
 }
 
 func applyFileOps(absPath string, ops []AnalyzedOp) error {
 	for _, op := range ops {
-		if op.Kind == OpDeleteFile {
-			return os.Remove(absPath)
-		}
-		if op.Kind == OpWriteFile {
+		if op.Kind == OpDeleteFile || op.Kind == OpWriteFile {
+			if len(ops) > 1 {
+				return fmt.Errorf("cannot combine %s with other edits on %s", op.Kind, filepath.Base(absPath))
+			}
+			if op.Kind == OpDeleteFile {
+				return os.Remove(absPath)
+			}
 			if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
 				return err
 			}
@@ -310,8 +362,17 @@ func applyFileOps(absPath string, ops []AnalyzedOp) error {
 	}
 
 	sort.Slice(reps, func(i, j int) bool {
-		return reps[i].start > reps[j].start
+		if reps[i].start != reps[j].start {
+			return reps[i].start > reps[j].start
+		}
+		return reps[i].end > reps[j].end
 	})
+
+	for i := 1; i < len(reps); i++ {
+		if reps[i].end > reps[i-1].start || reps[i].start == reps[i-1].start {
+			return fmt.Errorf("overlapping edits detected in %s", filepath.Base(absPath))
+		}
+	}
 
 	for _, r := range reps {
 		if r.start < 0 || r.end > len(content) || r.start > r.end {
@@ -360,7 +421,7 @@ func createUndoSnapshot(root string, affected map[string]bool) error {
 	return os.WriteFile(filepath.Join(undoDir, undoManifestFile), []byte(manifest.String()), 0o644)
 }
 
-// UndoLatest restores files modified by the most recent apply.
+// UndoLatest reverts latest apply.
 func UndoLatest(root string) (restoredCount int, err error) {
 	cacheDir, err := paths.CacheDir()
 	if err != nil {
@@ -375,6 +436,7 @@ func UndoLatest(root string) (restoredCount int, err error) {
 		return 0, err
 	}
 
+	var errs []error
 	lines := strings.Split(strings.TrimSpace(string(manifestData)), "\n")
 	for _, ln := range lines {
 		fields := strings.SplitN(ln, "\t", 2)
@@ -382,21 +444,40 @@ func UndoLatest(root string) (restoredCount int, err error) {
 			continue
 		}
 		status, relPosix := fields[0], fields[1]
-		targetAbs := filepath.Join(root, filepath.FromSlash(relPosix))
+		targetAbs, _, pathErr := resolveSafeProjectPath(root, relPosix)
+		if pathErr != nil {
+			errs = append(errs, pathErr)
+			continue
+		}
 		if status == "NEW" {
-			_ = os.Remove(targetAbs)
+			if rmErr := os.Remove(targetAbs); rmErr != nil && !os.IsNotExist(rmErr) {
+				errs = append(errs, fmt.Errorf("removing %s: %w", relPosix, rmErr))
+				continue
+			}
 			restoredCount++
 			continue
 		}
 		bakPath := filepath.Join(undoDir, filepath.FromSlash(relPosix))
-		data, err := os.ReadFile(bakPath)
-		if err != nil {
+		data, readErr := os.ReadFile(bakPath)
+		if readErr != nil {
+			errs = append(errs, fmt.Errorf("reading backup %s: %w", relPosix, readErr))
 			continue
 		}
-		if err := os.WriteFile(targetAbs, data, 0o644); err == nil {
-			restoredCount++
+		if mkErr := os.MkdirAll(filepath.Dir(targetAbs), 0o755); mkErr != nil {
+			errs = append(errs, fmt.Errorf("creating dir for %s: %w", relPosix, mkErr))
+			continue
 		}
+		if wErr := os.WriteFile(targetAbs, data, 0o644); wErr != nil {
+			errs = append(errs, fmt.Errorf("restoring %s: %w", relPosix, wErr))
+			continue
+		}
+		restoredCount++
 	}
-	_ = os.RemoveAll(undoDir)
+	if len(errs) > 0 {
+		return restoredCount, errors.Join(errs...)
+	}
+	if rmErr := os.RemoveAll(undoDir); rmErr != nil {
+		return restoredCount, fmt.Errorf("clearing undo cache: %w", rmErr)
+	}
 	return restoredCount, nil
 }

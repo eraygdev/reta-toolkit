@@ -14,16 +14,20 @@ import (
 
 func printHelp() {
 	fmt.Println("Usage: reta apply [FILE] [options]")
+	fmt.Println("Alias: reta a")
 	fmt.Println("")
 	fmt.Println("Interactive web diff UI for applying AI code modifications.")
+	fmt.Println("Reads from FILE, --stdin, or system clipboard when omitted.")
 	fmt.Println("")
 	fmt.Println("Options:")
 	fmt.Println("  --undo        Revert files modified by latest apply")
 	fmt.Println("  --stdin       Read Markdown content from stdin")
 	fmt.Println("  -h, --help    Show this help message")
+	fmt.Println("")
+	fmt.Println("Editor links: reta config editor <code|cursor|zed>")
 }
 
-// Run manages the interactive apply command.
+// Run executes apply command.
 func Run(args []string) error {
 	parser := cli.NewParser()
 	var shouldUndo bool
@@ -41,6 +45,12 @@ func Run(args []string) error {
 	if showHelp {
 		printHelp()
 		return nil
+	}
+	if shouldUndo && (useStdin || len(pos) > 0) {
+		return cli.Exit(2, "cannot combine --undo with FILE or --stdin")
+	}
+	if useStdin && len(pos) > 0 {
+		return cli.Exit(2, "cannot combine --stdin with FILE")
 	}
 
 	cwd, err := os.Getwd()

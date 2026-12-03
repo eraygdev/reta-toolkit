@@ -41,6 +41,7 @@ Compiled with `CGO_ENABLED=0` and embedded templates/Make/script assets, `reta` 
 - **Leak & pre-commit protection** — `make check-secrets` and `reta hook install` detect tracked/staged `.env` files, private keys, and hardcoded API tokens in working trees or staged git changes.
 - **Shared quality & test runners** — `lib/base.mk` provides `make check` and `make test` backed by `lib/check.sh` (Docker-aware `ruff`, `mypy`, and `TEST_CMD`) and `lib/test.sh` for Bash test suites.
 - **AI context exporter** — `make export`, `make export-code`, and `make export-c` package source code into markdown with `.exportignore` (`# DETAILED` / `# HIDDEN`) filtering, token estimates, and clipboard file copy.
+- **Interactive AI patch review (`reta apply` / `reta a`)** — parses LLM Markdown edits (`Bul:`/`Değiştir:`, `SEARCH`/`REPLACE`, unified diffs, full files) with formatting-tolerant matching, opens a local Web Diff UI with clickable editor links, and creates automatic undo backups.
 - **Reusable prompt & export clipboard (`reta c` / `reta copy`)** — store inline prompts, `--stdin` text, or live file paths and copy prompts or `exports/` files directly to the system clipboard across Linux, macOS, and Windows.
 - **Project search & jump** — `reta search` and the `rcd` shell function discover `.retasign` projects recursively and jump between directories.
 - **Port & Docker manager** — `reta port list|kill|docker` inspects listening sockets across Linux (`ss`/`lsof`), macOS (`lsof`), and Windows (`netstat`/`tasklist`) and stops processes or containers safely.
@@ -100,6 +101,7 @@ Persistent settings are stored in `~/.config/reta/config` and managed via `reta 
 | --- | --- | --- |
 | `agents-file` | Agent prompt file created by `reta init` (`""` disables) | `AGENTS.md` |
 | `agents-template` | Local file copied into `agents-file` during `reta init` | `""` (empty) |
+| `editor` | Editor URI scheme for `reta apply` links (`code`, `cursor`, `zed`) | `code` |
 | `hints` | Show or hide `Next steps` output (`on`/`off`) | `on` |
 | `learn` | Print underlying commands inside `base.mk` targets (`on`/`off`) | `off` |
 | `search-depth` | Max directory depth for `reta search` / `rcd` (`>= 1`) | `4` |
@@ -172,6 +174,15 @@ reta port kill 8000      # Stop process or Docker container on port 8000
 reta port docker         # List running Docker containers with uptime and ports
 ```
 
+#### Review & Apply AI Code Edits
+
+```bash
+reta apply             # Read Markdown from clipboard and open Web Diff UI
+reta a patch.md        # Read edits from a Markdown file
+reta apply --stdin     # Read edits from standard input
+reta apply --undo      # Revert files modified by the latest apply
+```
+
 #### Save & Copy Reusable Prompts
 
 ```bash
@@ -219,6 +230,7 @@ reta-toolkit/
 ├── cmd/reta/               # CLI entrypoint and command registry
 ├── internal/
 │   ├── adopt/              # Makefile parser and converter (dynamic target matrix)
+│   ├── apply/              # AI Markdown edit parser, 4-tier matcher, and Web Diff UI
 │   ├── clean/              # Cross-platform system cleanup
 │   ├── cli/                # Flag parser and exit-code error helpers
 │   ├── clip/               # Cross-platform prompt & file clipboard manager (`reta c`)

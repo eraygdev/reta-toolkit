@@ -69,7 +69,29 @@ type candidateInput struct {
 	spans     []lineSpan
 }
 
-var scopeHeaderRE = regexp.MustCompile(`^(?:export\s+)?(?:async\s+)?(?:func|def|class|fn|struct|interface|type|impl|pub\s+fn|function)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+var scopeHeaderRE = regexp.MustCompile(`^(?:export\s+)?(?:async\s+)?(?:func(?:\s*\([^)]*\))?|def|class|fn|struct|interface|type|impl|pub\s+fn|function)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+
+func prioritizeByScope(candidates []MatchCandidate, scopeHint string) []MatchCandidate {
+	if len(candidates) <= 1 || strings.TrimSpace(scopeHint) == "" {
+		return candidates
+	}
+	target := scopeHint
+	if dotIdx := strings.LastIndexByte(target, '.'); dotIdx >= 0 && dotIdx+1 < len(target) {
+		target = target[dotIdx+1:]
+	}
+	var preferred, rest []MatchCandidate
+	for _, cand := range candidates {
+		if cand.ScopeName != "" && strings.EqualFold(cand.ScopeName, target) {
+			preferred = append(preferred, cand)
+		} else {
+			rest = append(rest, cand)
+		}
+	}
+	if len(preferred) == 0 {
+		return candidates
+	}
+	return append(preferred, rest...)
+}
 
 // LocateMatches finds scored candidate spans.
 func LocateMatches(fileText string, op ParsedOp) ([]MatchCandidate, int, MatchMethod, string) {
@@ -90,13 +112,13 @@ func LocateMatches(fileText string, op ParsedOp) ([]MatchCandidate, int, MatchMe
 	}
 
 	if candidates := findExactMatches(req); len(candidates) > 0 {
-		return candidates, exactMatchScore, MethodExact, "Exact match."
+		return prioritizeByScope(candidates, op.ScopeHint), exactMatchScore, MethodExact, "Exact match."
 	}
 	if candidates := findIndentMatches(req); len(candidates) > 0 {
-		return candidates, exactMatchScore, MethodIndent, "Exact code match (indentation adjusted)."
+		return prioritizeByScope(candidates, op.ScopeHint), exactMatchScore, MethodIndent, "Exact code match (indentation adjusted)."
 	}
 	if candidates := findTokenFormatMatches(req); len(candidates) > 0 {
-		return candidates, tokenFormatScore, MethodTokenFormat, "Autoformat difference (quotes, wrapping, or trailing commas)."
+		return prioritizeByScope(candidates, op.ScopeHint), tokenFormatScore, MethodTokenFormat, "Autoformat difference (quotes, wrapping, or trailing commas)."
 	}
 	if candidates := findFuzzyMatches(req); len(candidates) > 0 {
 		bestScore := candidates[0].Score
@@ -541,7 +563,7 @@ func scanWordToken(src string, start int) (lexToken, int) {
 	}, idx
 }
 
-// Ignore trailing commas before closing delimiters across formatters.
+// Ignore trailing commas before delimiters.
 func stripTrailingCommas(tokens []lexToken) []lexToken {
 	filtered := make([]lexToken, 0, len(tokens))
 	for i, tok := range tokens {
