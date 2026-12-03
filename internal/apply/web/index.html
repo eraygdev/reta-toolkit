@@ -1,46 +1,62 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>reta apply</title>
-<link rel="stylesheet" href="/styles.css">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>reta apply</title>
+    <link rel="stylesheet" href="/styles.css">
 </head>
+
 <body>
-<header class="header">
-  <div class="title-group">
-    <div class="title">reta <span>apply</span></div>
-    <div id="workspaceRoot" class="workspace-root"></div>
-  </div>
-  <div class="actions">
-    <button type="button" onclick="loadClipboard()">Load from Clipboard</button>
-    <button type="button" onclick="reanalyze(true)">Re-Analyze</button>
-    <button type="button" onclick="undo()">Undo</button>
-    <button type="button" onclick="closeSession()" class="danger">Close</button>
-  </div>
-</header>
+    <header class="header">
+        <div class="title-group">
+            <div class="title">reta <span>apply</span></div>
+            <div id="workspaceRoot" class="workspace-root"></div>
+        </div>
+        <div class="actions">
+            <button type="button" id="clipboardBtn" onclick="loadClipboard()">Load from Clipboard</button>
+            <button type="button" id="reanalyzeBtn" onclick="reanalyze(true)"
+                title="Ctrl/Cmd + Enter">Re-Analyze</button>
+            <button type="button" id="undoBtn" onclick="undo()">Undo</button>
+            <button type="button" id="closeBtn" onclick="closeSession()" class="danger">Close</button>
+        </div>
+    </header>
 
-<div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-<textarea id="markdownInput" class="paste-box" placeholder="Paste AI response containing Find/Replace blocks here..." oninput="scheduleReanalyze()"></textarea>
+    <textarea id="markdownInput" class="paste-box"
+        placeholder="Paste AI response containing Find/Replace blocks here... (Ctrl/Cmd + Enter to analyze)"
+        oninput="scheduleReanalyze()"></textarea>
 
-<div class="toolbar">
-  <div class="filter-group" role="group" aria-label="Filter operations by match tier">
-    <button type="button" id="filterGreen" class="filter-circle green" onclick="toggleTierFilter('green')" title="Filter: Exact Match (Green)" aria-label="Filter Exact Match" aria-pressed="false">0</button>
-    <button type="button" id="filterYellow" class="filter-circle yellow" onclick="toggleTierFilter('yellow')" title="Filter: Near Match (Yellow)" aria-label="Filter Near Match" aria-pressed="false">0</button>
-    <button type="button" id="filterRed" class="filter-circle red" onclick="toggleTierFilter('red')" title="Filter: No Match / Low (Red)" aria-label="Filter No Match or Low" aria-pressed="false">0</button>
-    <span id="filterStatus" class="filter-status">All changes</span>
-    <button type="button" id="clearFilterBtn" class="btn-link is-hidden" onclick="clearTierFilter()">Show all</button>
-  </div>
+    <div class="toolbar">
+        <div class="filter-group" role="group" aria-label="Filter operations by match tier">
+            <button type="button" id="filterGreen" class="filter-circle green" onclick="toggleTierFilter('green')"
+                title="Filter: Exact Match (Green)" aria-label="Filter Exact Match" aria-pressed="false">0</button>
+            <button type="button" id="filterYellow" class="filter-circle yellow" onclick="toggleTierFilter('yellow')"
+                title="Filter: Near Match (Yellow)" aria-label="Filter Near Match" aria-pressed="false">0</button>
+            <button type="button" id="filterRed" class="filter-circle red" onclick="toggleTierFilter('red')"
+                title="Filter: No Match / Low (Red)" aria-label="Filter No Match or Low" aria-pressed="false">0</button>
+            <span id="filterStatus" class="filter-status">All changes</span>
+            <button type="button" id="clearFilterBtn" class="btn-link is-hidden" onclick="clearTierFilter()">Show all
+                (Esc)</button>
+        </div>
 
-  <div class="apply-bar">
-    <button type="button" id="applyAllBtn" class="primary" onclick="applyAll()">Apply All</button>
-    <button type="button" id="applySelectedBtn" class="primary is-hidden" onclick="applySelected()">Apply Selected (0)</button>
-  </div>
-</div>
+        <div class="apply-bar">
+            <button type="button" id="applyAllBtn" class="primary" onclick="applyAll()">Apply All</button>
+            <button type="button" id="applySelectedBtn" class="primary is-hidden" onclick="applySelected()">Apply
+                Selected (0)</button>
+            <label class="select-all-wrap" title="Select or deselect all visible ready cards">
+                <span>Select all</span>
+                <input type="checkbox" id="selectAllCheckbox" class="op-checkbox"
+                    onchange="toggleSelectAll(this.checked)">
+            </label>
+        </div>
+    </div>
 
-<main id="cardsList" class="cards-list"></main>
+    <main id="cardsList" class="cards-list"></main>
 
-<script src="/app.js"></script>
+    <script src="/app.js"></script>
 </body>
+
 </html>

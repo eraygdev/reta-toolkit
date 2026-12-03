@@ -150,6 +150,13 @@ button.danger:hover:not(:disabled) {
   color: #7ee787;
 }
 
+.toast.warn {
+  display: block;
+  border-color: var(--yellow-border);
+  background: var(--yellow-bg);
+  color: #f2cc60;
+}
+
 .toast.err {
   display: block;
   border-color: var(--red-border);
@@ -239,14 +246,54 @@ button.danger:hover:not(:disabled) {
 .apply-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   margin-left: auto;
+}
+
+.select-all-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--dim);
+  cursor: pointer;
+  user-select: none;
+  padding-left: 4px;
 }
 
 .cards-list {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.file-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 10px 12px 12px;
+  border: 1px solid #252e3a;
+  border-left: 3px solid #388bfd;
+  border-radius: 10px;
+  background: rgba(8, 12, 17, 0.45);
+}
+
+.file-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 4px;
+}
+
+.file-group-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: #8b949e;
+  background: #161d26;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 8px;
 }
 
 .empty-state {
@@ -351,14 +398,19 @@ button.danger:hover:not(:disabled) {
   font-family: var(--font-mono);
 }
 
-.card-path a {
+.path-link {
+  background: transparent;
+  border: none;
+  padding: 0;
   color: #58a6ff;
-  text-decoration: none;
   font-weight: 600;
+  font-size: 13px;
   font-family: var(--font-mono);
+  cursor: pointer;
 }
 
-.card-path a:hover {
+.path-link:hover:not(:disabled) {
+  background: transparent;
   text-decoration: underline;
 }
 

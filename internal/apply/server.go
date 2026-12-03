@@ -71,6 +71,7 @@ func StartInteractiveUI(root, initialMarkdown string) error {
 	mux.HandleFunc("/api/analyze", state.handleAPIAnalyze)
 	mux.HandleFunc("/api/clipboard", state.handleAPIClipboard)
 	mux.HandleFunc("/api/apply", state.handleAPIApply)
+	mux.HandleFunc("/api/open", state.handleAPIOpen)
 	mux.HandleFunc("/api/undo", state.handleAPIUndo)
 	mux.HandleFunc("/api/close", state.handleAPIClose)
 
@@ -255,6 +256,35 @@ func (s *serverState) handleAPIUndo(w http.ResponseWriter, r *http.Request) {
 		"restored_count": count,
 		"analysis":       res,
 	})
+}
+
+func (s *serverState) handleAPIOpen(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.checkToken(r) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	var payload struct {
+		Path string `json:"path"`
+		Line int    `json:"line"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	outcome, err := openFileInEditor(s.Root, payload.Path, payload.Line)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(outcome)
 }
 
 func (s *serverState) handleAPIClose(w http.ResponseWriter, r *http.Request) {
