@@ -77,6 +77,19 @@ func RunShellInit(args []string) error {
         }
     }
 }
+if (-not $global:_retaOrigPrompt) {
+    $global:_retaOrigPrompt = $function:prompt
+    function global:prompt {
+        $userHome = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($env:HOME) { $env:HOME } else { $HOME }
+        $cacheDir = Join-Path $userHome ".cache\reta"
+        if (Test-Path (Join-Path $cacheDir "watch.json")) {
+            $termDir = Join-Path $cacheDir "terminals"
+            if (-not (Test-Path $termDir)) { New-Item -ItemType Directory -Force -Path $termDir | Out-Null }
+            Set-Content -Path (Join-Path $termDir "$PID.cwd") -Value (Get-Location).Path -NoNewline -ErrorAction SilentlyContinue
+        }
+        if ($global:_retaOrigPrompt) { & $global:_retaOrigPrompt } else { "PS $($executionContext.SessionState.Path.CurrentLocation)> " }
+    }
+}
 `)
 	default:
 		fmt.Print(`rcd() {
@@ -172,10 +185,11 @@ func RunCompletion(args []string) error {
             ;;
         config)
             if [ "$COMP_CWORD" -eq 2 ]; then
-                COMPREPLY=($(compgen -W "agents-file agents-template editor hints learn search-depth --reset -h --help" -- "$cur"))
+                COMPREPLY=($(compgen -W "agents-file agents-template editor hints hud hud-monitor learn search-depth --reset -h --help" -- "$cur"))
             elif [ "$COMP_CWORD" -eq 3 ]; then
                 case "${COMP_WORDS[2]}" in
-                    hints|learn) COMPREPLY=($(compgen -W "on off" -- "$cur")) ;;
+                    hints|hud|learn) COMPREPLY=($(compgen -W "on off" -- "$cur")) ;;
+                    hud-monitor) COMPREPLY=($(compgen -W "-1 0 1" -- "$cur")) ;;
                     editor) COMPREPLY=($(compgen -W "code cursor zed" -- "$cur")) ;;
                     search-depth) COMPREPLY=($(compgen -W "4" -- "$cur")) ;;
                     agents-file) COMPREPLY=($(compgen -W "AGENTS.md" -- "$cur")) ;;
@@ -184,7 +198,7 @@ func RunCompletion(args []string) error {
             fi
             ;;
         apply|a)
-            COMPREPLY=($(compgen -f -W "--undo --stdin -h --help" -- "$cur"))
+            COMPREPLY=($(compgen -f -W "--undo --stdin --watch -w -h --help" -- "$cur"))
             ;;
         port)
             [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "list kill docker ps help -h --help" -- "$cur"))
@@ -227,8 +241,8 @@ _reta() {
                 help) _describe 'command' cmds ;;
                 init) _arguments '--convert[convert Makefile]' '--update[update managed Makefile block]' '(-n --dry-run)'{-n,--dry-run}'[preview without writing]' '--no-backup[skip Makefile.bak]' '1:directory:_directories' ;;
                 env) _values 'env' check list diff sync --show -n --dry-run --env --example ;;
-                config) _values 'config' agents-file agents-template editor hints learn search-depth --reset ;;
-                apply|a) _arguments '--undo[revert latest apply]' '--stdin[read markdown from stdin]' '1:file:_files' ;;
+                config) _values 'config' agents-file agents-template editor hints hud hud-monitor learn search-depth --reset ;;
+                apply|a) _arguments '--undo[revert latest apply]' '--stdin[read markdown from stdin]' '(-w --watch)'{-w,--watch}'[watch clipboard for AI edits]' '1:file:_files' ;;
                 port) _values 'port' list kill docker ps help ;;
                 hook) _values 'hook' install remove status ;;
                 c|copy) _values 'c' set desc list ls show get rm remove delete export exports help -f --file -d --desc -v --verbose -t --text --stdin ;;

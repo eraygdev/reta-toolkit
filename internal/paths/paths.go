@@ -24,6 +24,10 @@ const (
 	ProjectsFilename = "projects.txt"
 	// JumpFilename names jump target file.
 	JumpFilename = "last_path"
+	// WatchStateFilename names active watcher state file.
+	WatchStateFilename = "watch.json"
+	// TerminalsDirName names active terminal CWD cache dir.
+	TerminalsDirName = "terminals"
 )
 
 // HomeDir returns user home directory.
@@ -96,6 +100,24 @@ func JumpFile() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, JumpFilename), nil
+}
+
+// WatchStateFile returns ~/.cache/reta/watch.json.
+func WatchStateFile() (string, error) {
+	dir, err := CacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, WatchStateFilename), nil
+}
+
+// TerminalsDir returns ~/.cache/reta/terminals.
+func TerminalsDir() (string, error) {
+	dir, err := CacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, TerminalsDirName), nil
 }
 
 // LocalBinFile returns ~/.local/bin/reta.

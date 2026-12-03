@@ -7,6 +7,7 @@ import (
 
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/clip"
+	"github.com/eraygdev/reta-toolkit/internal/config"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
@@ -20,8 +21,9 @@ func printHelp() {
 	fmt.Println("Reads from FILE, --stdin, or system clipboard when omitted.")
 	fmt.Println("")
 	fmt.Println("Options:")
-	fmt.Println("  --undo        Revert files modified by latest apply")
-	fmt.Println("  --stdin       Read Markdown content from stdin")
+	fmt.Println("  -w, --watch   Watch clipboard for AI edits while a reta project terminal is open")
+	fmt.Println("      --undo    Revert files modified by latest apply")
+	fmt.Println("      --stdin   Read Markdown content from stdin")
 	fmt.Println("  -h, --help    Show this help message")
 	fmt.Println("")
 	fmt.Println("Editor links: reta config editor <code|cursor|zed>")
@@ -32,10 +34,12 @@ func Run(args []string) error {
 	parser := cli.NewParser()
 	var shouldUndo bool
 	var useStdin bool
+	var useWatch bool
 	var showHelp bool
 
 	parser.Bool(&shouldUndo, "undo", "")
 	parser.Bool(&useStdin, "stdin", "")
+	parser.Bool(&useWatch, "watch", "w")
 	parser.Bool(&showHelp, "help", "h")
 
 	pos, err := parser.Parse(args)
@@ -45,6 +49,15 @@ func Run(args []string) error {
 	if showHelp {
 		printHelp()
 		return nil
+	}
+	if useWatch && (shouldUndo || useStdin || len(pos) > 0) {
+		return cli.Exit(2, "cannot combine --watch with --undo, --stdin, or FILE")
+	}
+	if useWatch {
+		if !config.HUDEnabled() {
+			return cli.Exit(1, "HUD clipboard watcher is disabled (enable with: reta config hud on)")
+		}
+		return RunWatch()
 	}
 	if shouldUndo && (useStdin || len(pos) > 0) {
 		return cli.Exit(2, "cannot combine --undo with FILE or --stdin")
@@ -94,5 +107,8 @@ func Run(args []string) error {
 	}
 
 	ui.StatusOK(os.Stdout, "Starting interactive patch session...")
+	if config.HUDEnabled() && !IsWatcherRunning() {
+		ui.NextSteps([]string{"reta apply --watch   Watch clipboard for AI edits in open terminals"})
+	}
 	return StartInteractiveUI(root, markdown)
 }

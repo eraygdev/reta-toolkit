@@ -332,6 +332,36 @@ func hasStorageOpenedFolder(editor, resolvedRoot string) (matched bool, count in
 	return false, len(opened)
 }
 
+func openVSCodeWorkspaceDirs() []string {
+	var dirs []string
+	for _, ed := range []string{editorCode, editorCodeInsiders, editorCursor} {
+		cfgPath := vscodeStoragePath(ed)
+		if cfgPath == "" {
+			continue
+		}
+		raw, err := os.ReadFile(cfgPath)
+		if err != nil {
+			continue
+		}
+		var st vscodeStorage
+		if err := json.Unmarshal(raw, &st); err != nil {
+			continue
+		}
+		for _, win := range st.WindowsState.OpenedWindows {
+			for _, cand := range []string{win.Folder, win.FolderURI.FSPath, win.FolderURI.Path} {
+				if cand == "" {
+					continue
+				}
+				if decoded := decodeVSCodePath(cand); decoded != "" {
+					dirs = append(dirs, paths.ResolveAbs(decoded))
+					break
+				}
+			}
+		}
+	}
+	return dirs
+}
+
 func vscodeStoragePath(editor string) string {
 	appFolder := "Code"
 	base := strings.ToLower(filepath.Base(editor))

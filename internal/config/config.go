@@ -23,11 +23,19 @@ const DefaultAgentsFile = "AGENTS.md"
 // DefaultEditor names default editor URI scheme.
 const DefaultEditor = "code"
 
+// DefaultHUD enables clipboard HUD watcher.
+const DefaultHUD = "on"
+
+// DefaultHUDMonitor targets primary display.
+const DefaultHUDMonitor = "0"
+
 var defaults = map[string]string{
 	"agents-file":     DefaultAgentsFile,
 	"agents-template": "",
 	"editor":          DefaultEditor,
 	"hints":           "on",
+	"hud":             DefaultHUD,
+	"hud-monitor":     DefaultHUDMonitor,
 	"learn":           "off",
 	"search-depth":    strconv.Itoa(DefaultSearchDepth),
 }
@@ -83,6 +91,18 @@ func Load() map[string]string {
 		if k == "agents-file" {
 			if cleaned, err := validateAgentsFileName(v); err == nil {
 				cfg[k] = cleaned
+			}
+			continue
+		}
+		if k == "hud" {
+			if v == "on" || v == "off" {
+				cfg[k] = v
+			}
+			continue
+		}
+		if k == "hud-monitor" {
+			if v == "-1" || v == "0" || v == "1" {
+				cfg[k] = v
 			}
 			continue
 		}
@@ -142,6 +162,23 @@ func Editor() string {
 	return val
 }
 
+// HUDEnabled reports whether HUD watcher is enabled.
+func HUDEnabled() bool {
+	return Load()["hud"] != "off"
+}
+
+// HUDMonitor returns configured HUD monitor offset.
+func HUDMonitor() int {
+	switch Load()["hud-monitor"] {
+	case "-1":
+		return -1
+	case "1":
+		return 1
+	default:
+		return 0
+	}
+}
+
 func printHelp() {
 	fmt.Println("Usage: reta config [--reset] [key] [value]")
 	fmt.Println("")
@@ -152,6 +189,8 @@ func printHelp() {
 	fmt.Println("  agents-template  Local prompt file copied into agents-file (default: empty)")
 	fmt.Println("  editor           Editor for clickable links (code, cursor, zed; default: code)")
 	fmt.Println("  hints            on/off (show or hide Next steps)")
+	fmt.Println("  hud              on/off (enable or disable 'reta apply --watch' HUD)")
+	fmt.Println("  hud-monitor      -1/0/1 (left, primary, or right monitor; default: 0)")
 	fmt.Println("  learn            on/off (print underlying make commands)")
 	fmt.Println("  search-depth     integer >= 1 (max depth for reta search)")
 	fmt.Println("")
@@ -228,6 +267,8 @@ func Run(args []string) error {
 					valStr = fmt.Sprintf("%s(empty)%s", c.Dim, c.Reset)
 				}
 				extra = fmt.Sprintf("  %s(prompt file path; \"\" leaves blank)%s", c.Dim, c.Reset)
+			case "hud-monitor":
+				extra = fmt.Sprintf("  %s(-1: left, 0: primary, 1: right)%s", c.Dim, c.Reset)
 			}
 			fmt.Printf("  %-17s %s%s%s\n", k, valStr, marker, extra)
 		}
@@ -273,9 +314,13 @@ func Run(args []string) error {
 
 	val := pos[1]
 	switch key {
-	case "hints", "learn":
+	case "hints", "learn", "hud":
 		if val != "on" && val != "off" {
 			return cli.Exit(2, "invalid value '%s' for '%s' (on/off).", val, key)
+		}
+	case "hud-monitor":
+		if val != "-1" && val != "0" && val != "1" {
+			return cli.Exit(2, "invalid value '%s' for 'hud-monitor' (-1, 0, or 1).", val)
 		}
 	case "search-depth":
 		n, err := strconv.Atoi(val)
@@ -335,6 +380,12 @@ func Run(args []string) error {
 		fmt.Println("Next steps hidden.")
 	case key == "hints" && val == "on":
 		fmt.Println("Next steps shown.")
+	case key == "hud" && val == "on":
+		fmt.Println("HUD clipboard watcher enabled.")
+	case key == "hud" && val == "off":
+		fmt.Println("HUD clipboard watcher disabled.")
+	case key == "hud-monitor":
+		fmt.Printf("HUD monitor preference set to %s (falls back to 0 if unavailable).\n", val)
 	case key == "learn" && val == "on":
 		fmt.Println("Learning mode enabled.")
 	case key == "learn" && val == "off":

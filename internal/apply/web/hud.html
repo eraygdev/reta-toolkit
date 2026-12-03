@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>reta apply HUD</title>
+    <link rel="stylesheet" href="/styles.css">
+    <link rel="stylesheet" href="/hud.css">
+</head>
+
+<body class="hud-body size-md">
+    <div class="hud-shell">
+        <div class="hud-card">
+            <header class="hud-head">
+                <div class="hud-title-wrap">
+                    <span class="hud-brand">reta <span>apply</span></span>
+                    <span id="hudProjectSingle" class="hud-project-badge"></span>
+                    <select id="hudProjectSelect" class="hud-project-select is-hidden"
+                        onchange="onHUDProjectChange(this)" title="Select target project"></select>
+                </div>
+                <div class="hud-head-actions">
+                    <button type="button" id="hudOpenFullBtn" class="hud-btn-mini" onclick="openFullUI()"
+                        title="Open full diff review UI">Full UI</button>
+                    <button type="button" id="hudCloseBtn" class="hud-btn-icon" onclick="dismissHUD()"
+                        title="Close HUD" aria-label="Close HUD">×</button>
+                </div>
+            </header>
+
+            <div class="hud-main">
+                <div class="apply-pill hud-apply-pill" role="group" aria-label="Choose match tiers to apply">
+                    <div class="tier-check-group">
+                        <button type="button" id="hudPickGreen" class="tier-check hud-tier-btn green checked"
+                            onclick="toggleHUDTier('green')" aria-pressed="true"
+                            title="Include Exact Match (green)">
+                            <span class="tier-check-mark" aria-hidden="true">✓</span>
+                            <span id="hudCountGreen" class="hud-tier-count">0</span>
+                        </button>
+                        <button type="button" id="hudPickYellow" class="tier-check hud-tier-btn yellow"
+                            onclick="toggleHUDTier('yellow')" aria-pressed="false"
+                            title="Include Near Match (yellow)">
+                            <span class="tier-check-mark" aria-hidden="true"></span>
+                            <span id="hudCountYellow" class="hud-tier-count">0</span>
+                        </button>
+                        <button type="button" id="hudPickRed" class="tier-check hud-tier-btn red"
+                            onclick="toggleHUDTier('red')" aria-pressed="false"
+                            title="Include Low Match (red) — requires confirmation">
+                            <span class="tier-check-mark" aria-hidden="true"></span>
+                            <span id="hudCountRed" class="hud-tier-count">0</span>
+                        </button>
+                    </div>
+                    <button type="button" id="hudApplyBtn" class="primary" onclick="handleHUDApply()"
+                        title="Apply selected tiers">Apply (0)</button>
+                </div>
+
+                <div class="hud-status-row">
+                    <span id="hudStatusText" class="hud-status-text">Waiting for edits...</span>
+                    <button type="button" id="hudUndoBtn" class="hud-btn-mini is-hidden" onclick="undoHUD()"
+                        title="Revert latest apply">Undo</button>
+                </div>
+
+                <div id="hudToast" class="hud-toast is-hidden" role="status" aria-live="polite"></div>
+            </div>
+        </div>
+
+        <aside class="hud-size-rail" role="group" aria-label="HUD size">
+            <button type="button" id="sizeBtnSm" class="hud-size-btn" data-size="sm" onclick="setHUDSize('sm')"
+                title="Small HUD">S</button>
+            <button type="button" id="sizeBtnMd" class="hud-size-btn active" data-size="md" onclick="setHUDSize('md')"
+                title="Normal HUD">M</button>
+            <button type="button" id="sizeBtnLg" class="hud-size-btn" data-size="lg" onclick="setHUDSize('lg')"
+                title="Large HUD">L</button>
+        </aside>
+    </div>
+
+    <div id="hudForceModal" class="modal-backdrop is-hidden" role="dialog" aria-modal="true"
+        aria-labelledby="hudForceTitle" onclick="onHUDModalBackdrop(event)">
+        <div class="modal-card hud-modal-card">
+            <div class="modal-head">
+                <h2 id="hudForceTitle">Low-Confidence (Red) Matches Selected</h2>
+            </div>
+            <div id="hudForceBody" class="modal-body"></div>
+            <div class="modal-actions">
+                <button type="button" onclick="closeHUDForceModal()">Cancel</button>
+                <button type="button" id="hudConfirmForceBtn" class="danger-solid" onclick="confirmHUDForceApply()">
+                    Force Apply
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script src="/hud.js"></script>
+</body>
+
+</html>
