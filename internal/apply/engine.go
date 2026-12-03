@@ -89,6 +89,14 @@ type undoFileSnapshot struct {
 	AfterMode   os.FileMode
 }
 
+type fileMutation struct {
+	absPath      string
+	shouldDelete bool
+	content      []byte
+	mode         os.FileMode
+	opIDs        []string
+}
+
 // GenerateSessionToken creates session token.
 func GenerateSessionToken() (string, error) {
 	b := make([]byte, tokenByteLength)
@@ -881,11 +889,6 @@ func ApplySelectedWithScope(root string, rawOps []ParsedOp, selectedIDs map[stri
 		}
 	}
 
-	snapshots, err := captureBeforeSnapshots(root, affectedPaths)
-	if err != nil {
-		return nil, fmt.Errorf("capturing undo snapshot: %w", err)
-	}
-
 	fileGroups := make(map[string][]AnalyzedOp)
 	var groupOrder []string
 	for _, op := range toApply {
@@ -895,14 +898,27 @@ func ApplySelectedWithScope(root string, rawOps []ParsedOp, selectedIDs map[stri
 		fileGroups[op.AbsPath] = append(fileGroups[op.AbsPath], op)
 	}
 
+	// Validate and compute all file mutations in memory before writing to disk.
+	mutations := make([]fileMutation, 0, len(groupOrder))
 	for _, absPath := range groupOrder {
-		ops := fileGroups[absPath]
-		if err := applyFileOps(absPath, ops); err != nil {
-			return appliedIDs, fmt.Errorf("patching %s: %w", absPath, err)
+		mut, prepErr := prepareFileMutation(absPath, fileGroups[absPath])
+		if prepErr != nil {
+			return nil, fmt.Errorf("patching %s: %w", absPath, prepErr)
 		}
-		for _, op := range ops {
-			appliedIDs = append(appliedIDs, op.ID)
-		}
+		mutations = append(mutations, mut)
+	}
+
+	snapshots, err := captureBeforeSnapshots(root, affectedPaths)
+	if err != nil {
+		return nil, fmt.Errorf("capturing undo snapshot: %w", err)
+	}
+
+	if writeErr := commitFileMutations(mutations); writeErr != nil {
+		rollbackBeforeSnapshots(snapshots)
+		return nil, writeErr
+	}
+	for _, mut := range mutations {
+		appliedIDs = append(appliedIDs, mut.opIDs...)
 	}
 
 	if capErr := captureAfterSnapshots(snapshots); capErr != nil {
@@ -1046,7 +1062,15 @@ func restoreFileFormatting(content string, hasBOM, isCRLF bool) string {
 	return out
 }
 
-func applySequentialFileOps(absPath string, ops []AnalyzedOp, fileMode os.FileMode) error {
+func opIDsForOps(ops []AnalyzedOp) []string {
+	ids := make([]string, 0, len(ops))
+	for _, op := range ops {
+		ids = append(ids, op.ID)
+	}
+	return ids
+}
+
+func prepareSequentialFileMutation(absPath string, ops []AnalyzedOp, fileMode os.FileMode) (fileMutation, error) {
 	var hasBOM, isCRLF, exists bool
 	var currentText string
 
@@ -1055,7 +1079,7 @@ func applySequentialFileOps(absPath string, ops []AnalyzedOp, fileMode os.FileMo
 		currentText = fsutil.NormalizeText(string(orig))
 		exists = true
 	} else if !os.IsNotExist(readErr) {
-		return readErr
+		return fileMutation{}, readErr
 	}
 
 	isMutated := false
@@ -1071,7 +1095,7 @@ func applySequentialFileOps(absPath string, ops []AnalyzedOp, fileMode os.FileMo
 			isMutated = true
 		default:
 			if !exists {
-				return fmt.Errorf("cannot patch missing file %s", filepath.Base(absPath))
+				return fileMutation{}, fmt.Errorf("cannot patch missing file %s", filepath.Base(absPath))
 			}
 			opToApply := op
 			if isMutated || len(op.DependsOn) > 0 {
@@ -1080,10 +1104,10 @@ func applySequentialFileOps(absPath string, ops []AnalyzedOp, fileMode os.FileMo
 					continue
 				}
 				if len(cands) == 0 {
-					return fmt.Errorf("applying %s on updated %s: %s", op.ID, filepath.Base(absPath), reason)
+					return fileMutation{}, fmt.Errorf("applying %s on updated %s: %s", op.ID, filepath.Base(absPath), reason)
 				}
 				if score < minYellowScore && op.Tier != TierRed {
-					return fmt.Errorf("low-confidence match for %s on updated %s (%d%%)", op.ID, filepath.Base(absPath), score)
+					return fileMutation{}, fmt.Errorf("low-confidence match for %s on updated %s (%d%%)", op.ID, filepath.Base(absPath), score)
 				}
 				opToApply.Candidates = cands
 				if opToApply.SelectedIdx < 0 || opToApply.SelectedIdx >= len(cands) {
@@ -1096,18 +1120,21 @@ func applySequentialFileOps(absPath string, ops []AnalyzedOp, fileMode os.FileMo
 	}
 
 	if !exists {
-		if rmErr := os.Remove(absPath); rmErr != nil && !os.IsNotExist(rmErr) {
-			return rmErr
-		}
-		return nil
+		return fileMutation{
+			absPath:      absPath,
+			shouldDelete: true,
+			opIDs:        opIDsForOps(ops),
+		}, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(absPath, []byte(restoreFileFormatting(currentText, hasBOM, isCRLF)), fileMode)
+	return fileMutation{
+		absPath: absPath,
+		content: []byte(restoreFileFormatting(currentText, hasBOM, isCRLF)),
+		mode:    fileMode,
+		opIDs:   opIDsForOps(ops),
+	}, nil
 }
 
-func applyFileOps(absPath string, ops []AnalyzedOp) error {
+func prepareFileMutation(absPath string, ops []AnalyzedOp) (fileMutation, error) {
 	fileMode := os.FileMode(0o644)
 	if info, statErr := os.Stat(absPath); statErr == nil {
 		fileMode = info.Mode().Perm()
@@ -1115,13 +1142,13 @@ func applyFileOps(absPath string, ops []AnalyzedOp) error {
 
 	for _, op := range ops {
 		if op.Kind == OpDeleteFile || op.Kind == OpWriteFile || len(op.DependsOn) > 0 {
-			return applySequentialFileOps(absPath, ops, fileMode)
+			return prepareSequentialFileMutation(absPath, ops, fileMode)
 		}
 	}
 
 	data, err := os.ReadFile(absPath)
 	if err != nil {
-		return err
+		return fileMutation{}, err
 	}
 	hasBOM, isCRLF := detectFileFormatting(data)
 	content := fsutil.NormalizeText(string(data))
@@ -1160,7 +1187,7 @@ func applyFileOps(absPath string, ops []AnalyzedOp) error {
 
 	for i := 1; i < len(reps); i++ {
 		if reps[i].end > reps[i-1].start || reps[i].start == reps[i-1].start {
-			return fmt.Errorf("overlapping edits detected in %s", filepath.Base(absPath))
+			return fileMutation{}, fmt.Errorf("overlapping edits detected in %s", filepath.Base(absPath))
 		}
 	}
 
@@ -1171,7 +1198,42 @@ func applyFileOps(absPath string, ops []AnalyzedOp) error {
 		content = content[:r.start] + r.text + content[r.end:]
 	}
 
-	return os.WriteFile(absPath, []byte(restoreFileFormatting(content, hasBOM, isCRLF)), fileMode)
+	return fileMutation{
+		absPath: absPath,
+		content: []byte(restoreFileFormatting(content, hasBOM, isCRLF)),
+		mode:    fileMode,
+		opIDs:   opIDsForOps(ops),
+	}, nil
+}
+
+func commitFileMutations(mutations []fileMutation) error {
+	for _, mut := range mutations {
+		if mut.shouldDelete {
+			if rmErr := os.Remove(mut.absPath); rmErr != nil && !os.IsNotExist(rmErr) {
+				return fmt.Errorf("removing %s: %w", mut.absPath, rmErr)
+			}
+			continue
+		}
+		if err := fsutil.WriteFileWithDir(mut.absPath, mut.content, mut.mode); err != nil {
+			return fmt.Errorf("writing %s: %w", mut.absPath, err)
+		}
+	}
+	return nil
+}
+
+func rollbackBeforeSnapshots(snaps []*undoFileSnapshot) {
+	for _, snap := range snaps {
+		if !snap.BeforeExist {
+			_ = os.Remove(snap.AbsPath)
+			continue
+		}
+		mode := snap.BeforeMode
+		if mode == 0 {
+			mode = 0o644
+		}
+		_ = fsutil.WriteFileWithDir(snap.AbsPath, snap.BeforeBytes, mode)
+		_ = os.Chmod(snap.AbsPath, mode)
+	}
 }
 
 func captureBeforeSnapshots(root string, affected map[string]bool) ([]*undoFileSnapshot, error) {

@@ -39,7 +39,7 @@ const (
 )
 
 var (
-	pathTokenPattern  = `((?:[A-Za-z0-9_.\-/\\]*\.[A-Za-z0-9_]+|(?:[A-Za-z0-9_.\-/\\]*[/\\])?(?:Makefile|GNUmakefile|makefile|Dockerfile|Containerfile|Justfile|justfile|Jenkinsfile|Procfile|Gemfile|Rakefile|Brewfile|Vagrantfile|Taskfile\.ya?ml)))`
+	pathTokenPattern  = `((?:[A-Za-z0-9_.\-/\\]*\.[A-Za-z0-9_]+|(?:[A-Za-z0-9_.\-/\\]*[/\\])?(?:Makefile|GNUmakefile|makefile|Dockerfile|Containerfile|Justfile|justfile|Jenkinsfile|Procfile|Gemfile|Rakefile|Brewfile|Vagrantfile|VERSION|LICENSE|LICENCE|README|CHANGELOG|NOTICE|COPYING|AUTHORS|Taskfile\.ya?ml)))`
 	explicitLabelRE   = regexp.MustCompile(`(?i)^(?:\d+[.)]\s+|[-*•]\s+)?(?:\*\*|__)?(?:new\s+file|create\s+file|full\s+file|complete\s+file|file\s*path|files|file|path|targets|target|yeni\s+dosya|tam\s+dosya|dosya\s+yolu|dosyalar|dosya|hedef|neue\s+datei|datei\s*pfad|dateien|datei|nouveau\s+fichier|fichiers|fichier|chemin|nuevo\s+archivo|archivos|archivo|ruta|novo\s+arquivo|arquivos|arquivo|caminho|новый\s+файл|файлы|файл|путь)(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__)?(.*)$`)
 	actionVerbLineRE  = regexp.MustCompile(`(?i)^(?:\d+[.)]\s+|[-*•]\s+)?(?:\*\*|__)?(?:update|modify|edit|change|fix|create|overwrite|g[üu]ncelle|d[üu]zenle|de[ğg]i[şs]tir|olu[şs]tur|aktualisieren|bearbeiten|[äa]ndern|modifier|mettre\s+[àa]\s+jour|actualizar|editar|modificar|atualizar|обновить|изменить|редактировать)(?:\*\*|__)?(?:\s*[:：]\s*|\s+)(.*)$`)
 	markdownLinkRE    = regexp.MustCompile(`\[[^\]]+\]\(([^)\s]+)\)`)
@@ -60,20 +60,25 @@ var (
 	}
 )
 
+type srPair struct {
+	Find    string
+	Replace string
+}
+
 type fencedBlock struct {
 	Lang     string
 	FileHint string
 	Body     string
 	Raw      string
+	Unclosed bool
 }
 
 type rawSegment struct {
-	Kind      string
-	Text      string
-	Fence     fencedBlock
-	SRFind    string
-	SRReplace string
-	Raw       string
+	Kind    string
+	Text    string
+	Fence   fencedBlock
+	SRPairs []srPair
+	Raw     string
 }
 
 var fenceLangAliases = map[string]string{
@@ -95,6 +100,17 @@ var knownExtensionlessFiles = map[string]bool{
 	"Dockerfile": true, "Containerfile": true, "Justfile": true, "justfile": true,
 	"Jenkinsfile": true, "Procfile": true, "Gemfile": true, "Rakefile": true,
 	"Brewfile": true, "Vagrantfile": true,
+	"VERSION": true, "LICENSE": true, "LICENCE": true, "README": true,
+	"CHANGELOG": true, "NOTICE": true, "COPYING": true, "AUTHORS": true,
+}
+
+var knownDotfiles = map[string]bool{
+	".env": true, ".gitignore": true, ".dockerignore": true, ".exportignore": true,
+	".editorconfig": true, ".prettierrc": true, ".eslintrc": true, ".npmrc": true,
+	".nvmrc": true, ".yarnrc": true, ".stylelintrc": true, ".htaccess": true,
+	".gitkeep": true, ".keep": true, ".gitattributes": true, ".gitmodules": true,
+	".python-version": true, ".ruby-version": true, ".node-version": true,
+	".tool-versions": true, ".terraform-version": true, ".retasign": true,
 }
 
 var extraKnownExts = map[string]bool{
@@ -232,6 +248,9 @@ func (p *markdownParser) processText(text string) {
 				p.pendingLabel = labelWriteFile
 				p.pendingLabelRaw = trimmed
 			}
+			if sc := extractScopeMention(rawLine, filePaths); sc != "" {
+				p.pendingScope = sc
+			}
 			p.proseAfterFind = false
 			p.proseAfterEmitted = false
 			continue
@@ -272,8 +291,8 @@ func (p *markdownParser) processText(text string) {
 			p.proseAfterEmitted = false
 			continue
 		}
-		if match := scopeMentionRE.FindStringSubmatch(rawLine); len(match) == 2 && !looksLikePath(match[1]) {
-			p.pendingScope = match[1]
+		if sc := extractScopeMention(rawLine, p.currentFiles); sc != "" {
+			p.pendingScope = sc
 		}
 		if p.hasPendingFind {
 			p.proseAfterFind = true
@@ -284,32 +303,53 @@ func (p *markdownParser) processText(text string) {
 	}
 }
 
+func extractScopeMention(line string, filePaths []string) string {
+	fileSet := make(map[string]bool, len(filePaths)*2)
+	for _, fp := range filePaths {
+		fileSet[fp] = true
+		fileSet[filepath.Base(filepath.FromSlash(fp))] = true
+	}
+	for _, match := range scopeMentionRE.FindAllStringSubmatch(line, -1) {
+		if len(match) != 2 {
+			continue
+		}
+		tok := match[1]
+		if fileSet[tok] || isStrongFilePath(tok) {
+			continue
+		}
+		return tok
+	}
+	return ""
+}
+
 func (p *markdownParser) processSearchReplace(seg rawSegment) {
 	p.flushPendingFind()
-	filePath := seg.Fence.FileHint
-	var candFiles []string
-	fileRaw := p.currentFileRaw
-	if filePath != "" {
-		fileRaw = ""
-	} else if commentPath := extractFileFromCommentLine(seg.SRFind); commentPath != "" {
-		filePath = resolveShortHintAgainstCandidates(commentPath, p.currentFiles)
-		fileRaw = ""
-	} else {
-		filePath = p.currentFile
-		candFiles = cloneMultiCandidates(p.currentFiles)
+	for _, pair := range seg.SRPairs {
+		filePath := seg.Fence.FileHint
+		var candFiles []string
+		fileRaw := p.currentFileRaw
+		if filePath != "" {
+			fileRaw = ""
+		} else if commentPath := extractFileFromCommentLine(pair.Find); commentPath != "" {
+			filePath = resolveShortHintAgainstCandidates(commentPath, p.currentFiles)
+			fileRaw = ""
+		} else {
+			filePath = p.currentFile
+			candFiles = cloneMultiCandidates(p.currentFiles)
+		}
+		p.recordOp(ParsedOp{
+			Index:          len(p.ops) + 1,
+			FilePath:       filePath,
+			CandidateFiles: candFiles,
+			Language:       DetectLanguage(filePath, seg.Fence.Lang),
+			Kind:           OpReplace,
+			Find:           pair.Find,
+			Replace:        pair.Replace,
+			RawMarkdown:    withFileHeaderRaw(fileRaw, seg.Raw),
+			ScopeHint:      p.pendingScope,
+			HasElision:     HasElision(pair.Find) || HasElision(pair.Replace),
+		})
 	}
-	p.recordOp(ParsedOp{
-		Index:          len(p.ops) + 1,
-		FilePath:       filePath,
-		CandidateFiles: candFiles,
-		Language:       DetectLanguage(filePath, seg.Fence.Lang),
-		Kind:           OpReplace,
-		Find:           seg.SRFind,
-		Replace:        seg.SRReplace,
-		RawMarkdown:    withFileHeaderRaw(fileRaw, seg.Raw),
-		ScopeHint:      p.pendingScope,
-		HasElision:     HasElision(seg.SRFind) || HasElision(seg.SRReplace),
-	})
 	p.pendingLabel = ""
 	p.pendingLabelRaw = ""
 	p.pendingScope = ""
@@ -317,6 +357,31 @@ func (p *markdownParser) processSearchReplace(seg rawSegment) {
 
 func (p *markdownParser) processFence(fence fencedBlock) {
 	filePath, candFiles, hasExplicitTarget := p.resolveFenceFilePath(fence)
+	if fence.Unclosed {
+		p.flushPendingFind()
+		p.pendingLabel = ""
+		p.pendingLabelRaw = ""
+		p.pendingScope = ""
+		if !hasExplicitTarget {
+			if filePath == "" && len(p.ops) > 0 {
+				return
+			}
+			if filePath != "" && len(candFiles) == 0 && isNonTargetFenceForFile(filePath, fence.Lang) {
+				return
+			}
+		}
+		p.recordOp(ParsedOp{
+			Index:          len(p.ops) + 1,
+			FilePath:       filePath,
+			CandidateFiles: candFiles,
+			Language:       DetectLanguage(filePath, fence.Lang),
+			Kind:           OpWriteFile,
+			Replace:        fence.Body,
+			RawMarkdown:    withFileHeaderRaw(p.currentFileRaw, fence.Raw),
+			ParseError:     "Code block fence is unclosed (missing closing fence).",
+		})
+		return
+	}
 	if strings.EqualFold(fence.Lang, langDiff) {
 		p.flushPendingFind()
 		diffOps := parseUnifiedDiff(fence.Body, filePath, candFiles, len(p.ops)+1)
@@ -695,6 +760,10 @@ func looksLikePath(tok string) bool {
 	if knownExtensionlessFiles[base] {
 		return true
 	}
+	// Reject bare extensions like ".go" or ".sh".
+	if strings.HasPrefix(base, ".") && strings.Count(base, ".") == 1 {
+		return knownDotfiles[base]
+	}
 	ext := filepath.Ext(cleaned)
 	return len(ext) >= minPathExtLength && len(ext) <= maxPathExtLength
 }
@@ -1064,6 +1133,36 @@ func pickPathCandidates(fragment string, allowWeak bool) []string {
 	return nil
 }
 
+func stripListAndEmphasis(trimmed string) string {
+	s := strings.TrimSpace(trimmed)
+	for _, prefix := range []string{"- ", "* ", "• "} {
+		if strings.HasPrefix(s, prefix) {
+			s = strings.TrimSpace(s[len(prefix):])
+			break
+		}
+	}
+	s = stripNumberedPrefix(s)
+	s = strings.ReplaceAll(s, "**", "")
+	s = strings.ReplaceAll(s, "__", "")
+	return strings.TrimSpace(s)
+}
+
+func extractBareStrongPath(trimmed string) string {
+	cleaned := stripListAndEmphasis(trimmed)
+	cleaned = strings.TrimRight(cleaned, ":： \t")
+	if idx := strings.LastIndexByte(cleaned, '('); idx > 0 && strings.HasSuffix(cleaned, ")") {
+		cleaned = strings.TrimSpace(cleaned[:idx])
+	}
+	if strings.ContainsAny(cleaned, " \t") {
+		return ""
+	}
+	cand := cleanCandidatePath(cleaned)
+	if isStrongFilePath(cand) {
+		return cand
+	}
+	return ""
+}
+
 func isPathOnlyConnectorLine(trimmed string) bool {
 	stripped := backtickTokenRE.ReplaceAllString(trimmed, " ")
 	stripped = strings.ReplaceAll(stripped, "**", " ")
@@ -1088,16 +1187,31 @@ func isPathOnlyConnectorLine(trimmed string) bool {
 	return true
 }
 
-func hasShortBacktickPrefix(trimmed, candidate string) bool {
+func hasShortBacktickPrefix(line, candidate string) bool {
+	cleaned := stripListAndEmphasis(line)
 	prefix := "`" + candidate + "`"
-	if !strings.HasPrefix(trimmed, prefix) {
+	if !strings.HasPrefix(cleaned, prefix) {
 		return false
 	}
-	rest := strings.TrimSpace(trimmed[len(prefix):])
+	rest := strings.TrimSpace(cleaned[len(prefix):])
 	if rest == "" {
 		return true
 	}
+	for _, sep := range []string{":", "：", "—", "–", "- "} {
+		if strings.HasPrefix(rest, sep) {
+			return true
+		}
+	}
 	return len(strings.Fields(rest)) <= maxHeaderTrailWords
+}
+
+func hasLocationDirectivePrefix(norm string) bool {
+	for _, prefix := range []string{"in ", "for ", "inside ", "on "} {
+		if strings.HasPrefix(norm, prefix) {
+			return true
+		}
+	}
+	return strings.Contains(norm, "dosyasinda") || strings.Contains(norm, "icinde")
 }
 
 func extractHeadingFilePaths(trimmed string) []string {
@@ -1147,6 +1261,9 @@ func extractFilePathsFromLine(line string) ([]string, bool) {
 	if m := bareFileColonRE.FindStringSubmatch(trimmed); len(m) == 2 && looksLikePath(m[1]) {
 		return []string{cleanCandidatePath(m[1])}, isWriteHint
 	}
+	if bare := extractBareStrongPath(trimmed); bare != "" {
+		return []string{bare}, isWriteHint
+	}
 	if len(trimmed) <= maxDirectiveLineLen {
 		stripped := strings.TrimRight(strings.TrimSpace(trimmed), "*_ ")
 		if m := markdownLinkRE.FindStringSubmatch(stripped); len(m) == 2 && isStrongFilePath(m[1]) {
@@ -1166,10 +1283,10 @@ func extractFilePathsFromLine(line string) ([]string, bool) {
 			}
 		}
 		if len(btStrong) == 1 {
-			norm := normalizeLabelText(trimmed)
+			norm := normalizeLabelText(stripListAndEmphasis(trimmed))
 			if strings.HasSuffix(trimmed, ":") || strings.HasSuffix(trimmed, "：") ||
 				hasShortBacktickPrefix(trimmed, btStrong[0]) ||
-				strings.HasPrefix(norm, "in ") || strings.Contains(norm, "dosyasinda") || strings.Contains(norm, "icinde") {
+				hasLocationDirectivePrefix(norm) {
 				return btStrong, isWriteHint
 			}
 		} else if len(btStrong) > 1 {
@@ -1222,9 +1339,11 @@ func tokenizeSegments(markdown string) []rawSegment {
 func collectFenceSegment(lines []string, startIdx int, openChar byte, openCount int, info string) (rawSegment, int) {
 	lang, fileHint := parseFenceInfo(info)
 	var bodyLines []string
+	closed := false
 	idx := startIdx + 1
 	for idx < len(lines) {
 		if isFenceClose(strings.TrimSpace(lines[idx]), openChar, openCount) {
+			closed = true
 			idx++
 			break
 		}
@@ -1233,14 +1352,18 @@ func collectFenceSegment(lines []string, startIdx int, openChar byte, openCount 
 	}
 	body := strings.Join(bodyLines, "\n")
 	rawBlock := strings.Join(lines[startIdx:idx], "\n")
-	if srFind, srReplace, isSR := parseSearchReplaceBlock(body); isSR {
-		return rawSegment{
-			Kind:      segKindSearchReplace,
-			SRFind:    srFind,
-			SRReplace: srReplace,
-			Raw:       rawBlock,
-			Fence:     fencedBlock{Lang: lang, FileHint: fileHint, Raw: rawBlock},
-		}, idx
+	if closed {
+		if srPairs, srFileHint, isSR := parseSearchReplaceBlocks(body); isSR {
+			if fileHint == "" {
+				fileHint = srFileHint
+			}
+			return rawSegment{
+				Kind:    segKindSearchReplace,
+				SRPairs: srPairs,
+				Raw:     rawBlock,
+				Fence:   fencedBlock{Lang: lang, FileHint: fileHint, Raw: rawBlock},
+			}, idx
+		}
 	}
 	return rawSegment{
 		Kind: segKindFence,
@@ -1250,6 +1373,7 @@ func collectFenceSegment(lines []string, startIdx int, openChar byte, openCount 
 			FileHint: fileHint,
 			Body:     body,
 			Raw:      rawBlock,
+			Unclosed: !closed,
 		},
 	}, idx
 }
@@ -1278,15 +1402,14 @@ func collectSearchReplaceSegment(lines []string, startIdx int) (rawSegment, int)
 	}
 	rawBlock := strings.Join(lines[startIdx:idx], "\n")
 	return rawSegment{
-		Kind:      segKindSearchReplace,
-		SRFind:    strings.Join(findLines, "\n"),
-		SRReplace: strings.Join(replaceLines, "\n"),
-		Raw:       rawBlock,
-		Fence:     fencedBlock{Raw: rawBlock},
+		Kind:    segKindSearchReplace,
+		SRPairs: []srPair{{Find: strings.Join(findLines, "\n"), Replace: strings.Join(replaceLines, "\n")}},
+		Raw:     rawBlock,
+		Fence:   fencedBlock{Raw: rawBlock},
 	}, idx
 }
 
-func parseSearchReplaceBlock(body string) (findText, replaceText string, isMatch bool) {
+func parseSearchReplaceBlocks(body string) (pairs []srPair, commentFileHint string, isMatch bool) {
 	lines := strings.Split(body, "\n")
 	var findLines, replaceLines []string
 	const (
@@ -1301,7 +1424,20 @@ func parseSearchReplaceBlock(body string) (findText, replaceText string, isMatch
 		case stateBefore:
 			if searchMarkerRE.MatchString(trimmed) {
 				state = stateSearch
+				findLines = nil
+				replaceLines = nil
+				continue
 			}
+			if trimmed == "" {
+				continue
+			}
+			if len(pairs) == 0 && commentFileHint == "" {
+				if hint := extractFileFromCommentLine(line); hint != "" {
+					commentFileHint = hint
+					continue
+				}
+			}
+			return nil, "", false
 		case stateSearch:
 			if divideMarkerRE.MatchString(trimmed) {
 				state = stateReplace
@@ -1310,12 +1446,20 @@ func parseSearchReplaceBlock(body string) (findText, replaceText string, isMatch
 			}
 		case stateReplace:
 			if replaceEndRE.MatchString(trimmed) {
-				return strings.Join(findLines, "\n"), strings.Join(replaceLines, "\n"), true
+				pairs = append(pairs, srPair{
+					Find:    strings.Join(findLines, "\n"),
+					Replace: strings.Join(replaceLines, "\n"),
+				})
+				state = stateBefore
+			} else {
+				replaceLines = append(replaceLines, line)
 			}
-			replaceLines = append(replaceLines, line)
 		}
 	}
-	return "", "", false
+	if state != stateBefore || len(pairs) == 0 {
+		return nil, "", false
+	}
+	return pairs, commentFileHint, true
 }
 
 func parseDiffHeaderPath(raw string) string {
