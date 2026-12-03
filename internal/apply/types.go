@@ -120,6 +120,7 @@ type AnalyzeResult struct {
 	Root       string         `json:"root"`
 	Editor     string         `json:"editor"`
 	HasUndo    bool           `json:"has_undo"`
+	HasRedo    bool           `json:"has_redo"`
 	Operations []AnalyzedOp   `json:"operations"`
 	Summary    AnalyzeSummary `json:"summary"`
 }

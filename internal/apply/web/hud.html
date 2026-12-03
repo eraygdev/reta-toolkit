@@ -27,6 +27,10 @@
                 </div>
             </header>
 
+            <div id="hudTimerTrack" class="hud-timer-track" aria-hidden="true">
+                <div id="hudTimerFill" class="hud-timer-fill"></div>
+            </div>
+
             <div class="hud-main">
                 <div class="apply-pill hud-apply-pill" role="group" aria-label="Choose match tiers to apply">
                     <div class="tier-check-group">
@@ -55,8 +59,12 @@
 
                 <div class="hud-status-row">
                     <span id="hudStatusText" class="hud-status-text">Waiting for edits...</span>
-                    <button type="button" id="hudUndoBtn" class="hud-btn-mini is-hidden" onclick="undoHUD()"
-                        title="Revert latest apply">Undo</button>
+                    <div class="hud-status-actions">
+                        <button type="button" id="hudUndoBtn" class="hud-btn-mini is-hidden" onclick="undoHUD()"
+                            title="Revert latest apply">Undo</button>
+                        <button type="button" id="hudRedoBtn" class="hud-btn-mini is-hidden" onclick="redoHUD()"
+                            title="Re-apply reverted changes">Redo</button>
+                    </div>
                 </div>
 
                 <div id="hudToast" class="hud-toast is-hidden" role="status" aria-live="polite"></div>

@@ -198,7 +198,7 @@ func RunCompletion(args []string) error {
             fi
             ;;
         apply|a)
-            COMPREPLY=($(compgen -f -W "--undo --stdin --watch -w -h --help" -- "$cur"))
+            COMPREPLY=($(compgen -f -W "--undo --redo --stdin --watch -w -h --help" -- "$cur"))
             ;;
         port)
             [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "list kill docker ps help -h --help" -- "$cur"))
@@ -242,7 +242,7 @@ _reta() {
                 init) _arguments '--convert[convert Makefile]' '--update[update managed Makefile block]' '(-n --dry-run)'{-n,--dry-run}'[preview without writing]' '--no-backup[skip Makefile.bak]' '1:directory:_directories' ;;
                 env) _values 'env' check list diff sync --show -n --dry-run --env --example ;;
                 config) _values 'config' agents-file agents-template editor hints hud hud-monitor learn search-depth --reset ;;
-                apply|a) _arguments '--undo[revert latest apply]' '--stdin[read markdown from stdin]' '(-w --watch)'{-w,--watch}'[watch clipboard for AI edits]' '1:file:_files' ;;
+                apply|a) _arguments '--undo[revert latest apply]' '--redo[re-apply reverted changes]' '--stdin[read markdown from stdin]' '(-w --watch)'{-w,--watch}'[watch clipboard for AI edits]' '1:file:_files' ;;
                 port) _values 'port' list kill docker ps help ;;
                 hook) _values 'hook' install remove status ;;
                 c|copy) _values 'c' set desc list ls show get rm remove delete export exports help -f --file -d --desc -v --verbose -t --text --stdin ;;

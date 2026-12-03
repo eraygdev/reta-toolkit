@@ -3,7 +3,9 @@ package apply
 import (
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os/exec"
@@ -79,6 +81,8 @@ func openBrowser(rawURL string) {
 
 // StartInteractiveUI starts local web UI.
 func StartInteractiveUI(root, initialMarkdown string) error {
+	_ = ClearScopeHistory(ScopeWeb)
+
 	token, err := GenerateSessionToken()
 	if err != nil {
 		return err
@@ -134,6 +138,7 @@ func newServerMux(state *serverState) *http.ServeMux {
 	mux.HandleFunc("/api/apply", state.handleAPIApply)
 	mux.HandleFunc("/api/open", state.handleAPIOpen)
 	mux.HandleFunc("/api/undo", state.handleAPIUndo)
+	mux.HandleFunc("/api/redo", state.handleAPIRedo)
 	mux.HandleFunc("/api/close", state.handleAPIClose)
 	mux.HandleFunc("/api/hud/state", state.handleAPIHUDState)
 	mux.HandleFunc("/api/hud/project", state.handleAPIHUDProject)
@@ -202,6 +207,24 @@ func (s *serverState) handleAPIClipboard(w http.ResponseWriter, r *http.Request)
 	_ = json.NewEncoder(w).Encode(map[string]string{"markdown": clipText})
 }
 
+func resolveRequestScope(raw string) string {
+	if raw == ScopeHUD {
+		return ScopeHUD
+	}
+	return ScopeWeb
+}
+
+func decodeScopePayload(r *http.Request) (string, error) {
+	var payload struct {
+		Scope string `json:"scope"`
+	}
+	err := json.NewDecoder(r.Body).Decode(&payload)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	return resolveRequestScope(payload.Scope), nil
+}
+
 func (s *serverState) handleAPIAnalyze(w http.ResponseWriter, r *http.Request) {
 	if !s.checkToken(r) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
@@ -211,19 +234,24 @@ func (s *serverState) handleAPIAnalyze(w http.ResponseWriter, r *http.Request) {
 	s.Lock()
 	defer s.Unlock()
 
+	scope := resolveRequestScope(r.URL.Query().Get("scope"))
 	if r.Method == http.MethodPost {
 		var payload struct {
 			Markdown string `json:"markdown"`
+			Scope    string `json:"scope"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		s.Markdown = payload.Markdown
+		if payload.Scope != "" {
+			scope = resolveRequestScope(payload.Scope)
+		}
 	}
 
 	rawOps := ParseMarkdown(s.Markdown)
-	res, err := AnalyzeWorkspace(s.Root, rawOps)
+	res, err := AnalyzeWorkspaceForScope(s.Root, rawOps, scope)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -251,19 +279,21 @@ func (s *serverState) handleAPIApply(w http.ResponseWriter, r *http.Request) {
 
 	var payload struct {
 		Selected map[string]int `json:"selected"`
+		Scope    string         `json:"scope"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	scope := resolveRequestScope(payload.Scope)
 
-	appliedIDs, err := ApplySelected(s.Root, s.RawOps, payload.Selected)
+	appliedIDs, err := ApplySelectedWithScope(s.Root, s.RawOps, payload.Selected, scope)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	res, analyzeErr := AnalyzeWorkspace(s.Root, s.RawOps)
+	res, analyzeErr := AnalyzeWorkspaceForScope(s.Root, s.RawOps, scope)
 	if analyzeErr != nil {
 		http.Error(w, analyzeErr.Error(), http.StatusInternalServerError)
 		return
@@ -289,12 +319,18 @@ func (s *serverState) handleAPIUndo(w http.ResponseWriter, r *http.Request) {
 	s.Lock()
 	defer s.Unlock()
 
-	count, err := UndoLatest(s.Root)
+	scope, decErr := decodeScopePayload(r)
+	if decErr != nil {
+		http.Error(w, decErr.Error(), http.StatusBadRequest)
+		return
+	}
+
+	count, undoneIDs, err := UndoScope(scope, s.Root)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	res, analyzeErr := AnalyzeWorkspace(s.Root, s.RawOps)
+	res, analyzeErr := AnalyzeWorkspaceForScope(s.Root, s.RawOps, scope)
 	if analyzeErr != nil {
 		http.Error(w, analyzeErr.Error(), http.StatusInternalServerError)
 		return
@@ -303,7 +339,45 @@ func (s *serverState) handleAPIUndo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"restored_count": count,
+		"undone_ids":     undoneIDs,
 		"analysis":       res,
+	})
+}
+
+func (s *serverState) handleAPIRedo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.checkToken(r) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	s.Lock()
+	defer s.Unlock()
+
+	scope, decErr := decodeScopePayload(r)
+	if decErr != nil {
+		http.Error(w, decErr.Error(), http.StatusBadRequest)
+		return
+	}
+
+	count, redoneIDs, err := RedoScope(scope, s.Root)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	res, analyzeErr := AnalyzeWorkspaceForScope(s.Root, s.RawOps, scope)
+	if analyzeErr != nil {
+		http.Error(w, analyzeErr.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"reapplied_count": count,
+		"redone_ids":      redoneIDs,
+		"analysis":        res,
 	})
 }
 
@@ -397,9 +471,10 @@ func (s *serverState) handleAPIHUDState(w http.ResponseWriter, r *http.Request) 
 	openProjects := append([]string(nil), s.OpenProjects...)
 	rawOps := append([]ParsedOp(nil), s.RawOps...)
 	sizePreset := s.HUDSizePreset
+	mdHash := hashClipboardText(s.Markdown)
 	s.Unlock()
 
-	res, err := AnalyzeWorkspace(root, rawOps)
+	res, err := AnalyzeWorkspaceForScope(root, rawOps, ScopeHUD)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -417,6 +492,7 @@ func (s *serverState) handleAPIHUDState(w http.ResponseWriter, r *http.Request) 
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"root":          root,
 		"project_name":  filepath.Base(root),
+		"markdown_hash": mdHash,
 		"open_projects": projItems,
 		"size_preset":   sizePreset,
 		"analysis":      res,
@@ -450,7 +526,7 @@ func (s *serverState) handleAPIHUDProject(w http.ResponseWriter, r *http.Request
 	rawOps := append([]ParsedOp(nil), s.RawOps...)
 	s.Unlock()
 
-	res, err := AnalyzeWorkspace(resolved, rawOps)
+	res, err := AnalyzeWorkspaceForScope(resolved, rawOps, ScopeHUD)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -488,6 +564,7 @@ func (s *serverState) handleAPIHUDSize(w http.ResponseWriter, r *http.Request) {
 	s.Lock()
 	s.HUDSizePreset = payload.Size
 	s.Unlock()
+	saveHUDSizePref(payload.Size)
 
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"ok":true}`))
@@ -502,6 +579,7 @@ func (s *serverState) handleAPIHUDOpenFull(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	_ = ClearScopeHistory(ScopeWeb)
 	fullURL := fmt.Sprintf("http://%s/?token=%s", r.Host, s.Token)
 	openBrowser(fullURL)
 	w.Header().Set("Content-Type", "application/json")
@@ -521,6 +599,7 @@ func (s *serverState) handleAPIHUDDismiss(w http.ResponseWriter, r *http.Request
 	s.DismissedHash = hashClipboardText(s.Markdown)
 	s.LastHUDActive = time.Time{}
 	s.Unlock()
+	_ = ClearScopeHistory(ScopeHUD)
 
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"ok":true}`))

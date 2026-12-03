@@ -43,7 +43,14 @@ const (
 	hudMedHeight   = 240
 	hudLargeWidth  = 580
 	hudLargeHeight = 300
+
+	hudPrefsFileName  = "hud_prefs.json"
+	hudProfileDirName = "hud-profile"
 )
+
+type hudPrefs struct {
+	Size string `json:"size"`
+}
 
 type watchStateFile struct {
 	PID   int    `json:"pid"`
@@ -141,6 +148,47 @@ func hudDimensions(preset string) (width, height int) {
 	default:
 		return hudMedWidth, hudMedHeight
 	}
+}
+
+func loadHUDSizePref() string {
+	cacheDir, err := paths.CacheDir()
+	if err != nil {
+		return hudSizeMedium
+	}
+	raw, err := os.ReadFile(filepath.Join(cacheDir, hudPrefsFileName))
+	if err != nil {
+		return hudSizeMedium
+	}
+	var prefs hudPrefs
+	if err := json.Unmarshal(raw, &prefs); err != nil {
+		return hudSizeMedium
+	}
+	switch prefs.Size {
+	case hudSizeSmall, hudSizeMedium, hudSizeLarge:
+		return prefs.Size
+	default:
+		return hudSizeMedium
+	}
+}
+
+func saveHUDSizePref(size string) {
+	switch size {
+	case hudSizeSmall, hudSizeMedium, hudSizeLarge:
+	default:
+		return
+	}
+	cacheDir, err := paths.CacheDir()
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return
+	}
+	encoded, err := json.Marshal(hudPrefs{Size: size})
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(cacheDir, hudPrefsFileName), encoded, 0o600)
 }
 
 func selectMonitorRect(monitors []monitorRect, pref int) (monitorRect, bool) {
@@ -297,6 +345,8 @@ func (wc *watchCoordinator) handleClipboardUpdate() {
 		return
 	}
 
+	// Reset previous closed HUD session undo/redo.
+	_ = ClearScopeHistory(ScopeHUD)
 	hudURL := fmt.Sprintf("http://127.0.0.1:%d/hud?token=%s", wc.port, wc.state.Token)
 	launchHUDWindow(hudURL, sizePreset)
 }
@@ -320,6 +370,17 @@ func launchHUDWindow(hudURL, sizePreset string) {
 		}
 		if hasPos {
 			args = append(args, fmt.Sprintf("--window-position=%d,%d", winX, winY))
+		}
+		// Isolated profile forces Chromium to honor window-position and window-size.
+		if cacheDir, err := paths.CacheDir(); err == nil {
+			profileDir := filepath.Join(cacheDir, hudProfileDirName)
+			if mkErr := os.MkdirAll(profileDir, 0o755); mkErr == nil {
+				args = append(args,
+					"--user-data-dir="+profileDir,
+					"--no-first-run",
+					"--no-default-browser-check",
+				)
+			}
 		}
 		cmd := exec.Command(browserBin, args...)
 		if err := cmd.Start(); err == nil {
@@ -434,10 +495,11 @@ func RunWatch() error {
 		_ = os.Remove(statePath)
 	}()
 
+	_ = ClearScopeHistory(ScopeHUD)
 	state := &serverState{
 		Token:         token,
 		IsWatchMode:   true,
-		HUDSizePreset: hudSizeMedium,
+		HUDSizePreset: loadHUDSizePref(),
 		ShutdownSig:   make(chan struct{}),
 	}
 	srv := &http.Server{

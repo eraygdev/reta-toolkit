@@ -23,8 +23,8 @@ const DefaultAgentsFile = "AGENTS.md"
 // DefaultEditor names default editor URI scheme.
 const DefaultEditor = "code"
 
-// DefaultHUD enables clipboard HUD watcher.
-const DefaultHUD = "on"
+// DefaultHUD disables clipboard HUD watcher by default.
+const DefaultHUD = "off"
 
 // DefaultHUDMonitor targets primary display.
 const DefaultHUDMonitor = "0"
@@ -189,7 +189,7 @@ func printHelp() {
 	fmt.Println("  agents-template  Local prompt file copied into agents-file (default: empty)")
 	fmt.Println("  editor           Editor for clickable links (code, cursor, zed; default: code)")
 	fmt.Println("  hints            on/off (show or hide Next steps)")
-	fmt.Println("  hud              on/off (enable or disable 'reta apply --watch' HUD)")
+	fmt.Println("  hud              on/off (floating clipboard patch popup; default: off)")
 	fmt.Println("  hud-monitor      -1/0/1 (left, primary, or right monitor; default: 0)")
 	fmt.Println("  learn            on/off (print underlying make commands)")
 	fmt.Println("  search-depth     integer >= 1 (max depth for reta search)")
@@ -267,6 +267,8 @@ func Run(args []string) error {
 					valStr = fmt.Sprintf("%s(empty)%s", c.Dim, c.Reset)
 				}
 				extra = fmt.Sprintf("  %s(prompt file path; \"\" leaves blank)%s", c.Dim, c.Reset)
+			case "hud":
+				extra = fmt.Sprintf("  %s(floating clipboard patch popup)%s", c.Dim, c.Reset)
 			case "hud-monitor":
 				extra = fmt.Sprintf("  %s(-1: left, 0: primary, 1: right)%s", c.Dim, c.Reset)
 			}

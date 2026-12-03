@@ -90,6 +90,7 @@ function setBusy(busy, targetBtn, busyLabel) {
     "clipboardBtn",
     "reanalyzeBtn",
     "undoBtn",
+    "redoBtn",
     "clearInputBtn",
     "applyTierBtn",
     "applySelectedBtn",
@@ -248,7 +249,7 @@ function loadClipboard() {
       return fetchJSON("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ markdown: data.markdown }),
+        body: JSON.stringify({ markdown: data.markdown, scope: "web" }),
       }).then(function (analyzeRes) {
         appliedMap = {};
         selectedCand = {};
@@ -276,7 +277,7 @@ function loadInitialAnalysis() {
   if (isBusy) return;
   var btn = document.getElementById("reanalyzeBtn");
   setBusy(true, btn, "Analyzing...");
-  fetchJSON("/api/analyze")
+  fetchJSON("/api/analyze?scope=web")
     .then(function (data) {
       var input = document.getElementById("markdownInput");
       if (input && data.markdown) {
@@ -301,7 +302,7 @@ function reanalyze(resetState) {
   fetchJSON("/api/analyze", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ markdown: md }),
+    body: JSON.stringify({ markdown: md, scope: "web" }),
   })
     .then(function (data) {
       if (resetState) {
@@ -774,6 +775,11 @@ function updateApplyButtons() {
     undoBtn.disabled = isBusy || !analysisData || !analysisData.has_undo;
   }
 
+  var redoBtn = document.getElementById("redoBtn");
+  if (redoBtn) {
+    redoBtn.disabled = isBusy || !analysisData || !analysisData.has_redo;
+  }
+
   var selectAllCb = document.getElementById("selectAllCheckbox");
   selectAllCb.disabled = isBusy || visibleEligible === 0;
   selectAllCb.checked =
@@ -1212,7 +1218,7 @@ function sendApply(selected, triggerBtn, busyLabel) {
   fetchJSON("/api/apply", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ selected: selected }),
+    body: JSON.stringify({ selected: selected, scope: "web" }),
   })
     .then(function (res) {
       (res.applied_ids || []).forEach(function (id) {
@@ -1233,9 +1239,20 @@ function undo() {
   if (isBusy) return;
   var btn = document.getElementById("undoBtn");
   setBusy(true, btn, "Undoing...");
-  fetchJSON("/api/undo", { method: "POST" })
+  fetchJSON("/api/undo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scope: "web" }),
+  })
     .then(function (res) {
-      appliedMap = {};
+      var undone = res.undone_ids || [];
+      if (undone.length > 0) {
+        undone.forEach(function (id) {
+          delete appliedMap[id];
+        });
+      } else {
+        appliedMap = {};
+      }
       analysisData = res.analysis;
       setBusy(false);
       showToast(
@@ -1246,6 +1263,33 @@ function undo() {
     .catch(function (err) {
       setBusy(false);
       showToast("Undo failed: " + err.message, "err");
+    });
+}
+
+function redo() {
+  if (isBusy) return;
+  var btn = document.getElementById("redoBtn");
+  setBusy(true, btn, "Redoing...");
+  fetchJSON("/api/redo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scope: "web" }),
+  })
+    .then(function (res) {
+      (res.redone_ids || []).forEach(function (id) {
+        appliedMap[id] = true;
+        delete checkedMap[id];
+      });
+      analysisData = res.analysis;
+      setBusy(false);
+      showToast(
+        "Re-applied " + res.reapplied_count + " file(s) from redo history.",
+        "ok",
+      );
+    })
+    .catch(function (err) {
+      setBusy(false);
+      showToast("Redo failed: " + err.message, "err");
     });
 }
 

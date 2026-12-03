@@ -3,23 +3,38 @@ package apply
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/eraygdev/reta-toolkit/internal/config"
 	"github.com/eraygdev/reta-toolkit/internal/fsutil"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
+	"github.com/eraygdev/reta-toolkit/internal/retasign"
 )
 
 const (
-	undoSubDir       = "undo"
-	latestUndoDir    = "latest"
-	undoManifestFile = "manifest.txt"
-	tokenByteLength  = 16
+	// ScopeWeb isolates Web UI undo/redo history.
+	ScopeWeb = "web"
+	// ScopeHUD isolates HUD undo/redo history.
+	ScopeHUD = "hud"
+	// ScopeGlobal tracks global CLI undo/redo history.
+	ScopeGlobal = "global"
+
+	undoSubDir      = "undo"
+	undoStepsDir    = "steps"
+	undoBeforeDir   = "before"
+	undoAfterDir    = "after"
+	undoStateFile   = "state.json"
+	undoMetaFile    = "meta.json"
+	maxUndoSteps    = 20
+	tokenByteLength = 16
+	stepTokenBytes  = 4
 )
 
 var protectedPaths = map[string]bool{
@@ -29,6 +44,33 @@ var protectedPaths = map[string]bool{
 	".git":      true,
 }
 
+type undoScopeIndex struct {
+	Undo []string `json:"undo"`
+	Redo []string `json:"redo"`
+}
+
+type undoFileRecord struct {
+	RelPosix    string `json:"rel_posix"`
+	BeforeExist bool   `json:"before_exist"`
+	AfterExist  bool   `json:"after_exist"`
+}
+
+type undoStepMeta struct {
+	ID         string           `json:"id"`
+	Root       string           `json:"root"`
+	AppliedIDs []string         `json:"applied_ids"`
+	Files      []undoFileRecord `json:"files"`
+}
+
+type undoFileSnapshot struct {
+	AbsPath     string
+	RelPosix    string
+	BeforeExist bool
+	BeforeBytes []byte
+	AfterExist  bool
+	AfterBytes  []byte
+}
+
 // GenerateSessionToken creates session token.
 func GenerateSessionToken() (string, error) {
 	b := make([]byte, tokenByteLength)
@@ -36,6 +78,21 @@ func GenerateSessionToken() (string, error) {
 		return "", fmt.Errorf("generating session token: %w", err)
 	}
 	return hex.EncodeToString(b), nil
+}
+
+func generateStepID() string {
+	b := make([]byte, stepTokenBytes)
+	_, _ = rand.Read(b)
+	return fmt.Sprintf("%d-%s", time.Now().UnixNano(), hex.EncodeToString(b))
+}
+
+func normalizeScope(scope string) string {
+	switch scope {
+	case ScopeHUD, ScopeGlobal:
+		return scope
+	default:
+		return ScopeWeb
+	}
 }
 
 func resolveExistingAncestor(absPath string) (string, error) {
@@ -99,22 +156,69 @@ func resolveSafeProjectPath(root, rawPath string) (abs string, rel string, err e
 	return resolvedTarget, relPosix, nil
 }
 
-func hasUndoSnapshot() bool {
+func scopeDirPath(scope string) (string, error) {
 	cacheDir, err := paths.CacheDir()
 	if err != nil {
-		return false
+		return "", err
 	}
-	manifestPath := filepath.Join(cacheDir, undoSubDir, latestUndoDir, undoManifestFile)
-	info, err := os.Stat(manifestPath)
-	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+	return filepath.Join(cacheDir, undoSubDir, normalizeScope(scope)), nil
 }
 
-// AnalyzeWorkspace analyzes parsed edits.
+func loadScopeIndex(scopeDir string) undoScopeIndex {
+	var idx undoScopeIndex
+	raw, err := os.ReadFile(filepath.Join(scopeDir, undoStateFile))
+	if err != nil {
+		return idx
+	}
+	_ = json.Unmarshal(raw, &idx)
+	return idx
+}
+
+func saveScopeIndex(scopeDir string, idx undoScopeIndex) error {
+	if err := os.MkdirAll(scopeDir, 0o755); err != nil {
+		return fmt.Errorf("creating undo scope dir: %w", err)
+	}
+	encoded, err := json.Marshal(idx)
+	if err != nil {
+		return fmt.Errorf("encoding undo state: %w", err)
+	}
+	return os.WriteFile(filepath.Join(scopeDir, undoStateFile), encoded, 0o600)
+}
+
+// ClearScopeHistory removes undo/redo history for a scope.
+func ClearScopeHistory(scope string) error {
+	scopeDir, err := scopeDirPath(scope)
+	if err != nil {
+		return err
+	}
+	if rmErr := os.RemoveAll(scopeDir); rmErr != nil {
+		return fmt.Errorf("clearing %s undo cache: %w", scope, rmErr)
+	}
+	return nil
+}
+
+func scopeUndoRedoFlags(scope string) (hasUndo, hasRedo bool) {
+	scopeDir, err := scopeDirPath(scope)
+	if err != nil {
+		return false, false
+	}
+	idx := loadScopeIndex(scopeDir)
+	return len(idx.Undo) > 0, len(idx.Redo) > 0
+}
+
+// AnalyzeWorkspace analyzes parsed edits using global undo state.
 func AnalyzeWorkspace(root string, rawOps []ParsedOp) (AnalyzeResult, error) {
+	return AnalyzeWorkspaceForScope(root, rawOps, ScopeGlobal)
+}
+
+// AnalyzeWorkspaceForScope analyzes parsed edits for a specific undo/redo scope.
+func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (AnalyzeResult, error) {
+	hasUndo, hasRedo := scopeUndoRedoFlags(scope)
 	res := AnalyzeResult{
 		Root:    root,
 		Editor:  config.Editor(),
-		HasUndo: hasUndoSnapshot(),
+		HasUndo: hasUndo,
+		HasRedo: hasRedo,
 	}
 
 	virtualFiles := make(map[string]string)
@@ -287,9 +391,15 @@ func AnalyzeWorkspace(root string, rawOps []ParsedOp) (AnalyzeResult, error) {
 	return res, nil
 }
 
-// ApplySelected applies confirmed edits.
+// ApplySelected applies confirmed edits under web and global undo scopes.
 func ApplySelected(root string, rawOps []ParsedOp, selectedIDs map[string]int) (appliedIDs []string, err error) {
-	analysis, err := AnalyzeWorkspace(root, rawOps)
+	return ApplySelectedWithScope(root, rawOps, selectedIDs, ScopeWeb)
+}
+
+// ApplySelectedWithScope applies confirmed edits and records undo history in scope and global.
+func ApplySelectedWithScope(root string, rawOps []ParsedOp, selectedIDs map[string]int, scope string) (appliedIDs []string, err error) {
+	normScope := normalizeScope(scope)
+	analysis, err := AnalyzeWorkspaceForScope(root, rawOps, normScope)
 	if err != nil {
 		return nil, fmt.Errorf("analyzing workspace: %w", err)
 	}
@@ -313,8 +423,9 @@ func ApplySelected(root string, rawOps []ParsedOp, selectedIDs map[string]int) (
 		return nil, nil
 	}
 
-	if err := createUndoSnapshot(root, affectedPaths); err != nil {
-		return nil, fmt.Errorf("saving undo backup: %w", err)
+	snapshots, err := captureBeforeSnapshots(root, affectedPaths)
+	if err != nil {
+		return nil, fmt.Errorf("capturing undo snapshot: %w", err)
 	}
 
 	fileGroups := make(map[string][]AnalyzedOp)
@@ -335,6 +446,21 @@ func ApplySelected(root string, rawOps []ParsedOp, selectedIDs map[string]int) (
 			appliedIDs = append(appliedIDs, op.ID)
 		}
 	}
+
+	if capErr := captureAfterSnapshots(snapshots); capErr != nil {
+		return appliedIDs, fmt.Errorf("capturing redo snapshot: %w", capErr)
+	}
+
+	stepID := generateStepID()
+	if normScope != ScopeGlobal {
+		if err := recordStepInScope(normScope, root, stepID, appliedIDs, snapshots); err != nil {
+			return appliedIDs, fmt.Errorf("saving %s undo history: %w", normScope, err)
+		}
+	}
+	if err := recordStepInScope(ScopeGlobal, root, stepID, appliedIDs, snapshots); err != nil {
+		return appliedIDs, fmt.Errorf("saving global undo history: %w", err)
+	}
+
 	return appliedIDs, nil
 }
 
@@ -408,91 +534,166 @@ func applyFileOps(absPath string, ops []AnalyzedOp) error {
 	return os.WriteFile(absPath, []byte(content), 0o644)
 }
 
-func createUndoSnapshot(root string, affected map[string]bool) error {
-	cacheDir, err := paths.CacheDir()
-	if err != nil {
-		return err
-	}
-	undoDir := filepath.Join(cacheDir, undoSubDir, latestUndoDir)
-	_ = os.RemoveAll(undoDir)
-	if err := os.MkdirAll(undoDir, 0o755); err != nil {
-		return err
-	}
-
-	var manifest strings.Builder
+func captureBeforeSnapshots(root string, affected map[string]bool) ([]*undoFileSnapshot, error) {
+	resolvedRoot := paths.ResolveAbs(root)
+	var snaps []*undoFileSnapshot
 	for abs := range affected {
-		rel, err := filepath.Rel(root, abs)
+		rel, err := filepath.Rel(resolvedRoot, abs)
 		if err != nil {
 			continue
 		}
 		relPosix := filepath.ToSlash(rel)
+		snap := &undoFileSnapshot{
+			AbsPath:  abs,
+			RelPosix: relPosix,
+		}
 		data, err := os.ReadFile(abs)
-		if err != nil {
-			if os.IsNotExist(err) {
-				fmt.Fprintf(&manifest, "NEW\t%s\n", relPosix)
-			}
-			continue
+		if err == nil {
+			snap.BeforeExist = true
+			snap.BeforeBytes = data
+		} else if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("reading %s: %w", relPosix, err)
 		}
-		bakPath := filepath.Join(undoDir, rel)
-		if err := os.MkdirAll(filepath.Dir(bakPath), 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(bakPath, data, 0o644); err != nil {
-			return err
-		}
-		fmt.Fprintf(&manifest, "MOD\t%s\n", relPosix)
+		snaps = append(snaps, snap)
 	}
-	return os.WriteFile(filepath.Join(undoDir, undoManifestFile), []byte(manifest.String()), 0o644)
+	sort.Slice(snaps, func(i, j int) bool {
+		return snaps[i].RelPosix < snaps[j].RelPosix
+	})
+	return snaps, nil
 }
 
-// UndoLatest reverts latest apply.
-func UndoLatest(root string) (restoredCount int, err error) {
-	cacheDir, err := paths.CacheDir()
-	if err != nil {
-		return 0, err
-	}
-	undoDir := filepath.Join(cacheDir, undoSubDir, latestUndoDir)
-	manifestData, err := os.ReadFile(filepath.Join(undoDir, undoManifestFile))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, fmt.Errorf("no undo history found")
+func captureAfterSnapshots(snaps []*undoFileSnapshot) error {
+	for _, snap := range snaps {
+		data, err := os.ReadFile(snap.AbsPath)
+		if err == nil {
+			snap.AfterExist = true
+			snap.AfterBytes = data
+		} else if os.IsNotExist(err) {
+			snap.AfterExist = false
+			snap.AfterBytes = nil
+		} else {
+			return fmt.Errorf("reading %s: %w", snap.RelPosix, err)
 		}
-		return 0, err
+	}
+	return nil
+}
+
+func writeSnapshotFile(baseDir, relPosix string, data []byte) error {
+	dst := filepath.Join(baseDir, filepath.FromSlash(relPosix))
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, 0o644)
+}
+
+func recordStepInScope(scope, root, stepID string, appliedIDs []string, snaps []*undoFileSnapshot) error {
+	scopeDir, err := scopeDirPath(scope)
+	if err != nil {
+		return err
+	}
+	idx := loadScopeIndex(scopeDir)
+
+	// New apply invalidates redo branch.
+	for _, redoID := range idx.Redo {
+		_ = os.RemoveAll(filepath.Join(scopeDir, undoStepsDir, redoID))
+	}
+	idx.Redo = nil
+
+	stepDir := filepath.Join(scopeDir, undoStepsDir, stepID)
+	beforeRoot := filepath.Join(stepDir, undoBeforeDir)
+	afterRoot := filepath.Join(stepDir, undoAfterDir)
+
+	records := make([]undoFileRecord, 0, len(snaps))
+	for _, snap := range snaps {
+		if snap.BeforeExist {
+			if err := writeSnapshotFile(beforeRoot, snap.RelPosix, snap.BeforeBytes); err != nil {
+				return err
+			}
+		}
+		if snap.AfterExist {
+			if err := writeSnapshotFile(afterRoot, snap.RelPosix, snap.AfterBytes); err != nil {
+				return err
+			}
+		}
+		records = append(records, undoFileRecord{
+			RelPosix:    snap.RelPosix,
+			BeforeExist: snap.BeforeExist,
+			AfterExist:  snap.AfterExist,
+		})
 	}
 
+	meta := undoStepMeta{
+		ID:         stepID,
+		Root:       paths.ResolveAbs(root),
+		AppliedIDs: append([]string(nil), appliedIDs...),
+		Files:      records,
+	}
+	if err := os.MkdirAll(stepDir, 0o755); err != nil {
+		return err
+	}
+	metaBytes, err := json.Marshal(meta)
+	if err != nil {
+		return fmt.Errorf("encoding undo step metadata: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(stepDir, undoMetaFile), metaBytes, 0o600); err != nil {
+		return err
+	}
+
+	idx.Undo = append(idx.Undo, stepID)
+	for len(idx.Undo) > maxUndoSteps {
+		oldest := idx.Undo[0]
+		idx.Undo = idx.Undo[1:]
+		_ = os.RemoveAll(filepath.Join(scopeDir, undoStepsDir, oldest))
+	}
+
+	return saveScopeIndex(scopeDir, idx)
+}
+
+func resolveRestoreRoot(metaRoot, fallbackRoot string) string {
+	if metaRoot != "" && retasign.ReadSignatureID(metaRoot) != "" {
+		return metaRoot
+	}
+	return fallbackRoot
+}
+
+func restoreStepSnapshots(stepDir, targetRoot string, files []undoFileRecord, isUndo bool) (int, error) {
 	var errs []error
-	lines := strings.Split(strings.TrimSpace(string(manifestData)), "\n")
-	for _, ln := range lines {
-		fields := strings.SplitN(ln, "\t", 2)
-		if len(fields) != 2 {
-			continue
-		}
-		status, relPosix := fields[0], fields[1]
-		targetAbs, _, pathErr := resolveSafeProjectPath(root, relPosix)
+	restoredCount := 0
+	for _, rec := range files {
+		targetAbs, _, pathErr := resolveSafeProjectPath(targetRoot, rec.RelPosix)
 		if pathErr != nil {
 			errs = append(errs, pathErr)
 			continue
 		}
-		if status == "NEW" {
+
+		shouldExist := rec.AfterExist
+		subDir := undoAfterDir
+		if isUndo {
+			shouldExist = rec.BeforeExist
+			subDir = undoBeforeDir
+		}
+
+		if !shouldExist {
 			if rmErr := os.Remove(targetAbs); rmErr != nil && !os.IsNotExist(rmErr) {
-				errs = append(errs, fmt.Errorf("removing %s: %w", relPosix, rmErr))
+				errs = append(errs, fmt.Errorf("removing %s: %w", rec.RelPosix, rmErr))
 				continue
 			}
 			restoredCount++
 			continue
 		}
-		bakPath := filepath.Join(undoDir, filepath.FromSlash(relPosix))
-		data, readErr := os.ReadFile(bakPath)
+
+		srcPath := filepath.Join(stepDir, subDir, filepath.FromSlash(rec.RelPosix))
+		data, readErr := os.ReadFile(srcPath)
 		if readErr != nil {
-			errs = append(errs, fmt.Errorf("reading backup %s: %w", relPosix, readErr))
+			errs = append(errs, fmt.Errorf("reading snapshot %s: %w", rec.RelPosix, readErr))
 			continue
 		}
 		if mkErr := os.MkdirAll(filepath.Dir(targetAbs), 0o755); mkErr != nil {
-			errs = append(errs, fmt.Errorf("creating dir for %s: %w", relPosix, mkErr))
+			errs = append(errs, fmt.Errorf("creating dir for %s: %w", rec.RelPosix, mkErr))
 			continue
 		}
 		if wErr := os.WriteFile(targetAbs, data, 0o644); wErr != nil {
-			errs = append(errs, fmt.Errorf("restoring %s: %w", relPosix, wErr))
+			errs = append(errs, fmt.Errorf("writing %s: %w", rec.RelPosix, wErr))
 			continue
 		}
 		restoredCount++
@@ -500,8 +701,105 @@ func UndoLatest(root string) (restoredCount int, err error) {
 	if len(errs) > 0 {
 		return restoredCount, errors.Join(errs...)
 	}
-	if rmErr := os.RemoveAll(undoDir); rmErr != nil {
-		return restoredCount, fmt.Errorf("clearing undo cache: %w", rmErr)
-	}
 	return restoredCount, nil
+}
+
+func moveTopStepInScope(scope, stepID string, toRedo bool) {
+	scopeDir, err := scopeDirPath(scope)
+	if err != nil {
+		return
+	}
+	idx := loadScopeIndex(scopeDir)
+	if toRedo {
+		if len(idx.Undo) > 0 && idx.Undo[len(idx.Undo)-1] == stepID {
+			idx.Undo = idx.Undo[:len(idx.Undo)-1]
+			idx.Redo = append(idx.Redo, stepID)
+			_ = saveScopeIndex(scopeDir, idx)
+		}
+		return
+	}
+	if len(idx.Redo) > 0 && idx.Redo[len(idx.Redo)-1] == stepID {
+		idx.Redo = idx.Redo[:len(idx.Redo)-1]
+		idx.Undo = append(idx.Undo, stepID)
+		_ = saveScopeIndex(scopeDir, idx)
+	}
+}
+
+func transitionScopeStep(scope, fallbackRoot string, isUndo bool) (count int, stepIDs []string, err error) {
+	normScope := normalizeScope(scope)
+	scopeDir, err := scopeDirPath(normScope)
+	if err != nil {
+		return 0, nil, err
+	}
+	idx := loadScopeIndex(scopeDir)
+
+	var targetID string
+	if isUndo {
+		if len(idx.Undo) == 0 {
+			return 0, nil, fmt.Errorf("no undo history found")
+		}
+		targetID = idx.Undo[len(idx.Undo)-1]
+	} else {
+		if len(idx.Redo) == 0 {
+			return 0, nil, fmt.Errorf("no redo history found")
+		}
+		targetID = idx.Redo[len(idx.Redo)-1]
+	}
+
+	stepDir := filepath.Join(scopeDir, undoStepsDir, targetID)
+	metaBytes, err := os.ReadFile(filepath.Join(stepDir, undoMetaFile))
+	if err != nil {
+		return 0, nil, fmt.Errorf("reading undo metadata: %w", err)
+	}
+	var meta undoStepMeta
+	if err := json.Unmarshal(metaBytes, &meta); err != nil {
+		return 0, nil, fmt.Errorf("parsing undo metadata: %w", err)
+	}
+
+	targetRoot := resolveRestoreRoot(meta.Root, fallbackRoot)
+	count, restoreErr := restoreStepSnapshots(stepDir, targetRoot, meta.Files, isUndo)
+	if restoreErr != nil {
+		return count, nil, restoreErr
+	}
+
+	if isUndo {
+		idx.Undo = idx.Undo[:len(idx.Undo)-1]
+		idx.Redo = append(idx.Redo, targetID)
+	} else {
+		idx.Redo = idx.Redo[:len(idx.Redo)-1]
+		idx.Undo = append(idx.Undo, targetID)
+	}
+	if err := saveScopeIndex(scopeDir, idx); err != nil {
+		return count, meta.AppliedIDs, err
+	}
+
+	if normScope == ScopeGlobal {
+		moveTopStepInScope(ScopeWeb, targetID, isUndo)
+		moveTopStepInScope(ScopeHUD, targetID, isUndo)
+	} else {
+		moveTopStepInScope(ScopeGlobal, targetID, isUndo)
+	}
+	return count, meta.AppliedIDs, nil
+}
+
+// UndoScope reverts latest step in the given scope.
+func UndoScope(scope, fallbackRoot string) (restoredCount int, undoneIDs []string, err error) {
+	return transitionScopeStep(scope, fallbackRoot, true)
+}
+
+// RedoScope reapplies latest undone step in the given scope.
+func RedoScope(scope, fallbackRoot string) (reappliedCount int, redoneIDs []string, err error) {
+	return transitionScopeStep(scope, fallbackRoot, false)
+}
+
+// UndoLatest reverts latest global apply step.
+func UndoLatest(root string) (restoredCount int, err error) {
+	count, _, err := UndoScope(ScopeGlobal, root)
+	return count, err
+}
+
+// RedoLatest reapplies latest globally undone step.
+func RedoLatest(root string) (reappliedCount int, err error) {
+	count, _, err := RedoScope(ScopeGlobal, root)
+	return count, err
 }

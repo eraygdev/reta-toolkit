@@ -134,11 +134,45 @@ body.hud-body {
   font-weight: 700;
 }
 
+.hud-timer-track {
+  height: 2px;
+  width: 100%;
+  background: rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.hud-timer-fill {
+  height: 100%;
+  width: 100%;
+  background: var(--blue);
+  transform-origin: left center;
+}
+
+.hud-timer-fill.is-running {
+  animation: hudTimerShrink 5s linear forwards;
+}
+
+@keyframes hudTimerShrink {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
 .hud-status-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.hud-status-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .hud-status-text {

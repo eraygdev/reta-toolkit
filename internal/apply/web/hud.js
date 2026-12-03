@@ -1,4 +1,6 @@
 var HUD_POLL_MS = 1000;
+var HUD_AUTO_DISMISS_MS = 5000;
+var HUD_INTERACTION_GRACE_MS = 200;
 var HUD_STORAGE_SIZE_KEY = "reta_hud_size";
 var HUD_DIMENSIONS = {
   sm: { width: 360, height: 195 },
@@ -11,8 +13,13 @@ var hudAnalysis = null;
 var hudOpenProjects = [];
 var hudTiers = { green: true, yellow: false, red: false };
 var hudAppliedMap = {};
+var hudMarkdownHash = "";
 var hudBusy = false;
 var pendingForceTargets = null;
+var autoDismissTimer = null;
+var isAutoDismissCanceled = false;
+var isDismissed = false;
+var hudOpenedAt = 0;
 
 function hudFetch(url, opts) {
   opts = opts || {};
@@ -190,24 +197,30 @@ function renderHUD() {
     (counts.blue > 0 ? " · " + counts.blue + " already" : "");
   document.getElementById("hudStatusText").textContent = status;
 
+  var showHistoryControls = !!(hudAnalysis.has_undo || hudAnalysis.has_redo);
   var undoBtn = document.getElementById("hudUndoBtn");
-  undoBtn.classList.toggle("is-hidden", !hudAnalysis.has_undo);
-  undoBtn.disabled = hudBusy;
+  undoBtn.classList.toggle("is-hidden", !showHistoryControls);
+  undoBtn.disabled = hudBusy || !hudAnalysis.has_undo;
+
+  var redoBtn = document.getElementById("hudRedoBtn");
+  redoBtn.classList.toggle("is-hidden", !showHistoryControls);
+  redoBtn.disabled = hudBusy || !hudAnalysis.has_redo;
 }
 
 function loadHUDState(isInitial) {
   hudFetch("/api/hud/state")
     .then(function (data) {
       var prevRoot = hudAnalysis ? hudAnalysis.root : "";
-      var prevTotal = hudAnalysis ? hudAnalysis.operations.length : -1;
+      var prevHash = hudMarkdownHash;
       hudOpenProjects = data.open_projects || [];
+      hudMarkdownHash = data.markdown_hash || "";
       hudAnalysis = data.analysis;
 
       if (
         prevRoot &&
         hudAnalysis &&
         (prevRoot !== hudAnalysis.root ||
-          prevTotal !== hudAnalysis.operations.length)
+          (prevHash && hudMarkdownHash && prevHash !== hudMarkdownHash))
       ) {
         hudAppliedMap = {};
         hideHUDToast();
@@ -355,7 +368,7 @@ function executeHUDApply(selected) {
   hudFetch("/api/apply", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ selected: selected }),
+    body: JSON.stringify({ selected: selected, scope: "hud" }),
   })
     .then(function (res) {
       (res.applied_ids || []).forEach(function (id) {
@@ -377,9 +390,20 @@ function undoHUD() {
   if (hudBusy) return;
   hudBusy = true;
   renderHUD();
-  hudFetch("/api/undo", { method: "POST" })
+  hudFetch("/api/undo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scope: "hud" }),
+  })
     .then(function (res) {
-      hudAppliedMap = {};
+      var undone = res.undone_ids || [];
+      if (undone.length > 0) {
+        undone.forEach(function (id) {
+          delete hudAppliedMap[id];
+        });
+      } else {
+        hudAppliedMap = {};
+      }
       hudAnalysis = res.analysis;
       hudBusy = false;
       renderHUD();
@@ -392,17 +416,89 @@ function undoHUD() {
     });
 }
 
+function redoHUD() {
+  if (hudBusy) return;
+  hudBusy = true;
+  renderHUD();
+  hudFetch("/api/redo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scope: "hud" }),
+  })
+    .then(function (res) {
+      (res.redone_ids || []).forEach(function (id) {
+        hudAppliedMap[id] = true;
+      });
+      hudAnalysis = res.analysis;
+      hudBusy = false;
+      renderHUD();
+      showHUDToast("Re-applied " + res.reapplied_count + " file(s).", "ok");
+    })
+    .catch(function (err) {
+      hudBusy = false;
+      renderHUD();
+      showHUDToast("Redo failed: " + err.message, "err");
+    });
+}
+
 function openFullUI() {
   hudFetch("/api/hud/open-full", { method: "POST" }).catch(function () {});
 }
 
 function dismissHUD() {
+  if (isDismissed) {
+    window.close();
+    return;
+  }
+  isDismissed = true;
+  cancelAutoDismiss();
   hudFetch("/api/hud/dismiss", { method: "POST" })
     .catch(function () {})
     .finally(function () {
       window.close();
     });
 }
+
+function cancelAutoDismiss() {
+  if (isAutoDismissCanceled) return;
+  isAutoDismissCanceled = true;
+  if (autoDismissTimer) {
+    clearTimeout(autoDismissTimer);
+    autoDismissTimer = null;
+  }
+  var track = document.getElementById("hudTimerTrack");
+  if (track) {
+    track.classList.add("is-hidden");
+  }
+}
+
+function startAutoDismissTimer() {
+  hudOpenedAt = Date.now();
+  var fill = document.getElementById("hudTimerFill");
+  if (fill) {
+    fill.classList.add("is-running");
+  }
+  autoDismissTimer = setTimeout(function () {
+    dismissHUD();
+  }, HUD_AUTO_DISMISS_MS);
+}
+
+function onHUDInteraction(event) {
+  if (isAutoDismissCanceled) return;
+  if (
+    (event.type === "mousemove" || event.type === "mouseenter") &&
+    Date.now() - hudOpenedAt < HUD_INTERACTION_GRACE_MS
+  ) {
+    return;
+  }
+  cancelAutoDismiss();
+}
+
+["pointerdown", "mousedown", "keydown", "wheel", "focusin", "change", "mouseenter", "mousemove"].forEach(
+  function (evtName) {
+    document.addEventListener(evtName, onHUDInteraction, { passive: true });
+  },
+);
 
 document.addEventListener("keydown", function (e) {
   if (e.key === "Escape") {
@@ -415,7 +511,18 @@ document.addEventListener("keydown", function (e) {
   }
 });
 
+window.addEventListener("pagehide", function () {
+  if (isDismissed || !token || !navigator.sendBeacon) {
+    return;
+  }
+  isDismissed = true;
+  navigator.sendBeacon(
+    "/api/hud/dismiss?token=" + encodeURIComponent(token),
+  );
+});
+
 window.addEventListener("DOMContentLoaded", function () {
+  startAutoDismissTimer();
   loadHUDState(true);
   setInterval(function () {
     loadHUDState(false);
