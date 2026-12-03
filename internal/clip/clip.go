@@ -50,6 +50,7 @@ var reservedNames = map[string]bool{
 	"show":    true,
 	"get":     true,
 	"desc":    true,
+	"order":   true,
 	"rm":      true,
 	"remove":  true,
 	"delete":  true,
@@ -82,6 +83,7 @@ type PromptEntry struct {
 	Kind  string `json:"kind"`
 	Value string `json:"value"`
 	Desc  string `json:"desc,omitempty"`
+	Order int    `json:"order,omitempty"`
 }
 
 type promptStore struct {
@@ -96,7 +98,9 @@ type setOptions struct {
 	useStdin bool
 	desc     string
 	hasDesc  bool
-	descOnly bool
+	order    int
+	hasOrder bool
+	metaOnly bool
 }
 
 func printHelp() {
@@ -113,6 +117,8 @@ func printHelp() {
 	fmt.Println("  reta c set <name> --stdin      Read multi-line prompt from stdin (or use '-' as text)")
 	fmt.Println("  reta c desc                    List prompts showing only names and descriptions")
 	fmt.Println("  reta c desc <name> [TEXT]      View, set, or clear (\"\") a prompt description")
+	fmt.Println("  reta c order                   List prompts showing display priority numbers")
+	fmt.Println("  reta c order <name> [N]        View, set (>=1), or clear (0/\"\") prompt order")
 	fmt.Println("  reta c list [-v]               List saved prompts (-v shows types and paths)")
 	fmt.Println("  reta c show <name>             Print prompt content to stdout without copying")
 	fmt.Println("  reta c rm <name>               Delete a saved prompt")
@@ -124,6 +130,7 @@ func printHelp() {
 	fmt.Println("Options:")
 	fmt.Println("  -f, --file PATH   Read content from file path")
 	fmt.Println("  -d, --desc TEXT   Optional short description (with set)")
+	fmt.Println("  -o, --order N     Display priority >= 1, or 0/\"\" to clear (with set)")
 	fmt.Println("  -t, --text        Copy text content instead of file object (with export)")
 	fmt.Println("  -v, --verbose     Show types and file paths/previews beneath descriptions")
 	fmt.Println("      --stdin       Read prompt text from standard input")
@@ -237,8 +244,31 @@ func sortedNames(store promptStore) []string {
 	for name := range store.Prompts {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	sort.Slice(names, func(i, j int) bool {
+		oi := store.Prompts[names[i]].Order
+		oj := store.Prompts[names[j]].Order
+		// Ordered prompts precede unordered ones.
+		if (oi > 0) != (oj > 0) {
+			return oi > 0
+		}
+		if oi != oj {
+			return oi < oj
+		}
+		return names[i] < names[j]
+	})
 	return names
+}
+
+func parseOrderValue(raw string) (int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "0" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("invalid order '%s' (must be integer >= 1, or 0/\"\" to clear)", raw)
+	}
+	return n, nil
 }
 
 func truncateRunes(text string, maxRunes int) string {
@@ -296,11 +326,13 @@ func parseSetArgs(args []string) (setOptions, bool, error) {
 	parser := cli.NewParser()
 	var fileFlag string
 	var descFlag string
+	var orderFlag string
 	var useStdin bool
 	var showHelp bool
 
 	parser.String(&fileFlag, "file", "f")
 	parser.String(&descFlag, "desc", "d")
+	parser.String(&orderFlag, "order", "o")
 	parser.Bool(&useStdin, "stdin", "")
 	parser.Bool(&showHelp, "help", "h")
 
@@ -358,6 +390,15 @@ func parseSetArgs(args []string) (setOptions, bool, error) {
 
 	hasDesc := hasStringFlag(args, "desc", "d")
 	cleanDesc := normalizeSingleLine(descFlag)
+	hasOrder := hasStringFlag(args, "order", "o")
+	orderVal := 0
+	if hasOrder {
+		parsedOrder, orderErr := parseOrderValue(orderFlag)
+		if orderErr != nil {
+			return setOptions{}, false, cli.Exit(2, "%s", orderErr.Error())
+		}
+		orderVal = parsedOrder
+	}
 
 	if hasFile {
 		expanded := paths.ExpandTilde(fileFlag)
@@ -368,7 +409,7 @@ func parseSetArgs(args []string) (setOptions, bool, error) {
 		if info, statErr := os.Stat(absPath); statErr == nil && info.IsDir() {
 			return setOptions{}, false, cli.Exit(2, "invalid path '%s' (path is a directory)", fileFlag)
 		}
-		return setOptions{name: name, kind: KindFile, filePath: absPath, desc: cleanDesc, hasDesc: hasDesc}, false, nil
+		return setOptions{name: name, kind: KindFile, filePath: absPath, desc: cleanDesc, hasDesc: hasDesc, order: orderVal, hasOrder: hasOrder}, false, nil
 	}
 
 	if useStdin {
@@ -380,12 +421,12 @@ func parseSetArgs(args []string) (setOptions, bool, error) {
 		if value == "" {
 			return setOptions{}, false, cli.Exit(2, "stdin prompt text is empty")
 		}
-		return setOptions{name: name, kind: KindText, value: value, desc: cleanDesc, hasDesc: hasDesc}, false, nil
+		return setOptions{name: name, kind: KindText, value: value, desc: cleanDesc, hasDesc: hasDesc, order: orderVal, hasOrder: hasOrder}, false, nil
 	}
 
 	if !hasInlineEqual && !hasExtraText {
-		if hasDesc {
-			return setOptions{name: name, desc: cleanDesc, hasDesc: true, descOnly: true}, false, nil
+		if hasDesc || hasOrder {
+			return setOptions{name: name, desc: cleanDesc, hasDesc: hasDesc, order: orderVal, hasOrder: hasOrder, metaOnly: true}, false, nil
 		}
 		return setOptions{}, false, cli.Exit(2, "prompt text cannot be empty (use --file or --stdin)")
 	}
@@ -397,7 +438,7 @@ func parseSetArgs(args []string) (setOptions, bool, error) {
 	if value == "" {
 		return setOptions{}, false, cli.Exit(2, "prompt text cannot be empty (use --file or --stdin)")
 	}
-	return setOptions{name: name, kind: KindText, value: value, desc: cleanDesc, hasDesc: hasDesc}, false, nil
+	return setOptions{name: name, kind: KindText, value: value, desc: cleanDesc, hasDesc: hasDesc, order: orderVal, hasOrder: hasOrder}, false, nil
 }
 
 func runSet(args []string) error {
@@ -416,19 +457,33 @@ func runSet(args []string) error {
 	}
 
 	prev, didExist := store.Prompts[opts.name]
-	if opts.descOnly {
+	if opts.metaOnly {
 		if !didExist {
 			return cli.Exit(1, "prompt '%s' not found (provide prompt text, --file, or --stdin to create it)", opts.name)
 		}
-		prev.Desc = opts.desc
+		if opts.hasDesc {
+			prev.Desc = opts.desc
+		}
+		if opts.hasOrder {
+			prev.Order = opts.order
+		}
 		store.Prompts[opts.name] = prev
 		if saveErr := saveStore(store); saveErr != nil {
 			return cli.Wrap(1, saveErr, "saving prompt %q", opts.name)
 		}
-		if opts.desc == "" {
-			ui.StatusOK(os.Stdout, fmt.Sprintf("cleared description for '%s'", opts.name))
-		} else {
-			ui.StatusOK(os.Stdout, fmt.Sprintf("updated description for '%s'", opts.name))
+		if opts.hasDesc {
+			if opts.desc == "" {
+				ui.StatusOK(os.Stdout, fmt.Sprintf("cleared description for '%s'", opts.name))
+			} else {
+				ui.StatusOK(os.Stdout, fmt.Sprintf("updated description for '%s'", opts.name))
+			}
+		}
+		if opts.hasOrder {
+			if opts.order == 0 {
+				ui.StatusOK(os.Stdout, fmt.Sprintf("cleared order for '%s'", opts.name))
+			} else {
+				ui.StatusOK(os.Stdout, fmt.Sprintf("set order for '%s' to %d", opts.name, opts.order))
+			}
 		}
 		return nil
 	}
@@ -436,13 +491,17 @@ func runSet(args []string) error {
 	if opts.hasDesc {
 		desc = opts.desc
 	}
+	order := prev.Order
+	if opts.hasOrder {
+		order = opts.order
+	}
 	verb := "saved"
 	if didExist {
 		verb = "updated"
 	}
 
 	if opts.kind == KindFile {
-		store.Prompts[opts.name] = PromptEntry{Kind: KindFile, Value: opts.filePath, Desc: desc}
+		store.Prompts[opts.name] = PromptEntry{Kind: KindFile, Value: opts.filePath, Desc: desc, Order: order}
 		if saveErr := saveStore(store); saveErr != nil {
 			return cli.Wrap(1, saveErr, "saving prompt %q", opts.name)
 		}
@@ -451,7 +510,7 @@ func runSet(args []string) error {
 			ui.StatusWarn(os.Stdout, fmt.Sprintf("File not found yet: %s", opts.filePath))
 		}
 	} else {
-		store.Prompts[opts.name] = PromptEntry{Kind: KindText, Value: opts.value, Desc: desc}
+		store.Prompts[opts.name] = PromptEntry{Kind: KindText, Value: opts.value, Desc: desc, Order: order}
 		if saveErr := saveStore(store); saveErr != nil {
 			return cli.Wrap(1, saveErr, "saving prompt %q", opts.name)
 		}
@@ -512,6 +571,9 @@ func printPromptTable(store promptStore, isNumbered, isVerbose bool) {
 			tag := "text"
 			if entry.Kind == KindFile {
 				tag = "file"
+			}
+			if entry.Order > 0 {
+				tag = fmt.Sprintf("%s #%d", tag, entry.Order)
 			}
 			detail := fmt.Sprintf("[%s] %s", tag, formatPreview(entry))
 			fittedDetail := fitFieldToTerminal(detail, detailIndent, termW)
@@ -611,6 +673,102 @@ func runDesc(args []string) error {
 		ui.StatusOK(os.Stdout, fmt.Sprintf("cleared description for '%s'", name))
 	} else {
 		ui.StatusOK(os.Stdout, fmt.Sprintf("updated description for '%s'", name))
+	}
+	return nil
+}
+
+func listPromptOrders(store promptStore) {
+	palette := ui.Colors()
+	if len(store.Prompts) == 0 {
+		ui.PrintDim(os.Stdout, "No saved prompts. Run 'reta c set <name>=<text>' or 'reta c set <name> --file <path>'.")
+		return
+	}
+	colWidth := resolveColumnWidth(store)
+	fmt.Printf("%sPrompt order (%d):%s\n", palette.Bold, len(store.Prompts), palette.Reset)
+	for _, name := range sortedNames(store) {
+		order := store.Prompts[name].Order
+		if order <= 0 {
+			fmt.Printf("  %s%-*s%s  %s(unset)%s\n", palette.Cyan, colWidth, name, palette.Reset, palette.Dim, palette.Reset)
+			continue
+		}
+		fmt.Printf("  %s%-*s%s  %d\n", palette.Cyan, colWidth, name, palette.Reset, order)
+	}
+}
+
+func runOrder(args []string) error {
+	parser := cli.NewParser()
+	var showHelp bool
+	parser.Bool(&showHelp, "help", "h")
+	pos, err := parser.Parse(args)
+	if err != nil {
+		return err
+	}
+	if showHelp {
+		printHelp()
+		return nil
+	}
+
+	store, err := loadStore()
+	if err != nil {
+		return cli.Wrap(1, err, "loading prompts")
+	}
+
+	if len(pos) == 0 {
+		listPromptOrders(store)
+		return nil
+	}
+
+	rawFirst := pos[0]
+	rawName := rawFirst
+	inlineOrder := ""
+	hasInlineEqual := false
+	if eqIdx := strings.IndexByte(rawFirst, '='); eqIdx >= 0 {
+		rawName = rawFirst[:eqIdx]
+		inlineOrder = rawFirst[eqIdx+1:]
+		hasInlineEqual = true
+	}
+
+	name := strings.TrimSpace(rawName)
+	entry, ok := store.Prompts[name]
+	if !ok {
+		return cli.Exit(1, "prompt '%s' not found (create it first with 'reta c set')", name)
+	}
+
+	if !hasInlineEqual && len(pos) == 1 {
+		if entry.Order <= 0 {
+			ui.PrintDim(os.Stdout, fmt.Sprintf("%s: (no order)", name))
+		} else {
+			fmt.Println(entry.Order)
+		}
+		return nil
+	}
+
+	if hasInlineEqual && len(pos) > 1 {
+		return cli.Exit(2, "unexpected argument after '%s=...': %s", name, pos[1])
+	}
+	if !hasInlineEqual && len(pos) > 2 {
+		return cli.Exit(2, "unexpected argument: %s", pos[2])
+	}
+
+	rawOrder := inlineOrder
+	if !hasInlineEqual {
+		rawOrder = pos[1]
+	}
+	orderVal, orderErr := parseOrderValue(rawOrder)
+	if orderErr != nil {
+		return cli.Exit(2, "%s", orderErr.Error())
+	}
+
+	entry.Order = orderVal
+	store.Prompts[name] = entry
+	if saveErr := saveStore(store); saveErr != nil {
+		return cli.Wrap(1, saveErr, "saving prompt %q", name)
+	}
+
+	if entry.Order == 0 {
+		ui.StatusOK(os.Stdout, fmt.Sprintf("cleared order for '%s'", name))
+	} else {
+		ui.StatusOK(os.Stdout, fmt.Sprintf("set order for '%s' to %d", name, entry.Order))
 	}
 	return nil
 }
@@ -955,6 +1113,8 @@ func Run(args []string) error {
 		return runSet(args[1:])
 	case "desc":
 		return runDesc(args[1:])
+	case "order":
+		return runOrder(args[1:])
 	case "list", "ls":
 		return runList(args[1:])
 	case "show", "get":

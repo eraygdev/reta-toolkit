@@ -203,9 +203,9 @@ func RunCompletion(args []string) error {
             if [ "$prev" = "-f" ] || [ "$prev" = "--file" ]; then
                 COMPREPLY=($(compgen -f -- "$cur"))
             elif [ "$COMP_CWORD" -eq 2 ]; then
-                COMPREPLY=($(compgen -W "set desc list ls show get rm remove delete export exports help -f --file -v --verbose -h --help" -- "$cur"))
+                COMPREPLY=($(compgen -W "set desc order list ls show get rm remove delete export exports help -f --file -v --verbose -h --help" -- "$cur"))
             else
-                COMPREPLY=($(compgen -f -W "-f --file -d --desc -v --verbose -t --text --stdin -h --help" -- "$cur"))
+                COMPREPLY=($(compgen -f -W "-f --file -d --desc -o --order -v --verbose -t --text --stdin -h --help" -- "$cur"))
             fi
             ;;
         completion|shell-init)
@@ -238,7 +238,7 @@ _reta() {
                 apply|a) _arguments '--undo[revert latest apply]' '--redo[re-apply reverted changes]' '--stdin[read markdown from stdin]' '(-w --watch)'{-w,--watch}'[start background clipboard watcher]' '--watch-fg[run clipboard watcher in foreground]' '--watch-stop[stop background clipboard watcher]' '--watch-status[show clipboard watcher status]' '1:file:_files' ;;
                 port) _values 'port' list kill docker ps help ;;
                 hook) _values 'hook' install remove status ;;
-                c|copy) _values 'c' set desc list ls show get rm remove delete export exports help -f --file -d --desc -v --verbose -t --text --stdin ;;
+                c|copy) _values 'c' set desc order list ls show get rm remove delete export exports help -f --file -d --desc -o --order -v --verbose -t --text --stdin ;;
                 completion|shell-init) _values 'shell' bash zsh powershell ;;
             esac
             ;;
