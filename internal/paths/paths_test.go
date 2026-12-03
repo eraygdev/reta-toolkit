@@ -45,6 +45,7 @@ func TestExpandTildeDisplayPathAndResolveAbs(t *testing.T) {
 		{"", ""},
 		{"~", home},
 		{"~/docs/a.md", filepath.Join(home, "docs", "a.md")},
+		{`~\docs\a.md`, filepath.Join(home, "docs", "a.md")},
 		{"  ~/a/../b  ", filepath.Join(home, "b")},
 		{"~other/file", filepath.Clean("~other/file")},
 	}
@@ -80,6 +81,11 @@ func TestExpandTildeDisplayPathAndResolveAbs(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "outside")
 	if got := DisplayPath(outside); got != outside {
 		t.Fatalf("DisplayPath(%q) = %q, want %q", outside, got, outside)
+	}
+
+	sibling := home + "-other"
+	if got := DisplayPath(sibling); got != sibling {
+		t.Fatalf("DisplayPath(%q) = %q, want %q", sibling, got, sibling)
 	}
 
 	if got := WindowsBinDir(); got != filepath.Join(home, "AppData", "Local", "reta", "bin") {

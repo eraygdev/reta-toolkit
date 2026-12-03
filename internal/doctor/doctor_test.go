@@ -124,3 +124,14 @@ func TestDoctorBrokenSymlinkDetection(t *testing.T) {
 	testutil.AssertExitCode(t, err, 1)
 	testutil.AssertContains(t, out, "~/.reta symlink is broken")
 }
+
+func TestDoctorDetectsShellHookInBashrc(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix bashrc check skipped on Windows")
+	}
+	home := testutil.SetupEnv(t)
+	testutil.WriteFile(t, filepath.Join(home, ".bashrc"), "eval \"$(reta shell-init)\"\n")
+
+	_, out := testutil.CaptureStdoutErr(t, func() error { return Run(nil) })
+	testutil.AssertContains(t, out, "rcd hook configured in .bashrc")
+}

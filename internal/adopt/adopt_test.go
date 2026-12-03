@@ -579,3 +579,44 @@ func TestAdoptEdgeCasesAndMatrix(t *testing.T) {
 	testutil.AssertFileNotExists(t, mkPath+".bak")
 	testutil.AssertContains(t, out, "(+2 more)")
 }
+
+func TestConvertMakefileAdditionalConstructsAndMissingFile(t *testing.T) {
+	baseTargets := LoadBaseTargets(reta.BaseMK)
+	header := LoadTemplateHeader(true, false)
+
+	raw := strings.Join([]string{
+		"ifeq ($(ENV),prod)",
+		"ifdef TRACE",
+		"FLAGS := -v",
+		"endif",
+		"endif",
+		"",
+		"define BANNER",
+		"hello world",
+		"endef",
+		"",
+		"foo bar:",
+		"\t@echo multi",
+		"",
+		"deploy: foo bar",
+		"\t@echo deploy",
+		"",
+		"empty_hash: #",
+		"\t@echo empty",
+	}, "\n") + "\n"
+
+	converted, _ := ConvertMakefile(raw, baseTargets, header)
+	for _, want := range []string{
+		"ifeq ($(ENV),prod)\nifdef TRACE\nFLAGS := -v\nendif\nendif",
+		"define BANNER\nhello world\nendef",
+		"foo bar:  ## EDIT_HERE: add description",
+		"deploy: foo bar  ## EDIT_HERE: add description",
+		"empty_hash: #",
+	} {
+		testutil.AssertContains(t, converted, want)
+	}
+
+	if _, _, err := AdoptFile(filepath.Join(t.TempDir(), "missing.mk"), Options{NoHints: true}); err == nil {
+		t.Fatal("expected AdoptFile on missing file to return error")
+	}
+}

@@ -176,4 +176,19 @@ func TestCheckSecretsFlagsNonGitPatternsAndGitignore(t *testing.T) {
 	if err != nil || len(testFindings) != 0 {
 		t.Fatalf("expected test file to be skipped by secret scanner, got findings=%+v err=%v", testFindings, err)
 	}
+
+	missingFindings, err := scanFile(filepath.Join(dir, "deleted.py"), dir)
+	if err != nil || len(missingFindings) != 0 {
+		t.Fatalf("expected missing file to return nil findings, got %+v err=%v", missingFindings, err)
+	}
+
+	if rmErr := os.Remove(filepath.Join(dir, ".gitignore")); rmErr != nil {
+		t.Fatal(rmErr)
+	}
+	if rmLeakErr := os.Remove(filepath.Join(dir, "leaked.txt")); rmLeakErr != nil {
+		t.Fatal(rmLeakErr)
+	}
+	runErr, warnOut := testutil.CaptureStdoutErr(t, func() error { return Run(nil) })
+	testutil.AssertExitCode(t, runErr, 0)
+	testutil.AssertContains(t, warnOut, ".gitignore not found")
 }

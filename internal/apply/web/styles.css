@@ -479,28 +479,25 @@ button.danger:hover:not(:disabled) {
 .diff-container {
   position: relative;
   background: var(--code-bg);
-  max-height: var(--collapsed-code-height);
-  overflow: hidden;
+}
+
+.diff-container.is-collapsible {
   cursor: pointer;
 }
 
-.diff-container.expanded {
-  max-height: none;
-}
-
-.diff-container.can-expand:not(.expanded)::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 24px;
-  height: 36px;
-  background: linear-gradient(to bottom, rgba(6, 9, 13, 0), var(--code-bg));
-  pointer-events: none;
+.diff-ellipsis {
+  padding: 4px 14px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--dim);
+  background: #0b1017;
+  border-top: 1px dashed #222b36;
+  border-bottom: 1px dashed #222b36;
+  text-align: center;
+  user-select: none;
 }
 
 .diff-toggle-hint {
-  display: none;
   padding: 4px 14px;
   font-size: 11px;
   color: var(--dim);
@@ -510,11 +507,8 @@ button.danger:hover:not(:disabled) {
   user-select: none;
 }
 
-.diff-container.can-expand .diff-toggle-hint {
-  display: block;
-}
-
-.diff-container:hover .diff-toggle-hint {
+.diff-container.is-collapsible:hover .diff-toggle-hint,
+.diff-container.is-collapsible:hover .diff-ellipsis {
   color: #c9d1d9;
 }
 

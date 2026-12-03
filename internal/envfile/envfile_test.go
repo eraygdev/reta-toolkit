@@ -233,3 +233,33 @@ func TestSplitEnvValueDuplicatesAndGitignoreWarn(t *testing.T) {
 	testutil.AssertExitCode(t, RunEnv([]string{"check", "--env", "custom.env", "--example", "custom.example"}), 0)
 	testutil.AssertExitCode(t, RunEnv([]string{"diff", "--env", "custom.env", "--example", "custom.example"}), 0)
 }
+
+func TestResolveEnvMarkerInteractiveAndMissingEnvFile(t *testing.T) {
+	testutil.SilenceStdio(t)
+	dir := testutil.EnterTempDir(t)
+	if _, err := retasign.WriteSignature(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	testutil.FeedStdin(t, "my-api-key\n\n")
+	val, kind, err := resolveEnvMarker("API_KEY", "", true)
+	if err != nil || val != "my-api-key" || kind != "prompt" {
+		t.Fatalf("resolveEnvMarker(non-empty) = (%q, %q, %v)", val, kind, err)
+	}
+	skippedVal, skippedKind, err := resolveEnvMarker("OPT_KEY", "", true)
+	if err != nil || skippedVal != "" || skippedKind != "prompt" {
+		t.Fatalf("resolveEnvMarker(empty) = (%q, %q, %v)", skippedVal, skippedKind, err)
+	}
+
+	genVal, genKind, err := resolveEnvMarker("APP_KEY", "GENERATE_SECRET", false)
+	if err != nil || genKind != "secret" || len(genVal) != 64 {
+		t.Fatalf("resolveEnvMarker(GENERATE_SECRET) = (%q, %q, %v)", genVal, genKind, err)
+	}
+	staticVal, staticKind, err := resolveEnvMarker("STATIC", "hello", false)
+	if err != nil || staticVal != "hello" || staticKind != "" {
+		t.Fatalf("resolveEnvMarker(static) = (%q, %q, %v)", staticVal, staticKind, err)
+	}
+
+	testutil.WriteFile(t, ".env.example", "APP_NAME=demo\n")
+	testutil.AssertExitCode(t, RunEnv([]string{"check"}), 1)
+}

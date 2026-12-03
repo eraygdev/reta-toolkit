@@ -395,3 +395,38 @@ func TestClipBoundaryAliasesAndClipboardErrors(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(exportsDir, "a.md"), "A")
 	testutil.AssertExitCode(t, Run([]string{"exports"}), 1)
 }
+
+func TestReadSystemClipboardAndSetValidation(t *testing.T) {
+	setupClipEnv(t)
+
+	origRead := clipboardRead
+	t.Cleanup(func() { clipboardRead = origRead })
+
+	clipboardRead = func() (string, error) { return "copied from os", nil }
+	got, err := ReadSystemClipboard()
+	if err != nil || got != "copied from os" {
+		t.Fatalf("ReadSystemClipboard() = (%q, %v), want (\"copied from os\", nil)", got, err)
+	}
+
+	clipboardRead = func() (string, error) { return "", errors.New("clipboard down") }
+	if _, err := ReadSystemClipboard(); err == nil {
+		t.Fatal("expected ReadSystemClipboard error to propagate")
+	}
+
+	cases := []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"set_no_args", []string{"set"}, 2},
+		{"set_empty_text", []string{"set", "onlyname"}, 2},
+		{"set_stdin_and_equals", []string{"set", "a=b", "--stdin"}, 2},
+		{"export_bad_flag", []string{"export", "--unknown"}, 2},
+		{"exports_bad_flag", []string{"exports", "--unknown"}, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			testutil.AssertExitCode(t, Run(tc.args), tc.code)
+		})
+	}
+}

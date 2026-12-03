@@ -66,12 +66,13 @@ test_adopt_missing_file_exits_1() {
 }
 
 test_init_convert_flag_adopts_and_copies_other_templates() {
+    mkdir -p fakehome
     cat > Makefile <<'EOF'
 # --- BUILD ---
 compile: # Compile app
 	echo compiling
 EOF
-    NO_COLOR=1 "$RETA_BIN" init . --convert >/dev/null
+    HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" init . --convert >/dev/null
     for f in Makefile.bak .env.example .gitignore README.md; do
         assert_file_exists "$f"
     done

@@ -83,8 +83,9 @@ test_init_agents_file_variants() {
 }
 
 test_init_does_not_overwrite() {
+    mkdir -p fakehome
     echo "custom-content" > Makefile
-    "$RETA_BIN" init . >/dev/null
+    HOME="$PWD/fakehome" "$RETA_BIN" init . >/dev/null
     assert_eq "custom-content" "$(cat Makefile)" "Makefile must not be overwritten"
 }
 

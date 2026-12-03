@@ -637,3 +637,215 @@ func TestRunCLIValidationAndUndo(t *testing.T) {
 		t.Fatalf("default Editor() = %q, want %q", gotEditor, config.DefaultEditor)
 	}
 }
+
+func TestParseMarkdownExtendedFormats(t *testing.T) {
+	cases := []struct {
+		name string
+		md   string
+		want []ParsedOp
+	}{
+		{
+			name: "bare_search_replace_outside_fence",
+			md: strings.Join([]string{
+				"File: bare.go",
+				"<<<<<<< SEARCH",
+				"old()",
+				"=======",
+				"new()",
+				">>>>>>> REPLACE",
+			}, "\n"),
+			want: []ParsedOp{{
+				Index:    1,
+				FilePath: "bare.go",
+				Language: "go",
+				Kind:     OpReplace,
+				Find:     "old()",
+				Replace:  "new()",
+			}},
+		},
+		{
+			name: "unclosed_fence_full_file",
+			md:   "File: note.txt\nFull File:\n```text\nline1",
+			want: []ParsedOp{{
+				Index:    1,
+				FilePath: "note.txt",
+				Language: "text",
+				Kind:     OpWriteFile,
+				Replace:  "line1",
+			}},
+		},
+		{
+			name: "empty_replace_becomes_delete_and_replace_all_insert_before",
+			md: strings.Join([]string{
+				"File: app.go",
+				"Find:",
+				"```go",
+				"dead()",
+				"```",
+				"Replace:",
+				"```go",
+				"```",
+				"Replace All:",
+				"```go",
+				"foo",
+				"```",
+				"With:",
+				"```go",
+				"bar",
+				"```",
+				"Insert Before:",
+				"```go",
+				"func main()",
+				"```",
+				"With:",
+				"```go",
+				"// entry",
+				"```",
+			}, "\n"),
+			want: []ParsedOp{
+				{Index: 1, FilePath: "app.go", Language: "go", Kind: OpDelete, Find: "dead()"},
+				{Index: 2, FilePath: "app.go", Language: "go", Kind: OpReplaceAll, Find: "foo", Replace: "bar"},
+				{Index: 3, FilePath: "app.go", Language: "go", Kind: OpInsertBefore, Find: "func main()", Replace: "// entry"},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ParseMarkdown(tc.md)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("ParseMarkdown() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestApplyInsertAfterDeleteOverwriteAndMissingFile(t *testing.T) {
+	dir := testutil.EnterTempDir(t)
+	root := paths.ResolveAbs(dir)
+
+	srcPath := testutil.WriteFile(t, filepath.Join(root, "src.txt"), "alpha\nremove_me\nomega\n")
+	overwritePath := testutil.WriteFile(t, filepath.Join(root, "overwrite.txt"), "old-content\n")
+
+	ops := []ParsedOp{
+		{Index: 1, FilePath: "src.txt", Kind: OpInsertAfter, Find: "alpha", Replace: "inserted"},
+		{Index: 2, FilePath: "src.txt", Kind: OpDelete, Find: "remove_me"},
+		{Index: 3, FilePath: "overwrite.txt", Kind: OpWriteFile, Replace: "new-content\n"},
+		{Index: 4, FilePath: "missing.txt", Kind: OpReplace, Find: "x", Replace: "y"},
+	}
+
+	res, err := AnalyzeWorkspace(root, ops)
+	if err != nil {
+		t.Fatalf("AnalyzeWorkspace failed: %v", err)
+	}
+	if res.Operations[2].Method != MethodFullFile || res.Operations[2].Tier != TierYellow {
+		t.Fatalf("expected overwrite OpWriteFile to be MethodFullFile/TierYellow, got %+v", res.Operations[2])
+	}
+	if !res.Operations[3].Blocked || res.Operations[3].Tier != TierRed {
+		t.Fatalf("expected missing target file to be blocked TierRed, got %+v", res.Operations[3])
+	}
+
+	applied, err := ApplySelected(root, ops, map[string]int{"op-1": 0, "op-2": 0, "op-3": 0, "op-4": 0})
+	if err != nil || len(applied) != 3 {
+		t.Fatalf("ApplySelected() = (%v, %v), want 3 applied ops", applied, err)
+	}
+	if got := testutil.ReadFile(t, srcPath); got != "alpha\ninserted\n\nomega\n" {
+		t.Fatalf("src.txt = %q", got)
+	}
+	if got := testutil.ReadFile(t, overwritePath); got != "new-content\n" {
+		t.Fatalf("overwrite.txt = %q", got)
+	}
+
+	restored, err := UndoLatest(root)
+	if err != nil || restored != 2 {
+		t.Fatalf("UndoLatest() = (%d, %v), want (2, nil)", restored, err)
+	}
+	if got := testutil.ReadFile(t, overwritePath); got != "old-content\n" {
+		t.Fatalf("overwrite.txt after undo = %q", got)
+	}
+}
+
+func TestServerAdditionalEndpointsAndErrors(t *testing.T) {
+	dir := testutil.EnterTempDir(t)
+	root := paths.ResolveAbs(dir)
+	testutil.WriteFile(t, filepath.Join(root, "demo.txt"), "hello\n")
+
+	state := &serverState{
+		Root:        root,
+		Token:       "tok123",
+		Markdown:    "`demo.txt`\nFind:\n```text\nhello\n```\nReplace:\n```text\nworld\n```",
+		ShutdownSig: make(chan struct{}),
+	}
+
+	cssRec := httptest.NewRecorder()
+	handleStaticAsset("web/styles.css", "text/css; charset=utf-8")(cssRec, httptest.NewRequest(http.MethodGet, "/styles.css", nil))
+	if cssRec.Code != http.StatusOK || !strings.Contains(cssRec.Header().Get("Content-Type"), "text/css") {
+		t.Fatalf("styles.css GET = %d (%s)", cssRec.Code, cssRec.Header().Get("Content-Type"))
+	}
+
+	cssPostRec := httptest.NewRecorder()
+	handleStaticAsset("web/styles.css", "text/css")(cssPostRec, httptest.NewRequest(http.MethodPost, "/styles.css", nil))
+	if cssPostRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("styles.css POST = %d, want 405", cssPostRec.Code)
+	}
+
+	missAssetRec := httptest.NewRecorder()
+	handleStaticAsset("web/missing.css", "text/css")(missAssetRec, httptest.NewRequest(http.MethodGet, "/missing.css", nil))
+	if missAssetRec.Code != http.StatusNotFound {
+		t.Fatalf("missing asset = %d, want 404", missAssetRec.Code)
+	}
+
+	notFoundIdx := httptest.NewRecorder()
+	state.handleIndex(notFoundIdx, httptest.NewRequest(http.MethodGet, "/other?token=tok123", nil))
+	if notFoundIdx.Code != http.StatusNotFound {
+		t.Fatalf("handleIndex(/other) = %d, want 404", notFoundIdx.Code)
+	}
+
+	getAnalyzeRec := httptest.NewRecorder()
+	state.handleAPIAnalyze(getAnalyzeRec, httptest.NewRequest(http.MethodGet, "/api/analyze?token=tok123", nil))
+	if getAnalyzeRec.Code != http.StatusOK || len(state.RawOps) != 1 {
+		t.Fatalf("GET /api/analyze = %d, RawOps=%d", getAnalyzeRec.Code, len(state.RawOps))
+	}
+
+	badAnalyzeRec := httptest.NewRecorder()
+	state.handleAPIAnalyze(badAnalyzeRec, httptest.NewRequest(http.MethodPost, "/api/analyze?token=tok123", strings.NewReader("{bad")))
+	if badAnalyzeRec.Code != http.StatusBadRequest {
+		t.Fatalf("POST invalid JSON /api/analyze = %d, want 400", badAnalyzeRec.Code)
+	}
+
+	badApplyRec := httptest.NewRecorder()
+	state.handleAPIApply(badApplyRec, httptest.NewRequest(http.MethodPost, "/api/apply?token=tok123", strings.NewReader("{bad")))
+	if badApplyRec.Code != http.StatusBadRequest {
+		t.Fatalf("POST invalid JSON /api/apply = %d, want 400", badApplyRec.Code)
+	}
+
+	noUndoRec := httptest.NewRecorder()
+	state.handleAPIUndo(noUndoRec, httptest.NewRequest(http.MethodPost, "/api/undo?token=tok123", nil))
+	if noUndoRec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /api/undo without history = %d, want 400", noUndoRec.Code)
+	}
+
+	clipUnauthRec := httptest.NewRecorder()
+	state.handleAPIClipboard(clipUnauthRec, httptest.NewRequest(http.MethodGet, "/api/clipboard", nil))
+	if clipUnauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/clipboard unauth = %d, want 401", clipUnauthRec.Code)
+	}
+
+	openEscapeRec := httptest.NewRecorder()
+	state.handleAPIOpen(openEscapeRec, httptest.NewRequest(http.MethodPost, "/api/open?token=tok123", strings.NewReader(`{"path":"../escape.txt","line":1}`)))
+	if openEscapeRec.Code != http.StatusInternalServerError {
+		t.Fatalf("POST /api/open escape = %d, want 500", openEscapeRec.Code)
+	}
+
+	openMissingRec := httptest.NewRecorder()
+	state.handleAPIOpen(openMissingRec, httptest.NewRequest(http.MethodPost, "/api/open?token=tok123", strings.NewReader(`{"path":"missing.txt","line":2}`)))
+	if openMissingRec.Code != http.StatusOK || !strings.Contains(openMissingRec.Body.String(), "does not exist") {
+		t.Fatalf("POST /api/open missing = %d body=%s", openMissingRec.Code, openMissingRec.Body.String())
+	}
+
+	closeGetRec := httptest.NewRecorder()
+	state.handleAPIClose(closeGetRec, httptest.NewRequest(http.MethodGet, "/api/close?token=tok123", nil))
+	if closeGetRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /api/close = %d, want 405", closeGetRec.Code)
+	}
+}
