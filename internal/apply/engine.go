@@ -182,12 +182,20 @@ func AnalyzeWorkspace(root string, rawOps []ParsedOp) (AnalyzeResult, error) {
 			}
 
 		case OpWriteFile:
+			diffReplace := op.Replace
 			if !exists {
 				analyzed.Method = MethodNewFile
 				analyzed.Tier = TierGreen
 				analyzed.Score = exactMatchScore
 				analyzed.CanApply = true
 				analyzed.Reason = "Create new file."
+			} else if fileText == fsutil.NormalizeText(op.Replace) {
+				analyzed.Method = MethodAlreadyApplied
+				analyzed.Tier = TierBlue
+				analyzed.Score = exactMatchScore
+				analyzed.CanApply = false
+				analyzed.Reason = "File already matches target content."
+				diffReplace = fileText
 			} else {
 				analyzed.Method = MethodFullFile
 				analyzed.Tier = TierYellow
@@ -203,8 +211,8 @@ func AnalyzeWorkspace(root string, rawOps []ParsedOp) (AnalyzeResult, error) {
 				Score:       exactMatchScore,
 				Method:      analyzed.Method,
 				MatchedText: fileText,
-				ReplaceText: op.Replace,
-				Diff:        BuildUnifiedDiff(fileText, op.Replace, 1),
+				ReplaceText: diffReplace,
+				Diff:        BuildUnifiedDiff(fileText, diffReplace, 1),
 			}}
 
 		default:
@@ -223,6 +231,9 @@ func AnalyzeWorkspace(root string, rawOps []ParsedOp) (AnalyzeResult, error) {
 			analyzed.Candidates = cands
 
 			switch {
+			case method == MethodAlreadyApplied:
+				analyzed.Tier = TierBlue
+				analyzed.CanApply = false
 			case len(cands) == 0:
 				analyzed.Tier = TierRed
 				analyzed.Blocked = true
@@ -256,6 +267,8 @@ func AnalyzeWorkspace(root string, rawOps []ParsedOp) (AnalyzeResult, error) {
 			res.Summary.Green++
 		case TierYellow:
 			res.Summary.Yellow++
+		case TierBlue:
+			res.Summary.Blue++
 		case TierRed:
 			res.Summary.Red++
 		}

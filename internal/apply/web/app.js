@@ -168,6 +168,9 @@ function getTierBadge(op, isApplied) {
   if (isApplied) {
     return { cls: "applied", text: "✓ Applied" };
   }
+  if (op.tier === "blue") {
+    return { cls: "blue", text: "✓ Already Applied" };
+  }
   if (op.tier === "green") {
     return { cls: "green", text: "✓ Exact Match" };
   }
@@ -351,24 +354,30 @@ function toggleSelectAll(shouldSelect) {
 function updateFilterUI() {
   var summary = analysisData
     ? analysisData.summary
-    : { total: 0, green: 0, yellow: 0, red: 0 };
+    : { total: 0, green: 0, yellow: 0, blue: 0, red: 0 };
   var filters = [
     {
       id: "filterGreen",
       tier: "green",
-      count: summary.green,
+      count: summary.green || 0,
       label: "Exact Match",
     },
     {
       id: "filterYellow",
       tier: "yellow",
-      count: summary.yellow,
+      count: summary.yellow || 0,
       label: "Near Match",
+    },
+    {
+      id: "filterBlue",
+      tier: "blue",
+      count: summary.blue || 0,
+      label: "Already Applied",
     },
     {
       id: "filterRed",
       tier: "red",
-      count: summary.red,
+      count: summary.red || 0,
       label: "No Match / Low",
     },
   ];
@@ -475,7 +484,7 @@ function buildCardElement(op, inGroup) {
   var tierHtml =
     '<span class="tier-pill ' + badge.cls + '">' + badge.text + "</span>";
   var scoreHtml =
-    !isApplied && op.score > 0
+    !isApplied && op.tier !== "blue" && op.score > 0
       ? '<span class="score-label">' + op.score + "%</span>"
       : "";
   var scopeTag =

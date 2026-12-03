@@ -112,13 +112,16 @@ func LocateMatches(fileText string, op ParsedOp) ([]MatchCandidate, int, MatchMe
 	}
 
 	if candidates := findExactMatches(req); len(candidates) > 0 {
-		return prioritizeByScope(candidates, op.ScopeHint), exactMatchScore, MethodExact, "Exact match."
+		return resolveMatchedCandidates(req, op.ScopeHint, candidates, exactMatchScore, MethodExact, "Exact match.")
 	}
 	if candidates := findIndentMatches(req); len(candidates) > 0 {
-		return prioritizeByScope(candidates, op.ScopeHint), exactMatchScore, MethodIndent, "Exact code match (indentation adjusted)."
+		return resolveMatchedCandidates(req, op.ScopeHint, candidates, exactMatchScore, MethodIndent, "Exact code match (indentation adjusted).")
 	}
 	if candidates := findTokenFormatMatches(req); len(candidates) > 0 {
-		return prioritizeByScope(candidates, op.ScopeHint), tokenFormatScore, MethodTokenFormat, "Autoformat difference (quotes, wrapping, or trailing commas)."
+		return resolveMatchedCandidates(req, op.ScopeHint, candidates, tokenFormatScore, MethodTokenFormat, "Autoformat difference (quotes, wrapping, or trailing commas).")
+	}
+	if candidates, score, ok := findAlreadyAppliedMatches(req); ok {
+		return prioritizeByScope(candidates, op.ScopeHint), score, MethodAlreadyApplied, "Already applied in target file."
 	}
 	if candidates := findFuzzyMatches(req); len(candidates) > 0 {
 		bestScore := candidates[0].Score
@@ -129,6 +132,120 @@ func LocateMatches(fileText string, op ParsedOp) ([]MatchCandidate, int, MatchMe
 		return candidates, bestScore, MethodFuzzy, reason
 	}
 	return nil, 0, MethodNone, "No matching code found in target file."
+}
+
+func resolveMatchedCandidates(req matchRequest, scopeHint string, candidates []MatchCandidate, score int, method MatchMethod, reason string) ([]MatchCandidate, int, MatchMethod, string) {
+	if (req.kind == OpReplace || req.kind == OpReplaceAll) && req.findText == req.repText {
+		return prioritizeByScope(markCandidatesAlreadyApplied(candidates, exactMatchScore), scopeHint), exactMatchScore, MethodAlreadyApplied, "Already applied in target file."
+	}
+	if isInsertAlreadyApplied(req, candidates) {
+		return prioritizeByScope(markCandidatesAlreadyApplied(candidates, exactMatchScore), scopeHint), exactMatchScore, MethodAlreadyApplied, "Already applied in target file."
+	}
+	return prioritizeByScope(candidates, scopeHint), score, method, reason
+}
+
+func markCandidatesAlreadyApplied(candidates []MatchCandidate, score int) []MatchCandidate {
+	for i := range candidates {
+		candidates[i].Score = score
+		candidates[i].Method = MethodAlreadyApplied
+		candidates[i].ReplaceText = candidates[i].MatchedText
+		candidates[i].Diff = BuildUnifiedDiff(candidates[i].MatchedText, candidates[i].MatchedText, candidates[i].StartLine)
+	}
+	return candidates
+}
+
+func findAlreadyAppliedMatches(req matchRequest) ([]MatchCandidate, int, bool) {
+	if req.kind != OpReplace && req.kind != OpReplaceAll {
+		return nil, 0, false
+	}
+	if strings.TrimSpace(req.repText) == "" {
+		return nil, 0, false
+	}
+	// Require multi-line or >= minTokenMatchCount tokens to avoid false positives on trivial snippets.
+	if !strings.Contains(strings.TrimSpace(req.repText), "\n") && len(tokenize(req.repText)) < minTokenMatchCount {
+		return nil, 0, false
+	}
+
+	repReq := matchRequest{
+		fileText: req.fileText,
+		findText: req.repText,
+		repText:  req.repText,
+		kind:     OpReplace,
+		spans:    req.spans,
+	}
+	if cands := findExactMatches(repReq); len(cands) > 0 {
+		return markCandidatesAlreadyApplied(cands, exactMatchScore), exactMatchScore, true
+	}
+	if cands := findIndentMatches(repReq); len(cands) > 0 {
+		return markCandidatesAlreadyApplied(cands, exactMatchScore), exactMatchScore, true
+	}
+	if cands := findTokenFormatMatches(repReq); len(cands) > 0 {
+		return markCandidatesAlreadyApplied(cands, tokenFormatScore), tokenFormatScore, true
+	}
+	return nil, 0, false
+}
+
+func isInsertAlreadyApplied(req matchRequest, candidates []MatchCandidate) bool {
+	if (req.kind != OpInsertBefore && req.kind != OpInsertAfter) || len(candidates) == 0 {
+		return false
+	}
+	repLines := trimOuterBlankLines(strings.Split(req.repText, "\n"))
+	if len(repLines) == 0 {
+		return false
+	}
+	dedentedRep, _ := dedentLines(repLines)
+
+	for _, cand := range candidates {
+		if req.kind == OpInsertBefore {
+			if !hasInsertedLinesBefore(req, cand, dedentedRep) {
+				return false
+			}
+			continue
+		}
+		if !hasInsertedLinesAfter(req, cand, dedentedRep) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasInsertedLinesBefore(req matchRequest, cand MatchCandidate, dedentedRep []string) bool {
+	endSpan := cand.StartLine - 1
+	if endSpan < len(dedentedRep) || endSpan >= len(req.spans) {
+		return false
+	}
+	if strings.TrimSpace(req.fileText[req.spans[endSpan].StartByte:cand.StartByte]) != "" {
+		return false
+	}
+	startSpan := endSpan - len(dedentedRep)
+	dedentedPrev, _ := dedentWindow(req.spans[startSpan:endSpan])
+	if linesEqual(dedentedPrev, dedentedRep) {
+		return true
+	}
+	if endSpan-1 >= len(dedentedRep) && strings.TrimSpace(req.spans[endSpan-1].Text) == "" && strings.HasSuffix(req.repText, "\n") {
+		altPrev, _ := dedentWindow(req.spans[endSpan-1-len(dedentedRep) : endSpan-1])
+		return linesEqual(altPrev, dedentedRep)
+	}
+	return false
+}
+
+func hasInsertedLinesAfter(req matchRequest, cand MatchCandidate, dedentedRep []string) bool {
+	startSpan := cand.EndLine
+	if startSpan < 1 || startSpan-1 >= len(req.spans) || startSpan+len(dedentedRep) > len(req.spans) {
+		return false
+	}
+	if strings.TrimSpace(req.fileText[cand.EndByte:req.spans[startSpan-1].EndByte]) != "" {
+		return false
+	}
+	dedentedNext, _ := dedentWindow(req.spans[startSpan : startSpan+len(dedentedRep)])
+	if linesEqual(dedentedNext, dedentedRep) {
+		return true
+	}
+	if startSpan < len(req.spans) && strings.TrimSpace(req.spans[startSpan].Text) == "" && strings.HasPrefix(req.repText, "\n") && startSpan+1+len(dedentedRep) <= len(req.spans) {
+		altNext, _ := dedentWindow(req.spans[startSpan+1 : startSpan+1+len(dedentedRep)])
+		return linesEqual(altNext, dedentedRep)
+	}
+	return false
 }
 
 // BuildUnifiedDiff computes line-level diff.

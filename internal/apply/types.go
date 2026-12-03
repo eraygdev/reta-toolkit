@@ -19,6 +19,7 @@ type Tier string
 const (
 	TierGreen  Tier = "green"
 	TierYellow Tier = "yellow"
+	TierBlue   Tier = "blue"
 	TierRed    Tier = "red"
 )
 
@@ -26,14 +27,15 @@ const (
 type MatchMethod string
 
 const (
-	MethodExact       MatchMethod = "exact"
-	MethodIndent      MatchMethod = "indent"
-	MethodTokenFormat MatchMethod = "token_format"
-	MethodFuzzy       MatchMethod = "fuzzy"
-	MethodNone        MatchMethod = "none"
-	MethodNewFile     MatchMethod = "new_file"
-	MethodFullFile    MatchMethod = "full_file"
-	MethodDeleteFile  MatchMethod = "delete_file"
+	MethodExact          MatchMethod = "exact"
+	MethodIndent         MatchMethod = "indent"
+	MethodTokenFormat    MatchMethod = "token_format"
+	MethodFuzzy          MatchMethod = "fuzzy"
+	MethodAlreadyApplied MatchMethod = "already_applied"
+	MethodNone           MatchMethod = "none"
+	MethodNewFile        MatchMethod = "new_file"
+	MethodFullFile       MatchMethod = "full_file"
+	MethodDeleteFile     MatchMethod = "delete_file"
 )
 
 const (
@@ -106,6 +108,7 @@ type AnalyzeSummary struct {
 	Total  int `json:"total"`
 	Green  int `json:"green"`
 	Yellow int `json:"yellow"`
+	Blue   int `json:"blue"`
 	Red    int `json:"red"`
 }
 

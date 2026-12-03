@@ -140,7 +140,8 @@ func ExpandTilde(rawPath string) string {
 			if trimmed == "~" {
 				return home
 			}
-			return filepath.Clean(filepath.Join(home, trimmed[2:]))
+			rel := filepath.FromSlash(strings.ReplaceAll(trimmed[2:], `\`, "/"))
+			return filepath.Clean(filepath.Join(home, rel))
 		}
 	}
 	return filepath.Clean(trimmed)
