@@ -56,6 +56,7 @@ type ParsedOp struct {
 	ScopeHint  string   `json:"scope_hint,omitempty"`
 	HasElision bool     `json:"has_elision"`
 	IsInferred bool     `json:"is_inferred"`
+	ParseError string   `json:"parse_error,omitempty"`
 	Warnings   []string `json:"warnings,omitempty"`
 }
 

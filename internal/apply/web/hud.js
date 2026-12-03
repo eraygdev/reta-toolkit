@@ -208,6 +208,7 @@ function renderHUD() {
 }
 
 function loadHUDState(isInitial) {
+  if (hudBusy) return;
   hudFetch("/api/hud/state")
     .then(function (data) {
       var prevRoot = hudAnalysis ? hudAnalysis.root : "";
@@ -224,6 +225,7 @@ function loadHUDState(isInitial) {
       ) {
         hudAppliedMap = {};
         hideHUDToast();
+        closeHUDForceModal();
       }
       if (isInitial) {
         restoreHUDSize(data.size_preset || "md");

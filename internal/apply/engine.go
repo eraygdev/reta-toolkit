@@ -264,6 +264,14 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 		analyzed.FilePath = relPath
 		analyzed.AbsPath = absPath
 
+		if op.ParseError != "" {
+			analyzed.Tier = TierRed
+			analyzed.Blocked = true
+			analyzed.Reason = op.ParseError
+			res.Operations = append(res.Operations, analyzed)
+			continue
+		}
+
 		if op.HasElision {
 			analyzed.Tier = TierRed
 			analyzed.Blocked = true

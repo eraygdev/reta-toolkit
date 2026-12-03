@@ -33,6 +33,7 @@ var webFS embed.FS
 type serverState struct {
 	sync.Mutex
 	Root          string
+	Port          int
 	Token         string
 	Markdown      string
 	RawOps        []ParsedOp
@@ -96,6 +97,7 @@ func StartInteractiveUI(root, initialMarkdown string) error {
 	port := listener.Addr().(*net.TCPAddr).Port
 	state := &serverState{
 		Root:        root,
+		Port:        port,
 		Token:       token,
 		Markdown:    initialMarkdown,
 		ShutdownSig: make(chan struct{}),
@@ -580,7 +582,11 @@ func (s *serverState) handleAPIHUDOpenFull(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	_ = ClearScopeHistory(ScopeWeb)
-	fullURL := fmt.Sprintf("http://%s/?token=%s", r.Host, s.Token)
+	host := r.Host
+	if host == "" && s.Port > 0 {
+		host = fmt.Sprintf("127.0.0.1:%d", s.Port)
+	}
+	fullURL := fmt.Sprintf("http://%s/?token=%s", host, s.Token)
 	openBrowser(fullURL)
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"ok":true}`))

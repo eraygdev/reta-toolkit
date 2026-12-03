@@ -497,6 +497,7 @@ func RunWatch() error {
 
 	_ = ClearScopeHistory(ScopeHUD)
 	state := &serverState{
+		Port:          port,
 		Token:         token,
 		IsWatchMode:   true,
 		HUDSizePreset: loadHUDSizePref(),

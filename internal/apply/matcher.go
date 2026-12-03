@@ -124,7 +124,7 @@ func LocateMatches(fileText string, op ParsedOp) ([]MatchCandidate, int, MatchMe
 	if candidates, score, ok := findAlreadyAppliedMatches(req); ok {
 		return prioritizeByScope(candidates, op.ScopeHint), score, MethodAlreadyApplied, "Already applied in target file."
 	}
-	if candidates := findFuzzyMatches(req); len(candidates) > 0 {
+	if candidates := findFuzzyMatches(req, op.ScopeHint); len(candidates) > 0 {
 		bestScore := candidates[0].Score
 		reason := "Near match with small differences."
 		if bestScore < minYellowScore {
@@ -286,7 +286,8 @@ func hasInsertedLinesAfter(req matchRequest, cand MatchCandidate, dedentedRep []
 	if startSpan < 1 || startSpan-1 >= len(req.spans) || startSpan+len(dedentedRep) > len(req.spans) {
 		return false
 	}
-	if strings.TrimSpace(req.fileText[cand.EndByte:req.spans[startSpan-1].EndByte]) != "" {
+	lineEnd := req.spans[startSpan-1].EndByte
+	if cand.EndByte < lineEnd && strings.TrimSpace(req.fileText[cand.EndByte:lineEnd]) != "" {
 		return false
 	}
 	dedentedNext, _ := dedentWindow(req.spans[startSpan : startSpan+len(dedentedRep)])
@@ -416,7 +417,7 @@ func buildCandidateText(matchedText, replaceText string, kind OpKind) string {
 		if replaceText == "" {
 			return matchedText
 		}
-		if strings.HasSuffix(replaceText, "\n") {
+		if strings.HasSuffix(replaceText, "\n") || strings.HasPrefix(matchedText, "\n") {
 			return replaceText + matchedText
 		}
 		return replaceText + "\n" + matchedText
@@ -424,7 +425,7 @@ func buildCandidateText(matchedText, replaceText string, kind OpKind) string {
 		if replaceText == "" {
 			return matchedText
 		}
-		if strings.HasPrefix(replaceText, "\n") {
+		if strings.HasPrefix(replaceText, "\n") || strings.HasSuffix(matchedText, "\n") {
 			return matchedText + replaceText
 		}
 		return matchedText + "\n" + replaceText
@@ -895,7 +896,7 @@ func charBigramSimilarity(first, second string) float64 {
 	return float64(2*matches) / float64((len(first)-1)+(len(second)-1))
 }
 
-func findFuzzyMatches(req matchRequest) []MatchCandidate {
+func findFuzzyMatches(req matchRequest, scopeHint string) []MatchCandidate {
 	rawFind := trimOuterBlankLines(strings.Split(req.findText, "\n"))
 	if len(rawFind) == 0 || len(req.spans) == 0 {
 		return nil
@@ -908,7 +909,7 @@ func findFuzzyMatches(req matchRequest) []MatchCandidate {
 	minWin := maxInt(1, len(normFind)-fuzzyWindowDelta)
 	maxWin := minInt(len(req.spans), len(normFind)+fuzzyWindowDelta)
 
-	bestScore, bestStart, bestEnd := findBestFuzzyWindow(normFile, normFind, minWin, maxWin)
+	bestScore, bestStart, bestEnd := findBestFuzzyWindow(normFile, normFind, req.spans, scopeHint, minWin, maxWin)
 	if bestScore < minFuzzyScore || bestStart < 0 {
 		return nil
 	}
@@ -947,16 +948,26 @@ func normalizeSpansForFuzzy(spans []lineSpan) []string {
 	return out
 }
 
-func findBestFuzzyWindow(normFile, normFind []string, minWin, maxWin int) (bestScore, bestStart, bestEnd int) {
+func findBestFuzzyWindow(normFile, normFind []string, spans []lineSpan, scopeHint string, minWin, maxWin int) (bestScore, bestStart, bestEnd int) {
 	bestStart = -1
 	bestEnd = -1
+	targetScope := scopeHint
+	if dotIdx := strings.LastIndexByte(targetScope, '.'); dotIdx >= 0 && dotIdx+1 < len(targetScope) {
+		targetScope = targetScope[dotIdx+1:]
+	}
+	bestScopeMatch := false
 	for winLen := minWin; winLen <= maxWin; winLen++ {
 		for i := 0; i <= len(normFile)-winLen; i++ {
 			score := lineSequenceSimilarity(normFile[i:i+winLen], normFind)
-			if score > bestScore {
+			if score < bestScore {
+				continue
+			}
+			scopeMatch := targetScope != "" && strings.EqualFold(detectEnclosingScope(spans, i+1), targetScope)
+			if score > bestScore || (score == bestScore && scopeMatch && !bestScopeMatch) {
 				bestScore = score
 				bestStart = i
 				bestEnd = i + winLen - 1
+				bestScopeMatch = scopeMatch
 			}
 		}
 	}

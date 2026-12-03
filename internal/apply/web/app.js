@@ -20,6 +20,8 @@ var inputHistoryIndex = -1;
 var activeFilter = null;
 var debounceTimer = null;
 var isBusy = false;
+var pendingReanalyze = false;
+var pendingReanalyzeReset = false;
 var isInputCollapsed = false;
 var isExplicitClose = false;
 var pendingForceTargets = null;
@@ -128,6 +130,12 @@ function setBusy(busy, targetBtn, busyLabel) {
   if (!busy) {
     render();
     updateInputHistoryButtons();
+    if (pendingReanalyze) {
+      var shouldReset = pendingReanalyzeReset;
+      pendingReanalyze = false;
+      pendingReanalyzeReset = false;
+      reanalyze(shouldReset);
+    }
   }
 }
 
@@ -294,7 +302,11 @@ function loadInitialAnalysis() {
 }
 
 function reanalyze(resetState) {
-  if (isBusy) return;
+  if (isBusy) {
+    pendingReanalyze = true;
+    pendingReanalyzeReset = pendingReanalyzeReset || !!resetState;
+    return;
+  }
   var btn = document.getElementById("reanalyzeBtn");
   var input = document.getElementById("markdownInput");
   var md = input ? input.value : "";
@@ -842,6 +854,10 @@ function buildCardElement(op, inGroup) {
       : "";
   var kindTag =
     '<span class="tag">' + escapeHtml(op.kind.replace(/_/g, " ")) + "</span>";
+  var newFileTag =
+    !isApplied && !op.file_exists && op.kind === "write_file"
+      ? '<span class="tag">new file</span>'
+      : "";
 
   var pathLabel = inGroup
     ? "L" + line
@@ -944,6 +960,7 @@ function buildCardElement(op, inGroup) {
     "</span>" +
     langTag +
     kindTag +
+    newFileTag +
     scopeTag +
     "</div>" +
     '<div class="card-right">' +
@@ -1072,8 +1089,13 @@ function render() {
 function applySingle(btn) {
   if (isBusy) return;
   var opId = btn.dataset.id;
+  var op = findOpById(opId);
   var selected = {};
   selected[opId] = selectedCand[opId] || 0;
+  if (op && op.tier === "red") {
+    openForceModal(selected, [op], 0, 0);
+    return;
+  }
   sendApply(selected, btn, "Applying...");
 }
 
