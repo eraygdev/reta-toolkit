@@ -122,19 +122,29 @@ EOF
     assert_not_contains "$content" "ignored.py"
 }
 
-setup_fake_xclip() {
+setup_fake_clipboard() {
     mkdir -p fakebin
     cat > fakebin/xclip <<'EOF'
 #!/usr/bin/env bash
 cat > "$CLIP_CAPTURE"
 EOF
-    chmod +x fakebin/xclip
+    cp fakebin/xclip fakebin/wl-copy
+    cat > fakebin/osascript <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-e" ]; then
+    shift 2
+fi
+for p in "$@"; do
+    printf 'file://%s\n' "$p"
+done > "$CLIP_CAPTURE"
+EOF
+    chmod +x fakebin/xclip fakebin/wl-copy fakebin/osascript
 }
 
 test_make_export_c_generates_and_invokes_clip() {
     command -v make >/dev/null 2>&1 || return 0
     setup_fake_home
-    setup_fake_xclip
+    setup_fake_clipboard
     write_retasign
     echo "print('hello')" > app.py
     cat > Makefile <<'EOF'
@@ -180,7 +190,7 @@ EOF
 test_make_export_code_c_exports_and_copies() {
     command -v make >/dev/null 2>&1 || return 0
     setup_fake_home
-    setup_fake_xclip
+    setup_fake_clipboard
     write_retasign
     echo "print('app')" > app.py
     echo "print('test')" > test_app.py
