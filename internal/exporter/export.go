@@ -130,8 +130,6 @@ var excludeExt = map[string]bool{
 	".lock": true, ".log": true, ".bak": true, ".tmp": true, ".swp": true, ".swo": true, ".orig": true, ".rej": true,
 }
 
-
-
 type sizedPath struct {
 	Path string
 	Size int64

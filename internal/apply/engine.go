@@ -64,9 +64,11 @@ type undoScopeIndex struct {
 }
 
 type undoFileRecord struct {
-	RelPosix    string `json:"rel_posix"`
-	BeforeExist bool   `json:"before_exist"`
-	AfterExist  bool   `json:"after_exist"`
+	RelPosix    string      `json:"rel_posix"`
+	BeforeExist bool        `json:"before_exist"`
+	AfterExist  bool        `json:"after_exist"`
+	BeforeMode  os.FileMode `json:"before_mode,omitempty"`
+	AfterMode   os.FileMode `json:"after_mode,omitempty"`
 }
 
 type undoStepMeta struct {
@@ -81,8 +83,10 @@ type undoFileSnapshot struct {
 	RelPosix    string
 	BeforeExist bool
 	BeforeBytes []byte
+	BeforeMode  os.FileMode
 	AfterExist  bool
 	AfterBytes  []byte
+	AfterMode   os.FileMode
 }
 
 // GenerateSessionToken creates session token.
@@ -628,9 +632,8 @@ func analyzePatchOp(wt *workspaceTracker, op ParsedOp, target resolvedTarget, an
 		diskCands, diskScore, diskMethod, diskReason = LocateMatches(target.diskState.Text, op)
 	}
 
-	needVirtualFallback := hasVirtual && vState.Exists && (
-		!target.diskState.Exists ||
-			(diskMethod != MethodAlreadyApplied && (len(diskCands) == 0 || diskScore < minYellowScore)))
+	needVirtualFallback := hasVirtual && vState.Exists && (!target.diskState.Exists ||
+		(diskMethod != MethodAlreadyApplied && (len(diskCands) == 0 || diskScore < minYellowScore)))
 
 	if needVirtualFallback {
 		vCands, vScore, vMethod, vReason := LocateMatches(vState.Text, op)
@@ -663,7 +666,7 @@ func analyzePatchOp(wt *workspaceTracker, op ParsedOp, target resolvedTarget, an
 		_, vScore, vMethod, _ := LocateMatches(vState.Text, op)
 		if vMethod == MethodAlreadyApplied {
 			analyzed.Warnings = appendUniqueWarning(analyzed.Warnings, "Note: this change already appears in an earlier edit to this file.")
-		} else if vScore < minYellowScore {
+		} else if vScore < diskScore && vScore < minYellowScore {
 			analyzed.Warnings = appendUniqueWarning(analyzed.Warnings, "Note: target code is changed or removed by an earlier edit in this file.")
 		}
 	}
@@ -768,6 +771,7 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 
 		case OpWriteFile:
 			fileText := target.diskState.Text
+			normReplace := fsutil.NormalizeText(op.Replace)
 			diffReplace := op.Replace
 			if !target.diskState.Exists {
 				analyzed.Method = MethodNewFile
@@ -775,7 +779,7 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 				analyzed.Score = exactMatchScore
 				analyzed.CanApply = true
 				analyzed.Reason = "Create new file."
-			} else if fileText == fsutil.NormalizeText(op.Replace) {
+			} else if textMatchesIgnoringSingleEOFNewline(fileText, normReplace) {
 				analyzed.Method = MethodAlreadyApplied
 				analyzed.Tier = TierBlue
 				analyzed.Score = exactMatchScore
@@ -965,6 +969,23 @@ func missingFileReason(relPath string, ambiguous []string) string {
 	return fmt.Sprintf("File '%s' not found.", relPath)
 }
 
+func textMatchesIgnoringSingleEOFNewline(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if a == "" || b == "" {
+		return false
+	}
+	return strings.TrimSuffix(a, "\n") == strings.TrimSuffix(b, "\n")
+}
+
+func spansOverlap(a, b MatchCandidate) bool {
+	if a.StartByte == a.EndByte && b.StartByte == b.EndByte {
+		return a.StartByte == b.StartByte
+	}
+	return a.StartByte <= b.EndByte && b.StartByte <= a.EndByte
+}
+
 func detectBatchOverlaps(ops []AnalyzedOp) {
 	byFile := make(map[string][]int)
 	for i := range ops {
@@ -986,7 +1007,7 @@ func detectBatchOverlaps(ops []AnalyzedOp) {
 			for b := a + 1; b < len(indices); b++ {
 				ib := indices[b]
 				cb := ops[ib].Candidates[0]
-				if ca.StartByte < cb.EndByte && cb.StartByte < ca.EndByte {
+				if spansOverlap(ca, cb) {
 					msg := "Overlaps with another edit in this file; apply one at a time."
 					ops[ia].Warnings = appendUniqueWarning(ops[ia].Warnings, msg)
 					ops[ib].Warnings = appendUniqueWarning(ops[ib].Warnings, msg)
@@ -1170,6 +1191,9 @@ func captureBeforeSnapshots(root string, affected map[string]bool) ([]*undoFileS
 		if err == nil {
 			snap.BeforeExist = true
 			snap.BeforeBytes = data
+			if info, statErr := os.Stat(abs); statErr == nil {
+				snap.BeforeMode = info.Mode().Perm()
+			}
 		} else if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("reading %s: %w", relPosix, err)
 		}
@@ -1187,9 +1211,13 @@ func captureAfterSnapshots(snaps []*undoFileSnapshot) error {
 		if err == nil {
 			snap.AfterExist = true
 			snap.AfterBytes = data
+			if info, statErr := os.Stat(snap.AbsPath); statErr == nil {
+				snap.AfterMode = info.Mode().Perm()
+			}
 		} else if os.IsNotExist(err) {
 			snap.AfterExist = false
 			snap.AfterBytes = nil
+			snap.AfterMode = 0
 		} else {
 			return fmt.Errorf("reading %s: %w", snap.RelPosix, err)
 		}
@@ -1234,6 +1262,8 @@ func recordStepInScope(scope, root, stepID string, appliedIDs []string, snaps []
 			RelPosix:    snap.RelPosix,
 			BeforeExist: snap.BeforeExist,
 			AfterExist:  snap.AfterExist,
+			BeforeMode:  snap.BeforeMode,
+			AfterMode:   snap.AfterMode,
 		})
 	}
 
@@ -1304,10 +1334,18 @@ func restoreStepSnapshots(stepDir, targetRoot string, files []undoFileRecord, is
 			errs = append(errs, fmt.Errorf("creating dir for %s: %w", rec.RelPosix, mkErr))
 			continue
 		}
-		if wErr := os.WriteFile(targetAbs, data, 0o644); wErr != nil {
+		mode := rec.AfterMode
+		if isUndo {
+			mode = rec.BeforeMode
+		}
+		if mode == 0 {
+			mode = 0o644
+		}
+		if wErr := os.WriteFile(targetAbs, data, mode); wErr != nil {
 			errs = append(errs, fmt.Errorf("writing %s: %w", rec.RelPosix, wErr))
 			continue
 		}
+		_ = os.Chmod(targetAbs, mode)
 		restoredCount++
 	}
 	if len(errs) > 0 {

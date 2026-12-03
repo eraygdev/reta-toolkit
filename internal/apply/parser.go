@@ -14,6 +14,7 @@ const (
 	minPathExtLength     = 2
 	maxPathExtLength     = 12
 	maxDirectiveLineLen  = 140
+	maxHeaderTrailWords  = 3
 
 	segKindText          = "text"
 	segKindFence         = "fence"
@@ -58,8 +59,6 @@ var (
 		regexp.MustCompile(`(?m)^\s*\.\.\.\s*(?:existing|rest|unchanged|mevcut|devamı)\b`),
 	}
 )
-
-
 
 type fencedBlock struct {
 	Lang     string
@@ -122,6 +121,7 @@ type markdownParser struct {
 	currentFiles            []string
 	currentFileRaw          string
 	currentFileHeadingLevel int
+	activeHeadingLevel      int
 	pendingLabel            string
 	pendingLabelRaw         string
 	pendingScope            string
@@ -207,7 +207,12 @@ func (p *markdownParser) processText(text string) {
 		}
 		if filePaths, isWriteHint := extractFilePathsFromLine(rawLine); len(filePaths) > 0 {
 			primary := filePaths[0]
-			if primary != p.currentFile || !stringSlicesEqual(filePaths, p.currentFiles) {
+			lvl := headingLevel(trimmed)
+			if lvl > 0 {
+				p.activeHeadingLevel = lvl
+			}
+			isFileChanged := primary != p.currentFile || !stringSlicesEqual(filePaths, p.currentFiles)
+			if isFileChanged {
 				p.flushPendingFind()
 				p.currentFile = primary
 				p.currentFiles = append([]string(nil), filePaths...)
@@ -218,7 +223,11 @@ func (p *markdownParser) processText(text string) {
 				p.pendingScope = ""
 			}
 			p.currentFileRaw = trimmed
-			p.currentFileHeadingLevel = headingLevel(trimmed)
+			if lvl > 0 {
+				p.currentFileHeadingLevel = lvl
+			} else if isFileChanged {
+				p.currentFileHeadingLevel = p.activeHeadingLevel
+			}
 			if isWriteHint {
 				p.pendingLabel = labelWriteFile
 				p.pendingLabelRaw = trimmed
@@ -234,7 +243,23 @@ func (p *markdownParser) processText(text string) {
 			p.proseAfterEmitted = false
 			continue
 		}
-		if isSectionResetLine(trimmed, p.currentFileHeadingLevel) {
+		if lvl := headingLevel(trimmed); lvl > 0 {
+			shouldReset := isSectionResetLine(trimmed, p.currentFileHeadingLevel)
+			p.activeHeadingLevel = lvl
+			if shouldReset {
+				p.flushPendingFind()
+				p.currentFile = ""
+				p.currentFiles = nil
+				p.currentFileRaw = ""
+				p.currentFileHeadingLevel = 0
+				p.pendingLabel = ""
+				p.pendingLabelRaw = ""
+				p.pendingScope = ""
+				p.proseAfterFind = false
+				p.proseAfterEmitted = false
+				continue
+			}
+		} else if isSectionResetLine(trimmed, p.currentFileHeadingLevel) {
 			p.flushPendingFind()
 			p.currentFile = ""
 			p.currentFiles = nil
@@ -659,11 +684,12 @@ func looksLikePath(tok string) bool {
 	if cleaned == "" || strings.ContainsAny(cleaned, " \t") || strings.Contains(cleaned, "://") {
 		return false
 	}
-	if strings.ContainsAny(cleaned, "();=") {
+	if strings.ContainsAny(cleaned, "();=") || strings.Contains(cleaned, "...") {
 		return false
 	}
 	if strings.Contains(cleaned, "/") {
-		return !strings.HasSuffix(cleaned, "/") && !strings.HasPrefix(cleaned, "..")
+		base := filepath.Base(cleaned)
+		return !strings.HasSuffix(cleaned, "/") && base != "." && base != ".."
 	}
 	base := filepath.Base(cleaned)
 	if knownExtensionlessFiles[base] {
@@ -1062,6 +1088,18 @@ func isPathOnlyConnectorLine(trimmed string) bool {
 	return true
 }
 
+func hasShortBacktickPrefix(trimmed, candidate string) bool {
+	prefix := "`" + candidate + "`"
+	if !strings.HasPrefix(trimmed, prefix) {
+		return false
+	}
+	rest := strings.TrimSpace(trimmed[len(prefix):])
+	if rest == "" {
+		return true
+	}
+	return len(strings.Fields(rest)) <= maxHeaderTrailWords
+}
+
 func extractHeadingFilePaths(trimmed string) []string {
 	lvl := headingLevel(trimmed)
 	if lvl == 0 {
@@ -1130,7 +1168,7 @@ func extractFilePathsFromLine(line string) ([]string, bool) {
 		if len(btStrong) == 1 {
 			norm := normalizeLabelText(trimmed)
 			if strings.HasSuffix(trimmed, ":") || strings.HasSuffix(trimmed, "：") ||
-				strings.HasPrefix(trimmed, "`"+btStrong[0]+"`") ||
+				hasShortBacktickPrefix(trimmed, btStrong[0]) ||
 				strings.HasPrefix(norm, "in ") || strings.Contains(norm, "dosyasinda") || strings.Contains(norm, "icinde") {
 				return btStrong, isWriteHint
 			}

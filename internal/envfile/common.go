@@ -177,5 +177,3 @@ func resolveEnvMarker(key, marker string, isTTY bool) (resolved, kind string, er
 		return marker, "", nil
 	}
 }
-
-
