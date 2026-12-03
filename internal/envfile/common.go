@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/eraygdev/reta-toolkit/internal/fsutil"
@@ -179,14 +178,4 @@ func resolveEnvMarker(key, marker string, isTTY bool) (resolved, kind string, er
 	}
 }
 
-func writePrivateFile(path, content string) error {
-	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
-	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0o600)
-}
+

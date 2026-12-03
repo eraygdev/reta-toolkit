@@ -96,7 +96,7 @@ func RequireSignatureForPath(targetDir string) error {
 	if cwd, err := os.Getwd(); err == nil {
 		absTarget := paths.ResolveAbs(targetDir)
 		absCwd := paths.ResolveAbs(cwd)
-		if rel, relErr := filepath.Rel(absCwd, absTarget); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if paths.IsWithinDir(absCwd, absTarget, true) {
 			if ReadSignatureID(absCwd) != "" {
 				return nil
 			}

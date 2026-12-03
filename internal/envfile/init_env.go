@@ -138,7 +138,7 @@ func RunInitEnv(args []string) error {
 		return nil
 	}
 
-	if err := writePrivateFile(outputPath, result); err != nil {
+	if err := fsutil.WritePrivateFile(outputPath, []byte(result)); err != nil {
 		return cli.Wrap(1, err, "")
 	}
 

@@ -21,6 +21,7 @@ import (
 
 	"github.com/eraygdev/reta-toolkit/internal/clip"
 	"github.com/eraygdev/reta-toolkit/internal/config"
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
@@ -184,6 +185,14 @@ func hudDimensions(preset string) (width, height int) {
 	}
 }
 
+func hudDimensionMap() map[string]map[string]int {
+	return map[string]map[string]int{
+		hudSizeSmall:  {"width": hudSmallWidth, "height": hudSmallHeight},
+		hudSizeMedium: {"width": hudMedWidth, "height": hudMedHeight},
+		hudSizeLarge:  {"width": hudLargeWidth, "height": hudLargeHeight},
+	}
+}
+
 func loadHUDSizePref() string {
 	cacheDir, err := paths.CacheDir()
 	if err != nil {
@@ -215,14 +224,11 @@ func saveHUDSizePref(size string) {
 	if err != nil {
 		return
 	}
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
-		return
-	}
 	encoded, err := json.Marshal(hudPrefs{Size: size})
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(filepath.Join(cacheDir, hudPrefsFileName), encoded, 0o600)
+	_ = fsutil.WritePrivateFile(filepath.Join(cacheDir, hudPrefsFileName), encoded)
 }
 
 func selectMonitorRect(monitors []monitorRect, pref int) (monitorRect, bool) {
@@ -426,11 +432,7 @@ func (wc *watchCoordinator) handleClipboardUpdate(isCopyEvent bool) {
 }
 
 func disableChromiumProfileTranslate(profileDir string) {
-	defaultDir := filepath.Join(profileDir, "Default")
-	if err := os.MkdirAll(defaultDir, 0o755); err != nil {
-		return
-	}
-	prefsPath := filepath.Join(defaultDir, "Preferences")
+	prefsPath := filepath.Join(profileDir, "Default", "Preferences")
 	prefs := make(map[string]any)
 	if raw, err := os.ReadFile(prefsPath); err == nil {
 		_ = json.Unmarshal(raw, &prefs)
@@ -438,7 +440,7 @@ func disableChromiumProfileTranslate(profileDir string) {
 	prefs["translate"] = map[string]any{"enabled": false}
 	prefs["translate_blocked_languages"] = []string{"en", "tr"}
 	if encoded, err := json.Marshal(prefs); err == nil {
-		_ = os.WriteFile(prefsPath, encoded, 0o600)
+		_ = fsutil.WritePrivateFile(prefsPath, encoded)
 	}
 }
 
@@ -657,9 +659,6 @@ func writeWatchState(port int, token string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(statePath), 0o755); err != nil {
-		return "", fmt.Errorf("creating cache directory: %w", err)
-	}
 	encoded, err := json.Marshal(watchStateFile{
 		PID:   os.Getpid(),
 		Port:  port,
@@ -668,8 +667,8 @@ func writeWatchState(port int, token string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("encoding watch state: %w", err)
 	}
-	if err := os.WriteFile(statePath, encoded, 0o600); err != nil {
-		return "", fmt.Errorf("writing %s: %w", statePath, err)
+	if err := fsutil.WritePrivateFile(statePath, encoded); err != nil {
+		return "", err
 	}
 	return statePath, nil
 }

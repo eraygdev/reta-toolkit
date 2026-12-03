@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/eraygdev/reta-toolkit/internal/cli"
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
@@ -191,8 +192,8 @@ func appendEnvLines(envPath string, newLines []string) error {
 	if existing != "" && !strings.HasSuffix(existing, "\n") {
 		prefix = "\n"
 	}
-	if err := writePrivateFile(envPath, existing+prefix+strings.Join(newLines, "\n")+"\n"); err != nil {
-		return fmt.Errorf("writing %s: %w", envPath, err)
+	if err := fsutil.WritePrivateFile(envPath, []byte(existing+prefix+strings.Join(newLines, "\n")+"\n")); err != nil {
+		return err
 	}
 	return nil
 }

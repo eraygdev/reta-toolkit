@@ -18,12 +18,19 @@ func TestIsSensitivePathAndBinaryDetection(t *testing.T) {
 		{".env", true},
 		{".env.local", true},
 		{".env.production", true},
+		{".env.staging", true},
 		{"server.pem", true},
 		{"priv.key", true},
+		{"cert.p12", true},
+		{"cert.pfx", true},
 		{"id_rsa", true},
+		{"id_ed25519", true},
+		{"id_ecdsa", true},
 		{".env.example", false},
 		{".env.sample", false},
+		{".env.template", false},
 		{"project_export.md", false},
+		{"project_export.txt", false},
 		{"main.go", false},
 	}
 	for _, tc := range pathCases {
@@ -191,4 +198,22 @@ func TestCheckSecretsFlagsNonGitPatternsAndGitignore(t *testing.T) {
 	runErr, warnOut := testutil.CaptureStdoutErr(t, func() error { return Run(nil) })
 	testutil.AssertExitCode(t, runErr, 0)
 	testutil.AssertContains(t, warnOut, ".gitignore not found")
+
+	gitSubRoot := t.TempDir()
+	testutil.InitGitRepo(t, gitSubRoot)
+	if _, err := retasign.WriteSignature(gitSubRoot); err != nil {
+		t.Fatal(err)
+	}
+	subDir := filepath.Join(gitSubRoot, "nested")
+	testutil.WriteFile(t, filepath.Join(gitSubRoot, ".gitignore"), ".env*\n")
+	testutil.WriteFile(t, filepath.Join(subDir, "ok.py"), "print('ok')\n")
+	testutil.WriteFile(t, filepath.Join(gitSubRoot, ".env.local"), "SECRET=1\n")
+	testutil.RunGit(t, gitSubRoot, "add", ".gitignore", "nested/ok.py")
+	if chErr := os.Chdir(subDir); chErr != nil {
+		t.Fatal(chErr)
+	}
+	testutil.AssertExitCode(t, Run([]string{"--staged"}), 0)
+
+	testutil.RunGit(t, gitSubRoot, "add", "-f", ".env.local")
+	testutil.AssertExitCode(t, Run([]string{"--staged"}), 1)
 }

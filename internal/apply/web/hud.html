@@ -25,8 +25,8 @@
                         title="Auto-close countdown (interact to pause)">5s</span>
                     <button type="button" id="hudOpenFullBtn" class="hud-btn-mini" onclick="openFullUI()"
                         title="Open full diff review UI">Full UI</button>
-                    <button type="button" id="hudCloseBtn" class="hud-btn-icon" onclick="dismissHUD()"
-                        title="Close HUD" aria-label="Close HUD">×</button>
+                    <button type="button" id="hudCloseBtn" class="hud-btn-icon" onclick="dismissHUD()" title="Close HUD"
+                        aria-label="Close HUD">×</button>
                 </div>
             </header>
 
@@ -38,14 +38,12 @@
                 <div class="apply-pill hud-apply-pill" role="group" aria-label="Choose match tiers to apply">
                     <div class="tier-check-group">
                         <button type="button" id="hudPickGreen" class="tier-check hud-tier-btn green checked"
-                            onclick="toggleHUDTier('green')" aria-pressed="true"
-                            title="Include Exact Match (green)">
+                            onclick="toggleHUDTier('green')" aria-pressed="true" title="Include Exact Match (green)">
                             <span class="tier-check-mark" aria-hidden="true">✓</span>
                             <span id="hudCountGreen" class="hud-tier-count">0</span>
                         </button>
                         <button type="button" id="hudPickYellow" class="tier-check hud-tier-btn yellow"
-                            onclick="toggleHUDTier('yellow')" aria-pressed="false"
-                            title="Include Near Match (yellow)">
+                            onclick="toggleHUDTier('yellow')" aria-pressed="false" title="Include Near Match (yellow)">
                             <span class="tier-check-mark" aria-hidden="true"></span>
                             <span id="hudCountYellow" class="hud-tier-count">0</span>
                         </button>
@@ -100,6 +98,7 @@
         </div>
     </div>
 
+    <script src="/common.js"></script>
     <script src="/hud.js"></script>
 </body>
 

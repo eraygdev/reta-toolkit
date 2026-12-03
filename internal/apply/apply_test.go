@@ -808,6 +808,12 @@ func TestServerAdditionalEndpointsAndErrors(t *testing.T) {
 		t.Fatalf("styles.css GET = %d (%s)", cssRec.Code, cssRec.Header().Get("Content-Type"))
 	}
 
+	commonRec := httptest.NewRecorder()
+	handleStaticAsset("web/common.js", "application/javascript; charset=utf-8")(commonRec, httptest.NewRequest(http.MethodGet, "/common.js", nil))
+	if commonRec.Code != http.StatusOK || !strings.Contains(commonRec.Body.String(), "RetaApplyCommon") {
+		t.Fatalf("common.js GET = %d", commonRec.Code)
+	}
+
 	cssPostRec := httptest.NewRecorder()
 	handleStaticAsset("web/styles.css", "text/css")(cssPostRec, httptest.NewRequest(http.MethodPost, "/styles.css", nil))
 	if cssPostRec.Code != http.StatusMethodNotAllowed {
@@ -1049,7 +1055,7 @@ func TestHUDAndRedoServerEndpoints(t *testing.T) {
 
 	stateRec := httptest.NewRecorder()
 	state.handleAPIHUDState(stateRec, httptest.NewRequest(http.MethodGet, "/api/hud/state?token=hud-tok", nil))
-	if stateRec.Code != http.StatusOK || !strings.Contains(stateRec.Body.String(), filepath.Base(root)) {
+	if stateRec.Code != http.StatusOK || !strings.Contains(stateRec.Body.String(), filepath.Base(root)) || !strings.Contains(stateRec.Body.String(), `"dimensions"`) {
 		t.Fatalf("GET /api/hud/state = %d body=%s", stateRec.Code, stateRec.Body.String())
 	}
 
@@ -1394,5 +1400,256 @@ func TestEngineBasenameShrinkOverlapAndFormatting(t *testing.T) {
 		if err != nil || info.Mode().Perm()&0o111 == 0 {
 			t.Fatalf("expected executable permission preserved, got %v (%v)", info.Mode().Perm(), err)
 		}
+	}
+}
+
+func TestParseMarkdownGuardsFenceAttrsAndDiffHeadingFallback(t *testing.T) {
+	cases := []struct {
+		name      string
+		md        string
+		wantCount int
+		check     func(t *testing.T, ops []ParsedOp)
+	}{
+		{
+			name: "fence_path_info_and_attribute_with_bash_noise_skipped",
+			md: strings.Join([]string{
+				"```src/direct.go",
+				"package main",
+				"```",
+				"```bash",
+				"go test ./...",
+				"```",
+				"```go path=src/attr.go",
+				"package attr",
+				"```",
+			}, "\n"),
+			wantCount: 2,
+			check: func(t *testing.T, ops []ParsedOp) {
+				if ops[0].FilePath != "src/direct.go" || ops[0].Kind != OpWriteFile {
+					t.Fatalf("unexpected op[0]: %+v", ops[0])
+				}
+				if ops[1].FilePath != "src/attr.go" || ops[1].Kind != OpWriteFile {
+					t.Fatalf("unexpected op[1]: %+v", ops[1])
+				}
+			},
+		},
+		{
+			name: "incompatible_unlabeled_fence_pair_rejected",
+			md: strings.Join([]string{
+				"File: main.go",
+				"```go",
+				"package main",
+				"```",
+				"Run this command:",
+				"```python",
+				"print('ignore')",
+				"```",
+			}, "\n"),
+			wantCount: 1,
+			check: func(t *testing.T, ops []ParsedOp) {
+				if ops[0].FilePath != "main.go" || ops[0].Kind != OpWriteFile || ops[0].IsInferred {
+					t.Fatalf("expected non-inferred OpWriteFile for main.go, got %+v", ops[0])
+				}
+			},
+		},
+		{
+			name: "explicit_find_without_replace_records_parse_error",
+			md: strings.Join([]string{
+				"File: main.go",
+				"Find:",
+				"```go",
+				"oldFunc()",
+				"```",
+			}, "\n"),
+			wantCount: 1,
+			check: func(t *testing.T, ops []ParsedOp) {
+				if ops[0].ParseError == "" {
+					t.Fatal("expected ParseError for orphan Find block")
+				}
+			},
+		},
+		{
+			name: "diff_fence_uses_heading_file_fallback",
+			md: strings.Join([]string{
+				"### `pkg/util.go`",
+				"```diff",
+				"@@ -1,1 +1,1 @@",
+				"-return false",
+				"+return true",
+				"```",
+			}, "\n"),
+			wantCount: 1,
+			check: func(t *testing.T, ops []ParsedOp) {
+				if ops[0].FilePath != "pkg/util.go" || ops[0].Kind != OpReplace || ops[0].Find != "return false" || ops[0].Replace != "return true" {
+					t.Fatalf("unexpected diff op: %+v", ops[0])
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ops := ParseMarkdown(tc.md)
+			if len(ops) != tc.wantCount {
+				t.Fatalf("ParseMarkdown() len = %d, want %d: %+v", len(ops), tc.wantCount, ops)
+			}
+			if tc.check != nil {
+				tc.check(t, ops)
+			}
+		})
+	}
+}
+
+func TestMatcherOverlapLowFuzzyAndCandidateSelection(t *testing.T) {
+	dir := testutil.EnterTempDir(t)
+	root := paths.ResolveAbs(dir)
+	if _, err := retasign.WriteSignature(root); err != nil {
+		t.Fatal(err)
+	}
+
+	overlapSrc := "func init() {\n\tx := 1\n\ty := 2\n}\n"
+	_, _, method, _ := LocateMatches(overlapSrc, ParsedOp{
+		Kind:    OpReplace,
+		Find:    "x := 1",
+		Replace: "x := 1\ny := 2",
+	})
+	if method != MethodAlreadyApplied {
+		t.Fatalf("expected overlapping prefix expansion to detect MethodAlreadyApplied, got %s", method)
+	}
+
+	lowFuzzyFile := testutil.WriteFile(t, filepath.Join(root, "fuzzy.go"), strings.Join([]string{
+		"func calc() int {",
+		"\talpha := loadInputValue()",
+		"\tbeta := validateInputValue(alpha)",
+		"\tgamma := transformInputValue(beta)",
+		"\tdelta := finalizeOutput(gamma)",
+		"\treturn delta",
+		"}",
+	}, "\n")+"\n")
+	sameFile := testutil.WriteFile(t, filepath.Join(root, "same.txt"), "exact\n")
+	multiFile := testutil.WriteFile(t, filepath.Join(root, "multi.go"), strings.Join([]string{
+		"func a() { val := 1 }",
+		"func b() { val := 1 }",
+	}, "\n")+"\n")
+
+	ops := []ParsedOp{
+		{
+			Index:    1,
+			FilePath: "fuzzy.go",
+			Kind:     OpReplace,
+			Find:     "\talpha := loadInputValue()\n\tbeta := validateInputValue(alpha)\n\tgamma := transformOtherValue(beta)\n\tdelta := finalizeOtherOutput(gamma)\n\treturn delta",
+			Replace:  "\treturn 0",
+		},
+		{
+			Index:    2,
+			FilePath: "same.txt",
+			Kind:     OpWriteFile,
+			Replace:  "exact\n",
+		},
+		{
+			Index:    3,
+			FilePath: "multi.go",
+			Kind:     OpReplace,
+			Find:     "val := 1",
+			Replace:  "val := 99",
+		},
+		{
+			Index:      4,
+			FilePath:   "fuzzy.go",
+			Kind:       OpReplace,
+			Find:       "missing",
+			ParseError: "Find block had no matching Replace block.",
+		},
+	}
+
+	res, err := AnalyzeWorkspace(root, ops)
+	if err != nil {
+		t.Fatalf("AnalyzeWorkspace failed: %v", err)
+	}
+	if res.Operations[0].Tier != TierRed || res.Operations[0].Blocked || !res.Operations[0].CanApply {
+		t.Fatalf("expected low fuzzy match to be TierRed and applicable, got %+v", res.Operations[0])
+	}
+	if res.Operations[1].Tier != TierBlue || res.Operations[1].Method != MethodAlreadyApplied || res.Operations[1].CanApply {
+		t.Fatalf("expected identical OpWriteFile to be TierBlue, got %+v", res.Operations[1])
+	}
+	if !res.Operations[3].Blocked || res.Operations[3].Tier != TierRed {
+		t.Fatalf("expected ParseError op to be blocked TierRed, got %+v", res.Operations[3])
+	}
+
+	applied, err := ApplySelected(root, ops, map[string]int{"op-2": 0, "op-3": 1, "op-4": 0})
+	if err != nil {
+		t.Fatalf("ApplySelected failed: %v", err)
+	}
+	if len(applied) != 1 || applied[0] != "op-3" {
+		t.Fatalf("applied = %v, want [op-3]", applied)
+	}
+	gotMulti := testutil.ReadFile(t, multiFile)
+	testutil.AssertContains(t, gotMulti, "func a() { val := 1 }")
+	testutil.AssertContains(t, gotMulti, "func b() { val := 99 }")
+
+	if err := os.Remove(filepath.Join(root, retasign.SignFilename)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UndoLatest(root); err != nil {
+		t.Fatalf("UndoLatest fallback root failed: %v", err)
+	}
+	testutil.AssertContains(t, testutil.ReadFile(t, multiFile), "func b() { val := 1 }")
+	_ = lowFuzzyFile
+	_ = sameFile
+}
+
+func TestServerWatchCloseAndHUDErrorBranches(t *testing.T) {
+	dir := testutil.EnterTempDir(t)
+	root := paths.ResolveAbs(dir)
+
+	state := &serverState{
+		Root:        root,
+		Token:       "srv-tok",
+		IsWatchMode: true,
+		ShutdownSig: make(chan struct{}),
+	}
+
+	watchCloseRec := httptest.NewRecorder()
+	state.handleAPIClose(watchCloseRec, httptest.NewRequest(http.MethodPost, "/api/close?beacon=1&token=srv-tok", nil))
+	if watchCloseRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/close in watch mode = %d, want 200", watchCloseRec.Code)
+	}
+	select {
+	case <-state.ShutdownSig:
+		t.Fatal("ShutdownSig must not close on /api/close in watch mode")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	nonWatch := &serverState{Root: root, Token: "srv-tok", IsWatchMode: false, ShutdownSig: make(chan struct{})}
+	shutBadMode := httptest.NewRecorder()
+	nonWatch.handleAPIHUDShutdown(shutBadMode, httptest.NewRequest(http.MethodPost, "/api/hud/shutdown?token=srv-tok", nil))
+	if shutBadMode.Code != http.StatusBadRequest {
+		t.Fatalf("POST /api/hud/shutdown outside watch mode = %d, want 400", shutBadMode.Code)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+		method  string
+		path    string
+		body    string
+		want    int
+	}{
+		{"hud_size_get", state.handleAPIHUDSize, http.MethodGet, "/api/hud/size?token=srv-tok", "", http.StatusMethodNotAllowed},
+		{"hud_size_bad_json", state.handleAPIHUDSize, http.MethodPost, "/api/hud/size?token=srv-tok", "{", http.StatusBadRequest},
+		{"hud_size_sm_ok", state.handleAPIHUDSize, http.MethodPost, "/api/hud/size?token=srv-tok", `{"size":"sm"}`, http.StatusOK},
+		{"hud_project_get", state.handleAPIHUDProject, http.MethodGet, "/api/hud/project?token=srv-tok", "", http.StatusMethodNotAllowed},
+		{"hud_project_bad_json", state.handleAPIHUDProject, http.MethodPost, "/api/hud/project?token=srv-tok", "{", http.StatusBadRequest},
+		{"open_get", state.handleAPIOpen, http.MethodGet, "/api/open?token=srv-tok", "", http.StatusMethodNotAllowed},
+		{"open_unauth", state.handleAPIOpen, http.MethodPost, "/api/open", `{"path":"a.go","line":1}`, http.StatusUnauthorized},
+		{"open_bad_json", state.handleAPIOpen, http.MethodPost, "/api/open?token=srv-tok", "{", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			tc.handler(rec, httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)))
+			if rec.Code != tc.want {
+				t.Fatalf("%s = %d, want %d", tc.name, rec.Code, tc.want)
+			}
+		})
 	}
 }

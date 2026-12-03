@@ -29,7 +29,7 @@ const (
 	hudActiveGrace     = 2 * time.Second
 )
 
-//go:embed web/index.html web/styles.css web/app.js web/hud.html web/hud.css web/hud.js
+//go:embed web/index.html web/styles.css web/common.js web/app.js web/hud.html web/hud.css web/hud.js
 var webFS embed.FS
 
 type serverState struct {
@@ -107,10 +107,8 @@ func StartInteractiveUI(root, initialMarkdown string) error {
 		ShutdownSig: make(chan struct{}),
 	}
 
-	mux := newServerMux(state)
-
 	srv := &http.Server{
-		Handler:      mux,
+		Handler:      newServerMux(state),
 		ReadTimeout:  serverReadTimeout,
 		WriteTimeout: serverWriteTimeout,
 	}
@@ -135,6 +133,7 @@ func newServerMux(state *serverState) *http.ServeMux {
 	mux.HandleFunc("/", state.handleIndex)
 	mux.HandleFunc("/hud", state.handleHUD)
 	mux.HandleFunc("/styles.css", handleStaticAsset("web/styles.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("/common.js", handleStaticAsset("web/common.js", "application/javascript; charset=utf-8"))
 	mux.HandleFunc("/app.js", handleStaticAsset("web/app.js", "application/javascript; charset=utf-8"))
 	mux.HandleFunc("/hud.css", handleStaticAsset("web/hud.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("/hud.js", handleStaticAsset("web/hud.js", "application/javascript; charset=utf-8"))
@@ -163,6 +162,34 @@ func (s *serverState) checkToken(r *http.Request) bool {
 	return t == s.Token
 }
 
+func (s *serverState) authorizeRequest(w http.ResponseWriter, r *http.Request, allowedMethod string) bool {
+	if allowedMethod != "" && r.Method != allowedMethod {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return false
+	}
+	if !s.checkToken(r) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	return true
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+	}
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
 func handleStaticAsset(assetPath, contentType string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -185,8 +212,7 @@ func (s *serverState) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	if !s.authorizeRequest(w, r, "") {
 		return
 	}
 	s.cancelPendingClose()
@@ -201,8 +227,7 @@ func (s *serverState) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *serverState) handleAPIClipboard(w http.ResponseWriter, r *http.Request) {
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	if !s.authorizeRequest(w, r, "") {
 		return
 	}
 	clipText, err := clip.ReadSystemClipboard()
@@ -210,8 +235,7 @@ func (s *serverState) handleAPIClipboard(w http.ResponseWriter, r *http.Request)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"markdown": clipText})
+	writeJSON(w, http.StatusOK, map[string]string{"markdown": clipText})
 }
 
 func resolveRequestScope(raw string) string {
@@ -233,8 +257,7 @@ func decodeScopePayload(r *http.Request) (string, error) {
 }
 
 func (s *serverState) handleAPIAnalyze(w http.ResponseWriter, r *http.Request) {
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	if !s.authorizeRequest(w, r, "") {
 		return
 	}
 	s.cancelPendingClose()
@@ -247,8 +270,7 @@ func (s *serverState) handleAPIAnalyze(w http.ResponseWriter, r *http.Request) {
 			Markdown string `json:"markdown"`
 			Scope    string `json:"scope"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if !decodeJSONBody(w, r, &payload) {
 			return
 		}
 		s.Markdown = payload.Markdown
@@ -265,20 +287,14 @@ func (s *serverState) handleAPIAnalyze(w http.ResponseWriter, r *http.Request) {
 	}
 	s.RawOps = rawOps
 
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"markdown": s.Markdown,
 		"analysis": res,
 	})
 }
 
 func (s *serverState) handleAPIApply(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	if !s.authorizeRequest(w, r, http.MethodPost) {
 		return
 	}
 	s.Lock()
@@ -288,8 +304,7 @@ func (s *serverState) handleAPIApply(w http.ResponseWriter, r *http.Request) {
 		Selected map[string]int `json:"selected"`
 		Scope    string         `json:"scope"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if !decodeJSONBody(w, r, &payload) {
 		return
 	}
 	scope := resolveRequestScope(payload.Scope)
@@ -306,21 +321,15 @@ func (s *serverState) handleAPIApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"applied_count": len(appliedIDs),
 		"applied_ids":   appliedIDs,
 		"analysis":      res,
 	})
 }
 
-func (s *serverState) handleAPIUndo(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+func (s *serverState) handleHistoryStep(w http.ResponseWriter, r *http.Request, isUndo bool) {
+	if !s.authorizeRequest(w, r, http.MethodPost) {
 		return
 	}
 	s.Lock()
@@ -332,78 +341,57 @@ func (s *serverState) handleAPIUndo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	count, undoneIDs, err := UndoScope(scope, s.Root)
+	var count int
+	var stepIDs []string
+	var err error
+	if isUndo {
+		count, stepIDs, err = UndoScope(scope, s.Root)
+	} else {
+		count, stepIDs, err = RedoScope(scope, s.Root)
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+
 	res, analyzeErr := AnalyzeWorkspaceForScope(s.Root, s.RawOps, scope)
 	if analyzeErr != nil {
 		http.Error(w, analyzeErr.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"restored_count": count,
-		"undone_ids":     undoneIDs,
-		"analysis":       res,
-	})
-}
-
-func (s *serverState) handleAPIRedo(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if isUndo {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"restored_count": count,
+			"undone_ids":     stepIDs,
+			"analysis":       res,
+		})
 		return
 	}
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
-	s.Lock()
-	defer s.Unlock()
-
-	scope, decErr := decodeScopePayload(r)
-	if decErr != nil {
-		http.Error(w, decErr.Error(), http.StatusBadRequest)
-		return
-	}
-
-	count, redoneIDs, err := RedoScope(scope, s.Root)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	res, analyzeErr := AnalyzeWorkspaceForScope(s.Root, s.RawOps, scope)
-	if analyzeErr != nil {
-		http.Error(w, analyzeErr.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"reapplied_count": count,
-		"redone_ids":      redoneIDs,
+		"redone_ids":      stepIDs,
 		"analysis":        res,
 	})
 }
 
-func (s *serverState) handleAPIOpen(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
+func (s *serverState) handleAPIUndo(w http.ResponseWriter, r *http.Request) {
+	s.handleHistoryStep(w, r, true)
+}
 
+func (s *serverState) handleAPIRedo(w http.ResponseWriter, r *http.Request) {
+	s.handleHistoryStep(w, r, false)
+}
+
+func (s *serverState) handleAPIOpen(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeRequest(w, r, http.MethodPost) {
+		return
+	}
 	var payload struct {
 		Path string `json:"path"`
 		Line int    `json:"line"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if !decodeJSONBody(w, r, &payload) {
 		return
 	}
 
@@ -412,23 +400,14 @@ func (s *serverState) handleAPIOpen(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(outcome)
+	writeJSON(w, http.StatusOK, outcome)
 }
 
 func (s *serverState) handleAPIClose(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	if !s.authorizeRequest(w, r, http.MethodPost) {
 		return
 	}
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`{"status":"closed"}`))
+	writeJSON(w, http.StatusOK, map[string]string{"status": "closed"})
 	if s.IsWatchMode {
 		return
 	}
@@ -440,8 +419,7 @@ func (s *serverState) handleAPIClose(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *serverState) handleHUD(w http.ResponseWriter, r *http.Request) {
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	if !s.authorizeRequest(w, r, "") {
 		return
 	}
 	data, err := webFS.ReadFile("web/hud.html")
@@ -459,17 +437,14 @@ func (s *serverState) handleHUD(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *serverState) handleAPIPing(w http.ResponseWriter, r *http.Request) {
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	if !s.authorizeRequest(w, r, "") {
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"ok":true}`))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *serverState) handleAPIHUDState(w http.ResponseWriter, r *http.Request) {
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	if !s.authorizeRequest(w, r, "") {
 		return
 	}
 	reqGenStr := strings.TrimSpace(r.URL.Query().Get("gen"))
@@ -500,8 +475,7 @@ func (s *serverState) handleAPIHUDState(w http.ResponseWriter, r *http.Request) 
 		projItems = append(projItems, projectItem{Root: p, Name: filepath.Base(p)})
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"root":          root,
 		"project_name":  filepath.Base(root),
 		"markdown_hash": mdHash,
@@ -509,24 +483,19 @@ func (s *serverState) handleAPIHUDState(w http.ResponseWriter, r *http.Request) 
 		"timer_gen":     timerGen,
 		"open_projects": projItems,
 		"size_preset":   sizePreset,
+		"dimensions":    hudDimensionMap(),
 		"analysis":      res,
 	})
 }
 
 func (s *serverState) handleAPIHUDProject(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	if !s.authorizeRequest(w, r, http.MethodPost) {
 		return
 	}
 	var payload struct {
 		Root string `json:"root"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if !decodeJSONBody(w, r, &payload) {
 		return
 	}
 	resolved := paths.ResolveAbs(payload.Root)
@@ -545,8 +514,7 @@ func (s *serverState) handleAPIHUDProject(w http.ResponseWriter, r *http.Request
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"root":         resolved,
 		"project_name": filepath.Base(resolved),
 		"analysis":     res,
@@ -554,19 +522,13 @@ func (s *serverState) handleAPIHUDProject(w http.ResponseWriter, r *http.Request
 }
 
 func (s *serverState) handleAPIHUDSize(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	if !s.authorizeRequest(w, r, http.MethodPost) {
 		return
 	}
 	var payload struct {
 		Size string `json:"size"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if !decodeJSONBody(w, r, &payload) {
 		return
 	}
 	switch payload.Size {
@@ -580,17 +542,11 @@ func (s *serverState) handleAPIHUDSize(w http.ResponseWriter, r *http.Request) {
 	s.Unlock()
 	saveHUDSizePref(payload.Size)
 
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"ok":true}`))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *serverState) handleAPIHUDOpenFull(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	if !s.authorizeRequest(w, r, http.MethodPost) {
 		return
 	}
 	_ = ClearScopeHistory(ScopeWeb)
@@ -600,17 +556,11 @@ func (s *serverState) handleAPIHUDOpenFull(w http.ResponseWriter, r *http.Reques
 	}
 	fullURL := fmt.Sprintf("http://%s/?token=%s", host, s.Token)
 	openBrowser(fullURL)
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"ok":true}`))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *serverState) handleAPIHUDDismiss(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	if !s.authorizeRequest(w, r, http.MethodPost) {
 		return
 	}
 	reqHash := strings.TrimSpace(r.URL.Query().Get("hash"))
@@ -623,25 +573,17 @@ func (s *serverState) handleAPIHUDDismiss(w http.ResponseWriter, r *http.Request
 	s.Unlock()
 	_ = ClearScopeHistory(ScopeHUD)
 
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"ok":true}`))
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *serverState) handleAPIHUDShutdown(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.checkToken(r) {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	if !s.authorizeRequest(w, r, http.MethodPost) {
 		return
 	}
 	if !s.IsWatchMode {
 		http.Error(w, "Not in watch mode", http.StatusBadRequest)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(`{"status":"stopping"}`))
+	writeJSON(w, http.StatusOK, map[string]string{"status": "stopping"})
 	s.scheduleClose(shutdownGraceDelay)
 }

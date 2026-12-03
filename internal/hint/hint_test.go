@@ -29,6 +29,12 @@ func TestPrintTargetNextSteps(t *testing.T) {
 		"VAR := value",
 		"test:",
 		"\t@echo test",
+		"",
+		"# Next 1: hint consumed by first",
+		"first:",
+		"\t@echo first",
+		"second:",
+		"\t@echo second",
 	}, "\n"))
 
 	cases := []struct {
@@ -59,6 +65,13 @@ func TestPrintTargetNextSteps(t *testing.T) {
 			name:      "reset_by_assignment",
 			makefile:  mkPath,
 			target:    "test",
+			hintsEnv:  "on",
+			wantEmpty: true,
+		},
+		{
+			name:      "cleared_after_previous_target",
+			makefile:  mkPath,
+			target:    "second",
 			hintsEnv:  "on",
 			wantEmpty: true,
 		},

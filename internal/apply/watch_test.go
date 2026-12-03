@@ -1,14 +1,17 @@
 package apply
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/eraygdev/reta-toolkit/internal/config"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
@@ -287,5 +290,55 @@ func TestHasActionableMatchAllowsExistingFileRedMatch(t *testing.T) {
 	}
 	if hasActionableMatch(blockedRed) {
 		t.Fatal("expected blocked Red match on missing file not to be actionable")
+	}
+}
+
+func TestDisableChromiumTranslateFirstExeAndDisabledWatch(t *testing.T) {
+	testutil.SetupEnv(t)
+
+	profileDir := filepath.Join(t.TempDir(), hudProfileDirName)
+	prefsPath := filepath.Join(profileDir, "Default", "Preferences")
+	testutil.WriteFile(t, prefsPath, `{"profile":{"name":"hud"},"translate":{"enabled":true}}`)
+	disableChromiumProfileTranslate(profileDir)
+
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(testutil.ReadFile(t, prefsPath)), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if prof, ok := decoded["profile"].(map[string]any); !ok || prof["name"] != "hud" {
+		t.Fatalf("expected existing profile prefs preserved, got %+v", decoded)
+	}
+	if tr, ok := decoded["translate"].(map[string]any); !ok || tr["enabled"] != false {
+		t.Fatalf("expected translate.enabled == false, got %+v", decoded["translate"])
+	}
+
+	binDir := t.TempDir()
+	binName := "reta-fake-browser"
+	if runtime.GOOS == "windows" {
+		binName += ".bat"
+	}
+	absBin := testutil.WriteFile(t, filepath.Join(binDir, binName), "ok\n")
+	if err := os.Chmod(absBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	if got := firstExistingExecutable([]string{binDir, filepath.Join(binDir, "missing"), absBin}); got != absBin {
+		t.Fatalf("firstExistingExecutable(abs) = %q, want %q", got, absBin)
+	}
+	if got := firstExistingExecutable([]string{"nonexistent-bin", binName}); got != absBin {
+		t.Fatalf("firstExistingExecutable(PATH) = %q, want %q", got, absBin)
+	}
+	if got := firstExistingExecutable([]string{"", "missing-bin"}); got != "" {
+		t.Fatalf("expected empty string when no executable exists, got %q", got)
+	}
+
+	if config.HUDEnabled() {
+		t.Fatal("expected HUD disabled by default")
+	}
+	wc := &watchCoordinator{state: &serverState{DismissedHash: "keep-hash"}}
+	wc.handleClipboardUpdate(true)
+	if wc.state.DismissedHash != "keep-hash" {
+		t.Fatal("handleClipboardUpdate must be a no-op when HUD is disabled")
 	}
 }

@@ -94,4 +94,31 @@ func TestExpandTildeDisplayPathAndResolveAbs(t *testing.T) {
 	if got := WindowsBinDir(); got != filepath.Join(home, "AppData", "Local", "reta", "bin") {
 		t.Fatalf("WindowsBinDir() = %q", got)
 	}
+
+	root := filepath.Join(t.TempDir(), ".reta")
+	for _, tc := range []struct {
+		parent     string
+		child      string
+		allowEqual bool
+		want       bool
+	}{
+		{root, root, true, true},
+		{root, root, false, false},
+		{root, filepath.Join(root, "bin", "reta"), false, true},
+		{root, root + "-other", true, false},
+		{root, filepath.Dir(root), true, false},
+		{"", root, true, false},
+		{root, "", true, false},
+	} {
+		if got := IsWithinDir(tc.parent, tc.child, tc.allowEqual); got != tc.want {
+			t.Fatalf("IsWithinDir(%q, %q, %v) = %v, want %v", tc.parent, tc.child, tc.allowEqual, got, tc.want)
+		}
+	}
+
+	ancRoot := ResolveAbs(t.TempDir())
+	ancTarget := filepath.Join(ancRoot, "missing-dir", "file.go")
+	gotAnc, err := ResolveExistingAncestor(ancTarget)
+	if err != nil || gotAnc != ancTarget {
+		t.Fatalf("ResolveExistingAncestor() = (%q, %v), want (%q, nil)", gotAnc, err, ancTarget)
+	}
 }

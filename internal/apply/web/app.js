@@ -44,29 +44,10 @@ function showToast(msg, variant) {
   el.className = "toast " + cls;
 }
 
-function escapeHtml(str) {
-  return (str || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
+var escapeHtml = window.RetaApplyCommon.escapeHtml;
 
 function fetchJSON(url, opts) {
-  opts = opts || {};
-  opts.headers = opts.headers || {};
-  opts.headers["X-Reta-Token"] = token;
-  var sep = url.indexOf("?") >= 0 ? "&" : "?";
-  return fetch(url + sep + "token=" + encodeURIComponent(token), opts).then(
-    function (res) {
-      if (!res.ok) {
-        return res.text().then(function (txt) {
-          throw new Error(txt || "HTTP " + res.status);
-        });
-      }
-      return res.json();
-    },
-  );
+  return window.RetaApplyCommon.fetchJSON(token, url, opts);
 }
 
 function setButtonLabel(btn, text) {
@@ -1216,42 +1197,12 @@ function openForceModal(targets, redOps, nonRedCount, blockedRedCount) {
   var bodyEl = document.getElementById("forceModalBody");
   var confirmBtn = document.getElementById("confirmForceBtn");
 
-  var itemsHtml = redOps
-    .map(function (op) {
-      return (
-        "<li>" +
-        escapeHtml(op.file_path || "(unknown)") +
-        " (" +
-        op.score +
-        "% — " +
-        escapeHtml(op.reason || "Low similarity") +
-        ")</li>"
-      );
-    })
-    .join("");
-
-  var extraHtml = "";
-  if (nonRedCount > 0) {
-    extraHtml +=
-      '<p class="modal-note">' +
-      nonRedCount +
-      " Exact/Near match(es) will also be applied together.</p>";
-  }
-  if (blockedRedCount > 0) {
-    extraHtml +=
-      '<p class="modal-note">' +
-      blockedRedCount +
-      " unmatched/blocked Red item(s) have no target location and will be skipped.</p>";
-  }
-
-  bodyEl.innerHTML =
-    "<p>You are about to force-apply <strong>" +
-    redOps.length +
-    "</strong> low-confidence Red match(es):</p>" +
-    '<ul class="modal-list">' +
-    itemsHtml +
-    "</ul>" +
-    extraHtml;
+  bodyEl.innerHTML = window.RetaApplyCommon.buildForceModalHTML(
+    redOps,
+    nonRedCount,
+    blockedRedCount,
+    "You are about to force-apply",
+  );
   confirmBtn.textContent = "Force Apply (" + total + ")";
   document.getElementById("forceModal").classList.remove("is-hidden");
 }
@@ -1279,31 +1230,15 @@ function confirmForceApply() {
 
 function handleTierApplyClick() {
   if (isBusy || !analysisData) return;
-  var targets = {};
-  var redOps = [];
-  var nonRedCount = 0;
-  var blockedRedCount = 0;
+  var plan = window.RetaApplyCommon.collectTierApplyPlan(
+    analysisData.operations,
+    appliedMap,
+    applyTiers,
+    selectedCand,
+  );
 
-  analysisData.operations.forEach(function (op) {
-    if (appliedMap[op.id]) return;
-    if (op.tier === "red" && (op.blocked || !op.can_apply)) {
-      if (applyTiers.red) {
-        blockedRedCount++;
-      }
-      return;
-    }
-    if (!op.blocked && op.can_apply && applyTiers[op.tier]) {
-      targets[op.id] = selectedCand[op.id] || 0;
-      if (op.tier === "red") {
-        redOps.push(op);
-      } else {
-        nonRedCount++;
-      }
-    }
-  });
-
-  if (Object.keys(targets).length === 0) {
-    if (applyTiers.red && blockedRedCount > 0) {
+  if (Object.keys(plan.targets).length === 0) {
+    if (applyTiers.red && plan.blockedRedCount > 0) {
       showToast(
         "Unmatched/blocked Red items cannot be applied automatically.",
         "warn",
@@ -1314,12 +1249,17 @@ function handleTierApplyClick() {
     return;
   }
 
-  if (applyTiers.red && redOps.length > 0) {
-    openForceModal(targets, redOps, nonRedCount, blockedRedCount);
+  if (applyTiers.red && plan.redOps.length > 0) {
+    openForceModal(
+      plan.targets,
+      plan.redOps,
+      plan.nonRedCount,
+      plan.blockedRedCount,
+    );
     return;
   }
 
-  sendApply(targets, document.getElementById("applyTierBtn"), "Applying...");
+  sendApply(plan.targets, document.getElementById("applyTierBtn"), "Applying...");
 }
 
 function applySelected() {

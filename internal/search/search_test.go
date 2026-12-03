@@ -286,3 +286,56 @@ func TestRegisterDirWriteJumpAndMenuErrors(t *testing.T) {
 	testutil.SetupEnv(t)
 	testutil.AssertExitCode(t, Run(nil), 1)
 }
+
+func TestSearchEOFKeepCollisionDisplayAndSymlinkSkip(t *testing.T) {
+	home := testutil.SetupEnv(t)
+
+	unsignedEOF := filepath.Join(home, "eof-proj")
+	if err := os.MkdirAll(unsignedEOF, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveProjects([]string{unsignedEOF}); err != nil {
+		t.Fatal(err)
+	}
+	testutil.FeedStdinEOF(t)
+	validPaths, idMap := loadAndValidateCache(true)
+	if len(validPaths) != 1 || idMap[paths.ResolveAbs(unsignedEOF)] != "rid?r" {
+		t.Fatalf("expected EOF to preserve entry with rid?r, got paths=%v idMap=%v", validPaths, idMap)
+	}
+
+	projOne := filepath.Join(home, "a", "service")
+	projTwo := filepath.Join(home, "b", "service")
+	for _, p := range []string{projOne, projTwo} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := retasign.WriteSignature(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resolvedOne := paths.ResolveAbs(projOne)
+	resolvedTwo := paths.ResolveAbs(projTwo)
+	ids := map[string]string{
+		resolvedOne: retasign.ReadSignatureID(resolvedOne),
+		resolvedTwo: retasign.ReadSignatureID(resolvedTwo),
+	}
+	listOut := testutil.CaptureStderr(t, func() {
+		printProjectList([]string{resolvedOne, resolvedTwo}, ids)
+	})
+	testutil.AssertContains(t, listOut, "service"+ids[resolvedOne])
+	testutil.AssertContains(t, listOut, "service"+ids[resolvedTwo])
+
+	if runtime.GOOS != "windows" {
+		extSigned := t.TempDir()
+		if _, err := retasign.WriteSignature(extSigned); err != nil {
+			t.Fatal(err)
+		}
+		symPath := filepath.Join(home, "linked-proj")
+		if err := os.Symlink(extSigned, symPath); err == nil {
+			found := scanHomeForProjects(home, 2)
+			if _, ok := found[paths.ResolveAbs(symPath)]; ok {
+				t.Fatal("scanHomeForProjects must skip symlinked directories")
+			}
+		}
+	}
+}

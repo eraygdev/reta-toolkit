@@ -620,3 +620,53 @@ func TestConvertMakefileAdditionalConstructsAndMissingFile(t *testing.T) {
 		t.Fatal("expected AdoptFile on missing file to return error")
 	}
 }
+
+func TestDemoteEmptySectionsPreMarkerContentAndSummaryOnly(t *testing.T) {
+	testutil.SetupEnv(t)
+	baseTargets := LoadBaseTargets(reta.BaseMK)
+	header := LoadTemplateHeader(true, false)
+
+	raw := strings.Join([]string{
+		"# === CONFIG ===",
+		"ENV ?= dev",
+		".PHONY: build",
+		"",
+		"# === BUILD ===",
+		"build:",
+		"\t@echo building",
+	}, "\n") + "\n"
+
+	converted, report := ConvertMakefile(raw, baseTargets, header)
+	testutil.AssertNotContains(t, converted, "# === CONFIG ===")
+	testutil.AssertContains(t, converted, "# CONFIG\n")
+	testutil.AssertContains(t, converted, "# === BUILD ===")
+	if len(report.Headings) != 1 || report.Headings[0] != "BUILD" {
+		t.Fatalf("Headings = %v, want [BUILD]", report.Headings)
+	}
+
+	withPreamble := strings.Join([]string{
+		"# Keep top preamble",
+		ManagedStartMarker,
+		"# old",
+		"include $(RETA_BASE)",
+		ManagedEndMarker,
+		"run:  ## Run",
+		"\t@echo run",
+	}, "\n") + "\n"
+	upgraded, _, err := UpgradeManagedBlock(withPreamble, LoadManagedBlock())
+	if err != nil {
+		t.Fatalf("UpgradeManagedBlock failed: %v", err)
+	}
+	if !strings.HasPrefix(upgraded, "# Keep top preamble\n"+ManagedStartMarker) {
+		t.Fatalf("expected preamble preserved before managed block:\n%s", upgraded)
+	}
+
+	dir := t.TempDir()
+	mkPath := testutil.WriteFile(t, filepath.Join(dir, "Makefile"), "serve:\n\t@echo ok\n")
+	err, out := testutil.CaptureStdoutErr(t, func() error {
+		return Run([]string{mkPath, "--summary-only", "--no-hints"})
+	})
+	testutil.AssertExitCode(t, err, 0)
+	testutil.AssertNotContains(t, out, "converted Makefile")
+	testutil.AssertContains(t, out, "Needs description:")
+}

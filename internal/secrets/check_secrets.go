@@ -216,10 +216,10 @@ func checkGitignore(root string, inGit bool) (bool, string) {
 
 func isSensitivePath(p string) bool {
 	base := filepath.Base(p)
-	if skipFiles[base] {
+	if skipFiles[base] || fsutil.IsEnvTemplateFile(base) {
 		return false
 	}
-	if sensitiveFilenames[base] || strings.HasPrefix(base, ".env.") {
+	if sensitiveFilenames[base] || fsutil.IsEnvSecretFile(base) {
 		return true
 	}
 	return sensitiveExts[strings.ToLower(filepath.Ext(base))]

@@ -127,9 +127,6 @@ func Save(cfg map[string]string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
 	keys := make([]string, 0, len(cfg))
 	for k := range cfg {
 		keys = append(keys, k)
@@ -141,7 +138,7 @@ func Save(cfg map[string]string) error {
 	for _, k := range keys {
 		fmt.Fprintf(&b, "%s=%s\n", k, cfg[k])
 	}
-	return os.WriteFile(p, []byte(b.String()), 0o644)
+	return fsutil.WriteFileWithDir(p, []byte(b.String()), 0o644)
 }
 
 // SearchDepth returns configured search depth.

@@ -1,7 +1,9 @@
 package port
 
 import (
+	"net"
 	"reflect"
+	"strconv"
 	"testing"
 
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
@@ -16,6 +18,8 @@ func TestPortClassAndValidation(t *testing.T) {
 		want string
 	}{
 		{"80", "123", "system"},
+		{"1023", "123", "system"},
+		{"1024", "123", "user"},
 		{"443", "456", "system"},
 		{"5432", "789", "system"},
 		{"6379", "999", "system"},
@@ -70,10 +74,13 @@ func TestServiceNameForWellKnownPorts(t *testing.T) {
 }
 
 func TestParseDockerPortMappingsIgnoresUDP(t *testing.T) {
-	raw := "web|0.0.0.0:8080->80/tcp, [::]:8443->443/tcp\nmdns|0.0.0.0:5353->5353/udp\n"
+	raw := "web|0.0.0.0:8080->80/tcp, [::]:8443->443/tcp, 9000/tcp\nmdns|0.0.0.0:5353->5353/udp\n"
 	got := parseDockerPortMappings(raw)
 	if got["8080"] != "web" || got["8443"] != "web" {
 		t.Fatalf("unexpected TCP docker mappings: %v", got)
+	}
+	if _, exists := got["9000"]; exists {
+		t.Fatalf("exposed-only port without host mapping must not be mapped: %v", got)
 	}
 	if _, exists := got["5353"]; exists {
 		t.Fatalf("UDP mapping must not mask TCP port 5353: %v", got)
@@ -199,4 +206,38 @@ func TestGroupPortsFormatEntryAndKillPlanDuplicates(t *testing.T) {
 	if len(plan.notFound) != 1 || plan.notFound[0] != "bad" {
 		t.Fatalf("expected notFound [bad], got %v", plan.notFound)
 	}
+
+	multiEntries := []portEntry{
+		{Port: "8000", Command: "py", PID: "101", Addr: "0.0.0.0:8000"},
+		{Port: "8000", Command: "py", PID: "202", Addr: "[::]:8000"},
+	}
+	multiPlan := buildKillPlan("8000", multiEntries)
+	if !reflect.DeepEqual(multiPlan.pids, []string{"101", "202"}) {
+		t.Fatalf("expected multi-PID selection on port 8000, got %v", multiPlan.pids)
+	}
+}
+
+func TestUnusedPortListAndKillNoOp(t *testing.T) {
+	testutil.SilenceStdio(t)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unusedPort := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+	_ = ln.Close()
+
+	if _, err := collectPorts(); err != nil {
+		t.Skipf("port inspection tool unavailable: %v", err)
+	}
+
+	out := testutil.CaptureStdout(t, func() {
+		if code := cmdList([]string{unusedPort}); code != 0 {
+			t.Fatalf("cmdList(%s) = %d, want 0", unusedPort, code)
+		}
+		if code := cmdKillByPort(unusedPort); code != 0 {
+			t.Fatalf("cmdKillByPort(%s) = %d, want 0", unusedPort, code)
+		}
+	})
+	testutil.AssertContains(t, out, "No process listening on port "+unusedPort)
 }

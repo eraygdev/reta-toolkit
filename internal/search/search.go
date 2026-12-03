@@ -66,8 +66,10 @@ func isSkippedPath(p string) bool {
 	var parts []string
 	if err == nil {
 		homeResolved := paths.ResolveAbs(home)
-		if rel, err := filepath.Rel(homeResolved, resolved); err == nil && !strings.HasPrefix(rel, "..") && rel != "." {
-			parts = strings.Split(filepath.ToSlash(rel), "/")
+		if paths.IsWithinDir(homeResolved, resolved, false) {
+			if rel, relErr := filepath.Rel(homeResolved, resolved); relErr == nil {
+				parts = strings.Split(filepath.ToSlash(rel), "/")
+			}
 		}
 	}
 	if parts == nil {
@@ -105,17 +107,11 @@ func saveProjects(projectPaths []string) error {
 		}
 	}
 	sort.Strings(unique)
-	if err := os.MkdirAll(filepath.Dir(rf), 0o755); err != nil {
-		return fmt.Errorf("creating registry directory: %w", err)
-	}
 	content := strings.Join(unique, "\n")
 	if len(unique) > 0 {
 		content += "\n"
 	}
-	if err := os.WriteFile(rf, []byte(content), 0o644); err != nil {
-		return fmt.Errorf("writing %s: %w", rf, err)
-	}
-	return nil
+	return fsutil.WriteFileWithDir(rf, []byte(content), 0o644)
 }
 
 func promptAddSignature(dir string) (sigID string, isEOF bool, err error) {
@@ -388,13 +384,7 @@ func ensureInCache(target string) error {
 	}
 	lines = append(lines, resolved)
 	sort.Strings(lines)
-	if err := os.MkdirAll(filepath.Dir(rf), 0o755); err != nil {
-		return fmt.Errorf("creating registry directory: %w", err)
-	}
-	if err := os.WriteFile(rf, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-		return fmt.Errorf("writing %s: %w", rf, err)
-	}
-	return nil
+	return fsutil.WriteFileWithDir(rf, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
 }
 
 func clearJump() error {
@@ -451,12 +441,8 @@ func writeJump(target string) bool {
 		ui.PrintError(os.Stderr, "resolving jump file path")
 		return false
 	}
-	if err := os.MkdirAll(filepath.Dir(jf), 0o755); err != nil {
-		ui.PrintError(os.Stderr, fmt.Sprintf("creating jump directory: %v", err))
-		return false
-	}
-	if err := os.WriteFile(jf, []byte(resolved), 0o644); err != nil {
-		ui.PrintError(os.Stderr, fmt.Sprintf("writing %s: %v", jf, err))
+	if err := fsutil.WriteFileWithDir(jf, []byte(resolved), 0o644); err != nil {
+		ui.PrintError(os.Stderr, err.Error())
 		return false
 	}
 	fmt.Printf("Jumping to %s\n", resolved)

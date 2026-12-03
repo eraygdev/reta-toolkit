@@ -86,4 +86,8 @@ func TestHookFlagsAndExistingNonRetaHook(t *testing.T) {
 	testutil.FeedStdin(t, "y\n")
 	testutil.AssertExitCode(t, Run([]string{"install"}), 0)
 	testutil.AssertContains(t, testutil.ReadFile(t, hookFile), "check-secrets --staged")
+
+	testutil.FeedStdinEOF(t)
+	testutil.AssertExitCode(t, Run([]string{"install"}), 0)
+	testutil.AssertContains(t, testutil.ReadFile(t, hookFile), "check-secrets --staged")
 }

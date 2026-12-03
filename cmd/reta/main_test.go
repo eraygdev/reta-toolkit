@@ -59,6 +59,8 @@ func TestShouldWarnOutdatedTemplate(t *testing.T) {
 		{"skip_help", "help", nil, false},
 		{"skip_long_help_flag", "env", []string{"--help"}, false},
 		{"skip_short_help_flag", "env", []string{"-h"}, false},
+		{"skip_watch_worker", "apply", []string{"--watch-worker"}, false},
+		{"skip_watch_ensure", "apply", []string{"--watch-ensure"}, false},
 		{"warn_normal_subcommand", "env", []string{"check"}, true},
 	}
 
@@ -126,4 +128,16 @@ func TestRunTemplateCheck(t *testing.T) {
 	testutil.AssertExitCode(t, checkErr, 0)
 	testutil.AssertContains(t, warnStderr, "v0.0.1")
 	testutil.AssertContains(t, warnStderr, "reta init --update")
+}
+
+func TestHandleConfigHUDChangeIdleAndUnknown(t *testing.T) {
+	testutil.SetupEnv(t)
+
+	out := testutil.CaptureStdout(t, func() {
+		handleConfigHUDChange("off")
+		handleConfigHUDChange("invalid")
+	})
+	if out != "" {
+		t.Fatalf("expected silent no-op when watcher is idle, got %q", out)
+	}
 }

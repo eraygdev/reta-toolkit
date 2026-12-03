@@ -27,20 +27,7 @@ var isSuperseded = false;
 var hudOpenedAt = 0;
 
 function hudFetch(url, opts) {
-  opts = opts || {};
-  opts.headers = opts.headers || {};
-  opts.headers["X-Reta-Token"] = token;
-  var sep = url.indexOf("?") >= 0 ? "&" : "?";
-  return fetch(url + sep + "token=" + encodeURIComponent(token), opts).then(
-    function (res) {
-      if (!res.ok) {
-        return res.text().then(function (txt) {
-          throw new Error(txt || "HTTP " + res.status);
-        });
-      }
-      return res.json();
-    },
-  );
+  return window.RetaApplyCommon.fetchJSON(token, url, opts);
 }
 
 function showHUDToast(msg, variant) {
@@ -57,13 +44,7 @@ function hideHUDToast() {
   }
 }
 
-function escapeHUDHtml(str) {
-  return (str || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
+var escapeHUDHtml = window.RetaApplyCommon.escapeHtml;
 
 function setHUDSize(size, skipPersist) {
   if (!HUD_DIMENSIONS[size]) {
@@ -285,6 +266,9 @@ function loadHUDState(isInitial) {
         closeHUDForceModal();
       }
       if (isInitial) {
+        if (data.dimensions) {
+          HUD_DIMENSIONS = data.dimensions;
+        }
         restoreHUDSize(data.size_preset || "md");
       }
       renderHUDProject(data);
@@ -321,42 +305,12 @@ function openHUDForceModal(targets, redOps, nonRedCount, blockedRedCount) {
   var bodyEl = document.getElementById("hudForceBody");
   var confirmBtn = document.getElementById("hudConfirmForceBtn");
 
-  var itemsHtml = redOps
-    .map(function (op) {
-      return (
-        "<li>" +
-        escapeHUDHtml(op.file_path || "(unknown)") +
-        " (" +
-        op.score +
-        "% — " +
-        escapeHUDHtml(op.reason || "Low similarity") +
-        ")</li>"
-      );
-    })
-    .join("");
-
-  var extraHtml = "";
-  if (nonRedCount > 0) {
-    extraHtml +=
-      '<p class="modal-note">' +
-      nonRedCount +
-      " Exact/Near match(es) will also be applied.</p>";
-  }
-  if (blockedRedCount > 0) {
-    extraHtml +=
-      '<p class="modal-note">' +
-      blockedRedCount +
-      " blocked Red item(s) will be skipped.</p>";
-  }
-
-  bodyEl.innerHTML =
-    "<p>Force-apply <strong>" +
-    redOps.length +
-    "</strong> low-confidence Red match(es)?</p>" +
-    '<ul class="modal-list">' +
-    itemsHtml +
-    "</ul>" +
-    extraHtml;
+  bodyEl.innerHTML = window.RetaApplyCommon.buildForceModalHTML(
+    redOps,
+    nonRedCount,
+    blockedRedCount,
+    "Force-apply",
+  );
   confirmBtn.textContent = "Force Apply (" + total + ")";
   document.getElementById("hudForceModal").classList.remove("is-hidden");
 }
@@ -381,31 +335,15 @@ function confirmHUDForceApply() {
 
 function handleHUDApply() {
   if (hudBusy || !hudAnalysis) return;
-  var targets = {};
-  var redOps = [];
-  var nonRedCount = 0;
-  var blockedRedCount = 0;
+  var plan = window.RetaApplyCommon.collectTierApplyPlan(
+    hudAnalysis.operations,
+    hudAppliedMap,
+    hudTiers,
+    null,
+  );
 
-  (hudAnalysis.operations || []).forEach(function (op) {
-    if (hudAppliedMap[op.id]) return;
-    if (op.tier === "red" && (op.blocked || !op.can_apply)) {
-      if (hudTiers.red) {
-        blockedRedCount++;
-      }
-      return;
-    }
-    if (!op.blocked && op.can_apply && hudTiers[op.tier]) {
-      targets[op.id] = 0;
-      if (op.tier === "red") {
-        redOps.push(op);
-      } else {
-        nonRedCount++;
-      }
-    }
-  });
-
-  if (Object.keys(targets).length === 0) {
-    if (hudTiers.red && blockedRedCount > 0) {
+  if (Object.keys(plan.targets).length === 0) {
+    if (hudTiers.red && plan.blockedRedCount > 0) {
       showHUDToast("Blocked Red items cannot be auto-applied.", "warn");
     } else {
       showHUDToast("No ready operations in selected tiers.", "warn");
@@ -413,12 +351,17 @@ function handleHUDApply() {
     return;
   }
 
-  if (hudTiers.red && redOps.length > 0) {
-    openHUDForceModal(targets, redOps, nonRedCount, blockedRedCount);
+  if (hudTiers.red && plan.redOps.length > 0) {
+    openHUDForceModal(
+      plan.targets,
+      plan.redOps,
+      plan.nonRedCount,
+      plan.blockedRedCount,
+    );
     return;
   }
 
-  executeHUDApply(targets);
+  executeHUDApply(plan.targets);
 }
 
 function executeHUDApply(selected) {

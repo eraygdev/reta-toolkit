@@ -130,24 +130,7 @@ var excludeExt = map[string]bool{
 	".lock": true, ".log": true, ".bak": true, ".tmp": true, ".swp": true, ".swo": true, ".orig": true, ".rej": true,
 }
 
-var langMap = map[string]string{
-	".py": "python", ".pyi": "python", ".js": "javascript", ".jsx": "jsx", ".mjs": "javascript", ".cjs": "javascript",
-	".ts": "typescript", ".tsx": "tsx", ".vue": "vue", ".svelte": "svelte", ".astro": "astro",
-	".go": "go", ".rs": "rust", ".java": "java", ".kt": "kotlin", ".kts": "kotlin", ".scala": "scala",
-	".groovy": "groovy", ".rb": "ruby", ".php": "php", ".cs": "csharp", ".fs": "fsharp", ".vb": "vbnet",
-	".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".c": "c", ".h": "c", ".hpp": "cpp", ".hxx": "cpp", ".hh": "cpp",
-	".swift": "swift", ".m": "objectivec", ".mm": "objectivec", ".lua": "lua", ".pl": "perl", ".r": "r", ".R": "r",
-	".jl": "julia", ".dart": "dart", ".ex": "elixir", ".exs": "elixir", ".erl": "erlang",
-	".sh": "bash", ".bash": "bash", ".zsh": "bash", ".fish": "fish", ".ps1": "powershell", ".psm1": "powershell",
-	".json": "json", ".jsonc": "jsonc", ".json5": "json5", ".yml": "yaml", ".yaml": "yaml", ".toml": "toml",
-	".ini": "ini", ".cfg": "ini", ".conf": "nginx", ".config": "xml", ".properties": "properties",
-	".xml": "xml", ".plist": "xml", ".mk": "makefile", ".mak": "makefile", ".cmake": "cmake", ".gradle": "groovy",
-	".md": "markdown", ".markdown": "markdown", ".mdx": "mdx", ".txt": "text", ".rst": "rst",
-	".adoc": "asciidoc", ".asciidoc": "asciidoc", ".html": "html", ".htm": "html", ".xhtml": "html",
-	".css": "css", ".scss": "scss", ".sass": "sass", ".less": "less", ".sql": "sql",
-	".graphql": "graphql", ".gql": "graphql", ".proto": "protobuf", ".prisma": "prisma",
-	".service": "ini", ".socket": "ini", ".timer": "ini", ".target": "ini", ".mount": "ini",
-}
+
 
 type sizedPath struct {
 	Path string
@@ -505,11 +488,11 @@ func shouldIncludeFile(path string) bool {
 	if excludeNames[name] || excludeExt[extLower] || fsutil.IsOSJunkFile(name) {
 		return false
 	}
-	if includeNames[name] {
+	if fsutil.IsEnvTemplateFile(name) || includeNames[name] {
 		return true
 	}
-	if strings.HasPrefix(name, ".env.") {
-		return name == ".env.example"
+	if fsutil.IsEnvSecretFile(name) {
+		return false
 	}
 	if includeExt[ext] || includeExt[extLower] {
 		return true
@@ -755,19 +738,19 @@ func cleanExportsDir(root, targetDir string) int {
 	rootResolved := paths.ResolveAbs(root)
 
 	if isExportsDirName(filepath.Base(rootResolved)) {
-		fmt.Fprintf(os.Stderr, "Refusing to bulk-delete: project root directory '%s' is named 'exports'.\n", rootResolved)
+		ui.PrintError(os.Stderr, fmt.Sprintf("Refusing to bulk-delete: project root directory '%s' is named 'exports'.", rootResolved))
 		return 1
 	}
 	if samePath(targetResolved, rootResolved) {
-		fmt.Fprintln(os.Stderr, "Refusing to bulk-delete project root directory. Use 'make clean-export' to remove only project_export.md.")
+		ui.PrintError(os.Stderr, "Refusing to bulk-delete project root directory. Use 'make clean-export' to remove only project_export.md.")
 		return 1
 	}
 	if !isExportsDirName(filepath.Base(targetResolved)) {
-		fmt.Fprintf(os.Stderr, "Refusing to bulk-delete '%s': only directories named 'exports' can be bulk-cleaned.\n", targetResolved)
+		ui.PrintError(os.Stderr, fmt.Sprintf("Refusing to bulk-delete '%s': only directories named 'exports' can be bulk-cleaned.", targetResolved))
 		return 1
 	}
 	if isDangerousPath(targetResolved) {
-		fmt.Fprintf(os.Stderr, "Refusing to clean protected path: %s\n", targetResolved)
+		ui.PrintError(os.Stderr, fmt.Sprintf("Refusing to clean protected path: %s", targetResolved))
 		return 1
 	}
 	info, err := os.Stat(targetResolved)
@@ -802,7 +785,7 @@ func cleanExportsDir(root, targetDir string) int {
 	for _, item := range children {
 		itemPath := filepath.Join(targetResolved, item.Name())
 		if err := os.RemoveAll(itemPath); err != nil {
-			fmt.Fprintf(os.Stderr, "Error removing %s: %v\n", itemPath, err)
+			ui.PrintError(os.Stderr, fmt.Sprintf("removing %s: %v", itemPath, err))
 			return 1
 		}
 	}
@@ -811,23 +794,10 @@ func cleanExportsDir(root, targetDir string) int {
 }
 
 func langFor(path string) string {
-	name := filepath.Base(path)
-	switch name {
-	case "Dockerfile", "Containerfile":
-		return "dockerfile"
-	case "Makefile", "makefile", "GNUmakefile", "Justfile", "justfile":
-		return "makefile"
-	case ".env.example", ".env.sample", ".env.template", ".gitignore", ".dockerignore",
-		".editorconfig", ".nvmrc", ".python-version", ".ruby-version", ".node-version", ".tool-versions":
-		return "bash"
-	case "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml":
-		return "yaml"
+	if strings.EqualFold(filepath.Ext(path), ".txt") {
+		return "text"
 	}
-	ext := filepath.Ext(name)
-	if v, ok := langMap[ext]; ok {
-		return v
-	}
-	return langMap[strings.ToLower(ext)]
+	return fsutil.DetectLanguage(path, "", "")
 }
 
 func decodeText(raw []byte) string {
@@ -1251,12 +1221,10 @@ func Run(args []string) error {
 	}
 
 	if isDangerousPath(root) {
-		fmt.Printf("Refusing to scan protected path: %s\n", root)
-		return cli.Exit(1, "")
+		return cli.Exit(1, "Refusing to scan protected path: %s", root)
 	}
 	if _, err := os.Stat(root); err != nil {
-		fmt.Printf("Root not found: %s\n", root)
-		return cli.Exit(1, "")
+		return cli.Exit(1, "Root not found: %s", root)
 	}
 	if err := retasign.RequireSignatureForPath(root); err != nil {
 		return cli.Exit(1, "%s", err.Error())
@@ -1300,8 +1268,7 @@ func Run(args []string) error {
 		codeOnly:     isCodeOnly,
 	})
 	if len(files) == 0 {
-		fmt.Println("No matching files.")
-		return cli.Exit(1, "")
+		return cli.Exit(1, "No matching files.")
 	}
 
 	fmt.Printf("Found %d files (%d skipped, %d dirs summarized). Writing...\n\n", len(files), len(skipped), len(summaries))

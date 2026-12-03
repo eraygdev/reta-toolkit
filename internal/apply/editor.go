@@ -68,11 +68,11 @@ func openFileInEditor(root, rawPath string, line int) (openEditorOutcome, error)
 		cleanInput = filepath.Join(resolvedRoot, cleanInput)
 	}
 
-	resolvedTarget, err := resolveExistingAncestor(cleanInput)
+	resolvedTarget, err := paths.ResolveExistingAncestor(cleanInput)
 	if err != nil {
 		return openEditorOutcome{}, fmt.Errorf("resolving path: %w", err)
 	}
-	if !sameOrParentDir(resolvedRoot, resolvedTarget) {
+	if !paths.IsWithinDir(resolvedRoot, resolvedTarget, true) {
 		return openEditorOutcome{}, fmt.Errorf("path escapes project root")
 	}
 
@@ -324,7 +324,7 @@ func hasStorageOpenedFolder(editor, resolvedRoot string) (matched bool, count in
 				continue
 			}
 			folderAbs := paths.ResolveAbs(folderPath)
-			if sameOrParentDir(folderAbs, resolvedRoot) {
+			if paths.IsWithinDir(folderAbs, resolvedRoot, true) {
 				return true, len(opened)
 			}
 		}
@@ -407,12 +407,4 @@ func decodeVSCodePath(raw string) string {
 		return filepath.FromSlash(p)
 	}
 	return filepath.Clean(raw)
-}
-
-func sameOrParentDir(parent, child string) bool {
-	rel, err := filepath.Rel(parent, child)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }

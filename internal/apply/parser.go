@@ -39,7 +39,7 @@ const (
 
 var (
 	pathTokenPattern  = `((?:[A-Za-z0-9_.\-/\\]*\.[A-Za-z0-9_]+|(?:[A-Za-z0-9_.\-/\\]*[/\\])?(?:Makefile|GNUmakefile|makefile|Dockerfile|Containerfile|Justfile|justfile|Jenkinsfile|Procfile|Gemfile|Rakefile|Brewfile|Vagrantfile|Taskfile\.ya?ml)))`
-	explicitLabelRE   = regexp.MustCompile(`(?i)^(?:\d+[.)]\s+|[-*•]\s+)?(?:\*\*|__)?(?:new\s+file|create\s+file|full\s+file|complete\s+file|file\s*path|file|path|target|yeni\s+dosya|tam\s+dosya|dosya\s+yolu|dosya|hedef|neue\s+datei|datei\s*pfad|datei|nouveau\s+fichier|fichier|chemin|nuevo\s+archivo|archivo|ruta|novo\s+arquivo|arquivo|caminho|новый\s+файл|файл|путь)(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__)?(.*)$`)
+	explicitLabelRE   = regexp.MustCompile(`(?i)^(?:\d+[.)]\s+|[-*•]\s+)?(?:\*\*|__)?(?:new\s+file|create\s+file|full\s+file|complete\s+file|file\s*path|files|file|path|targets|target|yeni\s+dosya|tam\s+dosya|dosya\s+yolu|dosyalar|dosya|hedef|neue\s+datei|datei\s*pfad|dateien|datei|nouveau\s+fichier|fichiers|fichier|chemin|nuevo\s+archivo|archivos|archivo|ruta|novo\s+arquivo|arquivos|arquivo|caminho|новый\s+файл|файлы|файл|путь)(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__)?(.*)$`)
 	actionVerbLineRE  = regexp.MustCompile(`(?i)^(?:\d+[.)]\s+|[-*•]\s+)?(?:\*\*|__)?(?:update|modify|edit|change|fix|create|overwrite|g[üu]ncelle|d[üu]zenle|de[ğg]i[şs]tir|olu[şs]tur|aktualisieren|bearbeiten|[äa]ndern|modifier|mettre\s+[àa]\s+jour|actualizar|editar|modificar|atualizar|обновить|изменить|редактировать)(?:\*\*|__)?(?:\s*[:：]\s*|\s+)(.*)$`)
 	markdownLinkRE    = regexp.MustCompile(`\[[^\]]+\]\(([^)\s]+)\)`)
 	backtickTokenRE   = regexp.MustCompile("`([^`]+)`")
@@ -59,18 +59,7 @@ var (
 	}
 )
 
-var extLanguageMap = map[string]string{
-	".py": "python", ".pyi": "python",
-	".js": "javascript", ".jsx": "jsx", ".mjs": "javascript", ".cjs": "javascript",
-	".ts": "typescript", ".tsx": "tsx",
-	".go": "go", ".rs": "rust", ".java": "java", ".kt": "kotlin", ".kts": "kotlin",
-	".rb": "ruby", ".php": "php", ".cs": "csharp", ".swift": "swift",
-	".c": "c", ".h": "c", ".cpp": "cpp", ".hpp": "cpp", ".cc": "cpp",
-	".sh": "bash", ".bash": "bash", ".zsh": "bash", ".ps1": "powershell",
-	".html": "html", ".htm": "html", ".css": "css", ".scss": "scss",
-	".json": "json", ".yml": "yaml", ".yaml": "yaml", ".toml": "toml",
-	".sql": "sql", ".md": "markdown", ".xml": "xml", ".mk": "makefile",
-}
+
 
 type fencedBlock struct {
 	Lang     string
@@ -130,6 +119,7 @@ var commentFilePrefixes = []string{
 type markdownParser struct {
 	ops                     []ParsedOp
 	currentFile             string
+	currentFiles            []string
 	currentFileRaw          string
 	currentFileHeadingLevel int
 	pendingLabel            string
@@ -139,6 +129,7 @@ type markdownParser struct {
 	pendingFind             string
 	pendingFindRaw          string
 	pendingFile             string
+	pendingFiles            []string
 	pendingFileRaw          string
 	pendingLang             string
 	hasPendingFind          bool
@@ -150,21 +141,7 @@ type markdownParser struct {
 
 // DetectLanguage infers syntax highlighting language.
 func DetectLanguage(filePath, fenceLang string) string {
-	ext := strings.ToLower(filepath.Ext(filePath))
-	if lang, ok := extLanguageMap[ext]; ok {
-		return lang
-	}
-	switch filepath.Base(filePath) {
-	case "Makefile", "GNUmakefile", "makefile":
-		return "makefile"
-	case "Dockerfile", "Containerfile":
-		return "dockerfile"
-	}
-	clean := strings.ToLower(strings.TrimSpace(fenceLang))
-	if clean != "" {
-		return clean
-	}
-	return langPlaintext
+	return fsutil.DetectLanguage(filePath, fenceLang, langPlaintext)
 }
 
 // HasElision detects AI truncation placeholders.
@@ -228,10 +205,12 @@ func (p *markdownParser) processText(text string) {
 			})
 			continue
 		}
-		if filePath, isWriteHint := extractFilePathFromLine(rawLine); filePath != "" {
-			if filePath != p.currentFile {
+		if filePaths, isWriteHint := extractFilePathsFromLine(rawLine); len(filePaths) > 0 {
+			primary := filePaths[0]
+			if primary != p.currentFile || !stringSlicesEqual(filePaths, p.currentFiles) {
 				p.flushPendingFind()
-				p.currentFile = filePath
+				p.currentFile = primary
+				p.currentFiles = append([]string(nil), filePaths...)
 				if p.pendingLabel != labelWriteFile {
 					p.pendingLabel = ""
 					p.pendingLabelRaw = ""
@@ -258,6 +237,7 @@ func (p *markdownParser) processText(text string) {
 		if isSectionResetLine(trimmed, p.currentFileHeadingLevel) {
 			p.flushPendingFind()
 			p.currentFile = ""
+			p.currentFiles = nil
 			p.currentFileRaw = ""
 			p.currentFileHeadingLevel = 0
 			p.pendingLabel = ""
@@ -282,25 +262,28 @@ func (p *markdownParser) processText(text string) {
 func (p *markdownParser) processSearchReplace(seg rawSegment) {
 	p.flushPendingFind()
 	filePath := seg.Fence.FileHint
+	var candFiles []string
 	fileRaw := p.currentFileRaw
 	if filePath != "" {
 		fileRaw = ""
+	} else if commentPath := extractFileFromCommentLine(seg.SRFind); commentPath != "" {
+		filePath = resolveShortHintAgainstCandidates(commentPath, p.currentFiles)
+		fileRaw = ""
 	} else {
 		filePath = p.currentFile
-		if extractFileFromCommentLine(seg.SRFind) != "" {
-			fileRaw = ""
-		}
+		candFiles = cloneMultiCandidates(p.currentFiles)
 	}
 	p.recordOp(ParsedOp{
-		Index:       len(p.ops) + 1,
-		FilePath:    filePath,
-		Language:    DetectLanguage(filePath, seg.Fence.Lang),
-		Kind:        OpReplace,
-		Find:        seg.SRFind,
-		Replace:     seg.SRReplace,
-		RawMarkdown: withFileHeaderRaw(fileRaw, seg.Raw),
-		ScopeHint:   p.pendingScope,
-		HasElision:  HasElision(seg.SRFind) || HasElision(seg.SRReplace),
+		Index:          len(p.ops) + 1,
+		FilePath:       filePath,
+		CandidateFiles: candFiles,
+		Language:       DetectLanguage(filePath, seg.Fence.Lang),
+		Kind:           OpReplace,
+		Find:           seg.SRFind,
+		Replace:        seg.SRReplace,
+		RawMarkdown:    withFileHeaderRaw(fileRaw, seg.Raw),
+		ScopeHint:      p.pendingScope,
+		HasElision:     HasElision(seg.SRFind) || HasElision(seg.SRReplace),
 	})
 	p.pendingLabel = ""
 	p.pendingLabelRaw = ""
@@ -308,10 +291,10 @@ func (p *markdownParser) processSearchReplace(seg rawSegment) {
 }
 
 func (p *markdownParser) processFence(fence fencedBlock) {
-	filePath, hasExplicitTarget := p.resolveFenceFilePath(fence)
+	filePath, candFiles, hasExplicitTarget := p.resolveFenceFilePath(fence)
 	if strings.EqualFold(fence.Lang, langDiff) {
 		p.flushPendingFind()
-		diffOps := parseUnifiedDiff(fence.Body, filePath, len(p.ops)+1)
+		diffOps := parseUnifiedDiff(fence.Body, filePath, candFiles, len(p.ops)+1)
 		for _, op := range diffOps {
 			if fence.FileHint == "" && !strings.Contains(op.RawMarkdown, diffOldFilePrefix) {
 				op.RawMarkdown = withFileHeaderRaw(p.currentFileRaw, op.RawMarkdown)
@@ -326,7 +309,7 @@ func (p *markdownParser) processFence(fence fencedBlock) {
 
 	switch p.pendingLabel {
 	case labelFind, labelReplaceAll, labelInsertBefore, labelInsertAfter:
-		p.setPendingFind(fence, filePath, kindForLabel(p.pendingLabel), true, p.pendingLabelRaw)
+		p.setPendingFind(fence, filePath, candFiles, kindForLabel(p.pendingLabel), true, p.pendingLabelRaw)
 		p.pendingLabel = ""
 		p.pendingLabelRaw = ""
 	case labelReplace:
@@ -334,13 +317,14 @@ func (p *markdownParser) processFence(fence fencedBlock) {
 	case labelDelete:
 		p.flushPendingFind()
 		p.recordOp(ParsedOp{
-			Index:       len(p.ops) + 1,
-			FilePath:    filePath,
-			Language:    DetectLanguage(filePath, fence.Lang),
-			Kind:        OpDelete,
-			Find:        fence.Body,
-			RawMarkdown: withFileHeaderRaw(p.currentFileRaw, joinLabeledBlock(p.pendingLabelRaw, fence.Raw)),
-			ScopeHint:   p.pendingScope,
+			Index:          len(p.ops) + 1,
+			FilePath:       filePath,
+			CandidateFiles: candFiles,
+			Language:       DetectLanguage(filePath, fence.Lang),
+			Kind:           OpDelete,
+			Find:           fence.Body,
+			RawMarkdown:    withFileHeaderRaw(p.currentFileRaw, joinLabeledBlock(p.pendingLabelRaw, fence.Raw)),
+			ScopeHint:      p.pendingScope,
 		})
 		p.pendingLabel = ""
 		p.pendingLabelRaw = ""
@@ -348,13 +332,14 @@ func (p *markdownParser) processFence(fence fencedBlock) {
 	case labelWriteFile:
 		p.flushPendingFind()
 		p.recordOp(ParsedOp{
-			Index:       len(p.ops) + 1,
-			FilePath:    filePath,
-			Language:    DetectLanguage(filePath, fence.Lang),
-			Kind:        OpWriteFile,
-			Replace:     fence.Body,
-			RawMarkdown: withFileHeaderRaw(p.currentFileRaw, joinLabeledBlock(p.pendingLabelRaw, fence.Raw)),
-			HasElision:  HasElision(fence.Body),
+			Index:          len(p.ops) + 1,
+			FilePath:       filePath,
+			CandidateFiles: candFiles,
+			Language:       DetectLanguage(filePath, fence.Lang),
+			Kind:           OpWriteFile,
+			Replace:        fence.Body,
+			RawMarkdown:    withFileHeaderRaw(p.currentFileRaw, joinLabeledBlock(p.pendingLabelRaw, fence.Raw)),
+			HasElision:     HasElision(fence.Body),
 		})
 		p.pendingLabel = ""
 		p.pendingLabelRaw = ""
@@ -364,36 +349,39 @@ func (p *markdownParser) processFence(fence fencedBlock) {
 			if filePath == "" && (len(p.ops) > 0 || p.hasPendingFind) {
 				return
 			}
-			if filePath != "" && isNonTargetFenceForFile(filePath, fence.Lang) {
+			if filePath != "" && len(candFiles) == 0 && isNonTargetFenceForFile(filePath, fence.Lang) {
 				return
 			}
 			if !p.hasPendingFind && filePath != "" && fence.Lang == "" && p.emittedFiles[filePath] && p.proseAfterEmitted {
 				return
 			}
 		}
-		p.handleUnlabeledFence(fence, filePath)
+		p.handleUnlabeledFence(fence, filePath, candFiles)
 	}
 }
 
-func (p *markdownParser) resolveFenceFilePath(fence fencedBlock) (string, bool) {
+func (p *markdownParser) resolveFenceFilePath(fence fencedBlock) (string, []string, bool) {
 	filePath := fence.FileHint
 	if filePath == "" {
-		filePath = extractFileFromCommentLine(fence.Body)
+		if commentPath := extractFileFromCommentLine(fence.Body); commentPath != "" {
+			filePath = resolveShortHintAgainstCandidates(commentPath, p.currentFiles)
+		}
 	}
 	if filePath == "" {
-		return p.currentFile, false
+		return p.currentFile, cloneMultiCandidates(p.currentFiles), false
 	}
-	if filePath != p.currentFile {
+	if filePath != p.currentFile || len(p.currentFiles) > 1 {
 		p.flushPendingFind()
 		p.currentFile = filePath
+		p.currentFiles = []string{filePath}
 		p.currentFileRaw = ""
 		p.currentFileHeadingLevel = 0
 		p.proseAfterEmitted = false
 	}
-	return filePath, true
+	return filePath, nil, true
 }
 
-func (p *markdownParser) setPendingFind(fence fencedBlock, filePath string, kind OpKind, isExplicit bool, labelRaw string) {
+func (p *markdownParser) setPendingFind(fence fencedBlock, filePath string, candFiles []string, kind OpKind, isExplicit bool, labelRaw string) {
 	p.flushPendingFind()
 	p.hasPendingFind = true
 	p.pendingExplicit = isExplicit
@@ -402,6 +390,7 @@ func (p *markdownParser) setPendingFind(fence fencedBlock, filePath string, kind
 	p.pendingFind = fence.Body
 	p.pendingFindRaw = joinLabeledBlock(labelRaw, fence.Raw)
 	p.pendingFile = filePath
+	p.pendingFiles = cloneMultiCandidates(candFiles)
 	p.pendingFileRaw = p.currentFileRaw
 	p.pendingLang = fence.Lang
 }
@@ -431,15 +420,16 @@ func (p *markdownParser) applyReplaceLabel(fence fencedBlock, filePath, replaceL
 		kind = OpDelete
 	}
 	p.recordOp(ParsedOp{
-		Index:       len(p.ops) + 1,
-		FilePath:    p.pendingFile,
-		Language:    DetectLanguage(p.pendingFile, p.pendingLang),
-		Kind:        kind,
-		Find:        p.pendingFind,
-		Replace:     fence.Body,
-		RawMarkdown: withFileHeaderRaw(p.pendingFileRaw, joinRawSections(p.pendingFindRaw, replaceRaw)),
-		ScopeHint:   p.pendingScope,
-		HasElision:  HasElision(p.pendingFind) || HasElision(fence.Body),
+		Index:          len(p.ops) + 1,
+		FilePath:       p.pendingFile,
+		CandidateFiles: cloneMultiCandidates(p.pendingFiles),
+		Language:       DetectLanguage(p.pendingFile, p.pendingLang),
+		Kind:           kind,
+		Find:           p.pendingFind,
+		Replace:        fence.Body,
+		RawMarkdown:    withFileHeaderRaw(p.pendingFileRaw, joinRawSections(p.pendingFindRaw, replaceRaw)),
+		ScopeHint:      p.pendingScope,
+		HasElision:     HasElision(p.pendingFind) || HasElision(fence.Body),
 	})
 	p.clearPendingFind()
 	p.pendingLabel = ""
@@ -447,13 +437,13 @@ func (p *markdownParser) applyReplaceLabel(fence fencedBlock, filePath, replaceL
 	p.pendingScope = ""
 }
 
-func (p *markdownParser) handleUnlabeledFence(fence fencedBlock, filePath string) {
+func (p *markdownParser) handleUnlabeledFence(fence fencedBlock, filePath string, candFiles []string) {
 	if !p.hasPendingFind {
-		p.setPendingFind(fence, filePath, OpReplace, false, "")
+		p.setPendingFind(fence, filePath, candFiles, OpReplace, false, "")
 		return
 	}
 	if filePath != p.pendingFile {
-		p.setPendingFind(fence, filePath, OpReplace, false, "")
+		p.setPendingFind(fence, filePath, candFiles, OpReplace, false, "")
 		return
 	}
 	if !p.pendingExplicit && shouldRejectUnlabeledPair(p.pendingLang, fence.Lang, p.proseAfterFind) {
@@ -461,17 +451,18 @@ func (p *markdownParser) handleUnlabeledFence(fence fencedBlock, filePath string
 		return
 	}
 	p.recordOp(ParsedOp{
-		Index:       len(p.ops) + 1,
-		FilePath:    p.pendingFile,
-		Language:    DetectLanguage(p.pendingFile, p.pendingLang),
-		Kind:        OpReplace,
-		Find:        p.pendingFind,
-		Replace:     fence.Body,
-		RawMarkdown: withFileHeaderRaw(p.pendingFileRaw, joinRawSections(p.pendingFindRaw, fence.Raw)),
-		ScopeHint:   p.pendingScope,
-		HasElision:  HasElision(p.pendingFind) || HasElision(fence.Body),
-		IsInferred:  true,
-		Warnings:    []string{"Unlabeled consecutive code blocks inferred as Find -> Replace pair."},
+		Index:          len(p.ops) + 1,
+		FilePath:       p.pendingFile,
+		CandidateFiles: cloneMultiCandidates(p.pendingFiles),
+		Language:       DetectLanguage(p.pendingFile, p.pendingLang),
+		Kind:           OpReplace,
+		Find:           p.pendingFind,
+		Replace:        fence.Body,
+		RawMarkdown:    withFileHeaderRaw(p.pendingFileRaw, joinRawSections(p.pendingFindRaw, fence.Raw)),
+		ScopeHint:      p.pendingScope,
+		HasElision:     HasElision(p.pendingFind) || HasElision(fence.Body),
+		IsInferred:     true,
+		Warnings:       []string{"Unlabeled consecutive code blocks inferred as Find -> Replace pair."},
 	})
 	p.clearPendingFind()
 	p.pendingScope = ""
@@ -485,39 +476,42 @@ func (p *markdownParser) flushPendingFind() {
 	if p.pendingExplicit {
 		if p.pendingKind == OpDelete {
 			p.recordOp(ParsedOp{
-				Index:       len(p.ops) + 1,
-				FilePath:    p.pendingFile,
-				Language:    DetectLanguage(p.pendingFile, p.pendingLang),
-				Kind:        OpDelete,
-				Find:        p.pendingFind,
-				RawMarkdown: rawWithHeader,
-				ScopeHint:   p.pendingScope,
+				Index:          len(p.ops) + 1,
+				FilePath:       p.pendingFile,
+				CandidateFiles: cloneMultiCandidates(p.pendingFiles),
+				Language:       DetectLanguage(p.pendingFile, p.pendingLang),
+				Kind:           OpDelete,
+				Find:           p.pendingFind,
+				RawMarkdown:    rawWithHeader,
+				ScopeHint:      p.pendingScope,
 			})
 		} else {
 			p.recordOp(ParsedOp{
-				Index:       len(p.ops) + 1,
-				FilePath:    p.pendingFile,
-				Language:    DetectLanguage(p.pendingFile, p.pendingLang),
-				Kind:        p.pendingKind,
-				Find:        p.pendingFind,
-				RawMarkdown: rawWithHeader,
-				ScopeHint:   p.pendingScope,
-				HasElision:  HasElision(p.pendingFind),
-				ParseError:  "Find block had no matching Replace block.",
+				Index:          len(p.ops) + 1,
+				FilePath:       p.pendingFile,
+				CandidateFiles: cloneMultiCandidates(p.pendingFiles),
+				Language:       DetectLanguage(p.pendingFile, p.pendingLang),
+				Kind:           p.pendingKind,
+				Find:           p.pendingFind,
+				RawMarkdown:    rawWithHeader,
+				ScopeHint:      p.pendingScope,
+				HasElision:     HasElision(p.pendingFind),
+				ParseError:     "Find block had no matching Replace block.",
 			})
 		}
 		p.clearPendingFind()
 		return
 	}
 	p.recordOp(ParsedOp{
-		Index:       len(p.ops) + 1,
-		FilePath:    p.pendingFile,
-		Language:    DetectLanguage(p.pendingFile, p.pendingLang),
-		Kind:        OpWriteFile,
-		Replace:     p.pendingFind,
-		RawMarkdown: rawWithHeader,
-		ScopeHint:   p.pendingScope,
-		HasElision:  HasElision(p.pendingFind),
+		Index:          len(p.ops) + 1,
+		FilePath:       p.pendingFile,
+		CandidateFiles: cloneMultiCandidates(p.pendingFiles),
+		Language:       DetectLanguage(p.pendingFile, p.pendingLang),
+		Kind:           OpWriteFile,
+		Replace:        p.pendingFind,
+		RawMarkdown:    rawWithHeader,
+		ScopeHint:      p.pendingScope,
+		HasElision:     HasElision(p.pendingFind),
 	})
 	p.clearPendingFind()
 }
@@ -527,6 +521,7 @@ func (p *markdownParser) clearPendingFind() {
 	p.pendingFind = ""
 	p.pendingFindRaw = ""
 	p.pendingFileRaw = ""
+	p.pendingFiles = nil
 	p.pendingKind = ""
 	p.pendingExplicit = false
 	p.proseAfterFind = false
@@ -653,14 +648,10 @@ func isKnownFileExt(ext string) bool {
 	if ext == "" {
 		return false
 	}
-	if _, ok := extLanguageMap[ext]; ok {
+	if fsutil.DetectLanguage("file"+ext, "", "") != "" {
 		return true
 	}
-	low := strings.ToLower(ext)
-	if _, ok := extLanguageMap[low]; ok {
-		return true
-	}
-	return extraKnownExts[low]
+	return extraKnownExts[strings.ToLower(ext)]
 }
 
 func looksLikePath(tok string) bool {
@@ -947,104 +938,209 @@ func classifyLabel(line string) string {
 	}
 }
 
-func pickPathCandidate(fragment string, allowWeak bool) string {
-	for _, m := range markdownLinkRE.FindAllStringSubmatch(fragment, -1) {
-		if len(m) == 2 && isStrongFilePath(m[1]) {
-			return cleanCandidatePath(m[1])
+func cloneMultiCandidates(paths []string) []string {
+	if len(paths) <= 1 {
+		return nil
+	}
+	out := make([]string, len(paths))
+	copy(out, paths)
+	return out
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
 		}
 	}
-	var weakCand string
+	return true
+}
+
+func resolveShortHintAgainstCandidates(hint string, candidates []string) string {
+	if hint == "" || strings.Contains(hint, "/") || len(candidates) <= 1 {
+		return hint
+	}
+	var matched string
+	for _, cand := range candidates {
+		if filepath.Base(filepath.FromSlash(cand)) == hint {
+			if matched != "" {
+				return hint
+			}
+			matched = cand
+		}
+	}
+	if matched != "" {
+		return matched
+	}
+	return hint
+}
+
+func pickPathCandidates(fragment string, allowWeak bool) []string {
+	var strong []string
+	var weak []string
+	seenStrong := make(map[string]bool)
+	seenWeak := make(map[string]bool)
+
+	addStrong := func(raw string) {
+		c := cleanCandidatePath(raw)
+		if c != "" && !seenStrong[c] {
+			seenStrong[c] = true
+			strong = append(strong, c)
+		}
+	}
+	addWeak := func(raw string) {
+		c := cleanCandidatePath(raw)
+		if c != "" && !seenWeak[c] {
+			seenWeak[c] = true
+			weak = append(weak, c)
+		}
+	}
+
+	for _, m := range markdownLinkRE.FindAllStringSubmatch(fragment, -1) {
+		if len(m) == 2 && isStrongFilePath(m[1]) {
+			addStrong(m[1])
+		}
+	}
 	for _, m := range backtickTokenRE.FindAllStringSubmatch(fragment, -1) {
 		if len(m) != 2 {
 			continue
 		}
 		if isStrongFilePath(m[1]) {
-			return cleanCandidatePath(m[1])
-		}
-		if allowWeak && weakCand == "" && looksLikePath(m[1]) {
-			weakCand = cleanCandidatePath(m[1])
-		}
-	}
-	if weakCand != "" {
-		return weakCand
-	}
-	for _, tok := range strings.Fields(fragment) {
-		cleaned := cleanCandidatePath(strings.Trim(tok, "*_"))
-		if isStrongFilePath(cleaned) {
-			return cleaned
-		}
-		if allowWeak && weakCand == "" && looksLikePath(cleaned) {
-			weakCand = cleaned
+			addStrong(m[1])
+		} else if allowWeak && looksLikePath(m[1]) {
+			addWeak(m[1])
 		}
 	}
-	return weakCand
+
+	plain := backtickTokenRE.ReplaceAllString(fragment, " ")
+	for _, tok := range strings.Fields(plain) {
+		for _, sub := range strings.Split(tok, ",") {
+			for _, part := range strings.Split(sub, "&") {
+				cleaned := cleanCandidatePath(strings.Trim(part, "*_"))
+				if isStrongFilePath(cleaned) {
+					addStrong(cleaned)
+				} else if allowWeak && looksLikePath(cleaned) {
+					addWeak(cleaned)
+				}
+			}
+		}
+	}
+
+	if len(strong) > 0 {
+		return strong
+	}
+	if allowWeak {
+		return weak
+	}
+	return nil
 }
 
-func extractHeadingFilePath(trimmed string) string {
+func isPathOnlyConnectorLine(trimmed string) bool {
+	stripped := backtickTokenRE.ReplaceAllString(trimmed, " ")
+	stripped = strings.ReplaceAll(stripped, "**", " ")
+	stripped = strings.ReplaceAll(stripped, "__", " ")
+	stripped = strings.TrimSpace(stripped)
+	if strings.HasPrefix(stripped, "-") || strings.HasPrefix(stripped, "*") || strings.HasPrefix(stripped, "•") {
+		stripped = strings.TrimSpace(stripped[1:])
+	}
+	stripped = stripNumberedPrefix(stripped)
+	for _, tok := range strings.Fields(stripped) {
+		clean := strings.Trim(tok, ",:;：()[]&+/")
+		if clean == "" || isAllDigits(clean) {
+			continue
+		}
+		switch strings.ToLower(clean) {
+		case "and", "ve", "und", "et", "y", "e", "и", "or", "veya", "with", "ile":
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func extractHeadingFilePaths(trimmed string) []string {
 	lvl := headingLevel(trimmed)
 	if lvl == 0 {
-		return ""
+		return nil
 	}
 	body := strings.TrimSpace(trimmed[lvl:])
 	if classifyLabel(body) != "" {
-		return ""
+		return nil
 	}
 	if m := explicitLabelRE.FindStringSubmatch(body); len(m) == 2 {
-		if p := pickPathCandidate(m[1], true); p != "" {
-			return p
+		if paths := pickPathCandidates(m[1], true); len(paths) > 0 {
+			return paths
 		}
 	}
 	if m := actionVerbLineRE.FindStringSubmatch(body); len(m) == 2 {
-		if p := pickPathCandidate(m[1], false); p != "" {
-			return p
+		if paths := pickPathCandidates(m[1], false); len(paths) > 0 {
+			return paths
 		}
 	}
-	return pickPathCandidate(body, false)
+	return pickPathCandidates(body, false)
 }
 
-func extractFilePathFromLine(line string) (string, bool) {
+func extractFilePathsFromLine(line string) ([]string, bool) {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
-		return "", false
+		return nil, false
 	}
 	isWriteHint := writeFileIntentRE.MatchString(trimmed)
-	if p := extractHeadingFilePath(trimmed); p != "" {
-		return p, isWriteHint
+	if paths := extractHeadingFilePaths(trimmed); len(paths) > 0 {
+		return paths, isWriteHint
 	}
 	if classifyLabel(trimmed) != "" {
-		return "", false
+		return nil, false
 	}
 	if m := explicitLabelRE.FindStringSubmatch(trimmed); len(m) == 2 {
-		if p := pickPathCandidate(m[1], true); p != "" {
-			return p, isWriteHint
+		if paths := pickPathCandidates(m[1], true); len(paths) > 0 {
+			return paths, isWriteHint
 		}
 	}
 	if m := actionVerbLineRE.FindStringSubmatch(trimmed); len(m) == 2 {
-		if p := pickPathCandidate(m[1], false); p != "" {
-			return p, isWriteHint
+		if paths := pickPathCandidates(m[1], false); len(paths) > 0 {
+			return paths, isWriteHint
 		}
 	}
 	if m := bareFileColonRE.FindStringSubmatch(trimmed); len(m) == 2 && looksLikePath(m[1]) {
-		return cleanCandidatePath(m[1]), isWriteHint
+		return []string{cleanCandidatePath(m[1])}, isWriteHint
 	}
 	if len(trimmed) <= maxDirectiveLineLen {
 		stripped := strings.TrimRight(strings.TrimSpace(trimmed), "*_ ")
 		if m := markdownLinkRE.FindStringSubmatch(stripped); len(m) == 2 && isStrongFilePath(m[1]) {
 			if strings.HasSuffix(stripped, ":") || strings.HasSuffix(stripped, "：") || stripped == m[0] {
-				return cleanCandidatePath(m[1]), isWriteHint
+				return []string{cleanCandidatePath(m[1])}, isWriteHint
 			}
 		}
-		backticks := backtickTokenRE.FindAllStringSubmatch(trimmed, -1)
-		if len(backticks) == 1 && isStrongFilePath(backticks[0][1]) {
+		var btStrong []string
+		seenBT := make(map[string]bool)
+		for _, m := range backtickTokenRE.FindAllStringSubmatch(trimmed, -1) {
+			if len(m) == 2 && isStrongFilePath(m[1]) {
+				c := cleanCandidatePath(m[1])
+				if !seenBT[c] {
+					seenBT[c] = true
+					btStrong = append(btStrong, c)
+				}
+			}
+		}
+		if len(btStrong) == 1 {
 			norm := normalizeLabelText(trimmed)
 			if strings.HasSuffix(trimmed, ":") || strings.HasSuffix(trimmed, "：") ||
-				strings.HasPrefix(trimmed, "`"+backticks[0][1]+"`") ||
+				strings.HasPrefix(trimmed, "`"+btStrong[0]+"`") ||
 				strings.HasPrefix(norm, "in ") || strings.Contains(norm, "dosyasinda") || strings.Contains(norm, "icinde") {
-				return cleanCandidatePath(backticks[0][1]), isWriteHint
+				return btStrong, isWriteHint
+			}
+		} else if len(btStrong) > 1 {
+			if strings.HasSuffix(trimmed, ":") || strings.HasSuffix(trimmed, "：") || isPathOnlyConnectorLine(trimmed) {
+				return btStrong, isWriteHint
 			}
 		}
 	}
-	return "", false
+	return nil, false
 }
 
 func tokenizeSegments(markdown string) []rawSegment {
@@ -1198,10 +1294,11 @@ func parseDiffHeaderPath(raw string) string {
 	return cleanCandidatePath(trimmed)
 }
 
-func parseUnifiedDiff(body, fallbackFile string, startIdx int) []ParsedOp {
+func parseUnifiedDiff(body, fallbackFile string, candidateFiles []string, startIdx int) []ParsedOp {
 	var ops []ParsedOp
 	lines := strings.Split(body, "\n")
 	currentFile := fallbackFile
+	activeCandidates := cloneMultiCandidates(candidateFiles)
 	oldPath := ""
 	newPath := ""
 	oldHeaderLine := ""
@@ -1231,6 +1328,7 @@ func parseUnifiedDiff(body, fallbackFile string, startIdx int) []ParsedOp {
 				opIndex++
 			} else if newPath != "" && newPath != diffDevNull {
 				currentFile = newPath
+				activeCandidates = nil
 			}
 			i++
 			continue
@@ -1264,14 +1362,15 @@ func parseUnifiedDiff(body, fallbackFile string, startIdx int) []ParsedOp {
 			continue
 		}
 		ops = append(ops, ParsedOp{
-			Index:       opIndex,
-			FilePath:    currentFile,
-			Language:    DetectLanguage(currentFile, ""),
-			Kind:        OpReplace,
-			Find:        findBlock,
-			Replace:     replaceBlock,
-			RawMarkdown: hunkRaw,
-			HasElision:  HasElision(findBlock) || HasElision(replaceBlock),
+			Index:          opIndex,
+			FilePath:       currentFile,
+			CandidateFiles: cloneMultiCandidates(activeCandidates),
+			Language:       DetectLanguage(currentFile, ""),
+			Kind:           OpReplace,
+			Find:           findBlock,
+			Replace:        replaceBlock,
+			RawMarkdown:    hunkRaw,
+			HasElision:     HasElision(findBlock) || HasElision(replaceBlock),
 		})
 		opIndex++
 	}

@@ -196,6 +196,7 @@ func TestInitUpdateAgentsFileWithConfirmation(t *testing.T) {
 func TestInitErrorPathsLegacyUpgradeAndMissingTemplate(t *testing.T) {
 	testutil.SetupEnv(t)
 
+	regularFile := testutil.WriteFile(t, filepath.Join(t.TempDir(), "not-a-dir.txt"), "x")
 	cliCases := []struct {
 		name string
 		args []string
@@ -204,6 +205,7 @@ func TestInitErrorPathsLegacyUpgradeAndMissingTemplate(t *testing.T) {
 		{"help", []string{"--help"}, 0},
 		{"unknown_flag", []string{"--unknown"}, 2},
 		{"missing_target", []string{filepath.Join(t.TempDir(), "does-not-exist")}, 1},
+		{"file_as_target", []string{regularFile}, 1},
 		{"extra_arg", []string{".", "extra"}, 1},
 	}
 	for _, tc := range cliCases {
@@ -317,4 +319,11 @@ func TestInitIdempotencyAndNestedAgents(t *testing.T) {
 	if got := testutil.ReadFile(t, nestedAgents); got != "keep me" {
 		t.Fatalf("existing nested agents file must not be overwritten, got %q", got)
 	}
+
+	legacyProj := t.TempDir()
+	testutil.WriteFile(t, filepath.Join(legacyProj, "Makefile"), "include $(RETA_BASE)\napp:\n\t@echo app\n")
+	testutil.AssertExitCode(t, Run([]string{legacyProj, "--update", "--no-backup"}), 0)
+	upgraded := testutil.ReadFile(t, filepath.Join(legacyProj, "Makefile"))
+	testutil.AssertContains(t, upgraded, adopt.ManagedStartMarker)
+	testutil.AssertContains(t, upgraded, "app:\n\t@echo app")
 }

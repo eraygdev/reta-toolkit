@@ -512,3 +512,27 @@ func TestCompileAndMatchesCompiledIgnore(t *testing.T) {
 		})
 	}
 }
+
+func TestExtensionlessEmptyFileExclusionsAndDirDotCleanExports(t *testing.T) {
+	testutil.SilenceStdio(t)
+
+	proj := t.TempDir()
+	if _, err := retasign.WriteSignature(proj); err != nil {
+		t.Fatal(err)
+	}
+
+	testutil.WriteFile(t, filepath.Join(proj, "empty.txt"), "   \n")
+	testutil.WriteFile(t, filepath.Join(proj, "plainbin"), "no shebang here\n")
+	testutil.WriteFile(t, filepath.Join(proj, "package-lock.json"), "{}\n")
+	testutil.WriteFile(t, filepath.Join(proj, "logo.png"), "pngdata")
+
+	testutil.AssertExitCode(t, Run([]string{"-r", proj, "--dir", ".", "--clean-exports"}), 1)
+	testutil.AssertExitCode(t, Run([]string{"-r", proj}), 0)
+
+	exported := testutil.ReadFile(t, filepath.Join(proj, "exports", "project_export.md"))
+	testutil.AssertContains(t, exported, "_(empty file)_")
+	testutil.AssertContains(t, exported, "`package-lock.json`")
+	testutil.AssertContains(t, exported, "`logo.png`")
+	testutil.AssertContains(t, exported, "content omitted")
+	testutil.AssertNotContains(t, exported, "plainbin")
+}

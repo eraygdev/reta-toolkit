@@ -263,3 +263,29 @@ func TestResolveEnvMarkerInteractiveAndMissingEnvFile(t *testing.T) {
 	testutil.WriteFile(t, ".env.example", "APP_NAME=demo\n")
 	testutil.AssertExitCode(t, RunEnv([]string{"check"}), 1)
 }
+
+func TestMaskingThresholdNoTrailingNewlineSyncAndNonKVInit(t *testing.T) {
+	testutil.SilenceStdio(t)
+	dir := testutil.EnterTempDir(t)
+	if _, err := retasign.WriteSignature(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	testutil.WriteFile(t, ".env.example", "LEN3=abc\nLEN4=abcd\nSTANDALONE_LINE\n")
+	testutil.AssertExitCode(t, RunInitEnv(nil), 0)
+	initText := testutil.ReadFile(t, ".env")
+	testutil.AssertContains(t, initText, "STANDALONE_LINE\n")
+
+	err, listOut := testutil.CaptureStdoutErr(t, func() error { return RunEnv([]string{"list"}) })
+	testutil.AssertExitCode(t, err, 0)
+	testutil.AssertContains(t, listOut, "LEN3")
+	testutil.AssertContains(t, listOut, " *\n")
+	testutil.AssertContains(t, listOut, " ***\n")
+
+	testutil.WriteFile(t, ".env", "LEN3=abc")
+	testutil.WriteFile(t, ".env.example", "LEN3=abc\nAPPENDED=ok\n")
+	testutil.AssertExitCode(t, RunEnv([]string{"sync"}), 0)
+	if got := testutil.ReadFile(t, ".env"); got != "LEN3=abc\nAPPENDED=ok\n" {
+		t.Fatalf("synced .env without trailing newline = %q", got)
+	}
+}

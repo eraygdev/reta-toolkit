@@ -93,7 +93,7 @@ func TestReadLineAndConfirmYesSequentialStdin(t *testing.T) {
 }
 
 func TestReadLineEOFAndConfirmYesAliases(t *testing.T) {
-	testutil.FeedStdin(t, "YES\n\npartial-no-newline")
+	testutil.FeedStdin(t, "YES\ny\nY\n\npartial-no-newline")
 
 	var promptBuf bytes.Buffer
 	if !ConfirmYes(&promptBuf, "Proceed? ") {
@@ -101,6 +101,12 @@ func TestReadLineEOFAndConfirmYesAliases(t *testing.T) {
 	}
 	if promptBuf.String() != "Proceed? " {
 		t.Fatalf("prompt output = %q, want %q", promptBuf.String(), "Proceed? ")
+	}
+	if !ConfirmYes(io.Discard, "") {
+		t.Fatal("expected 'y' to return true")
+	}
+	if !ConfirmYes(io.Discard, "") {
+		t.Fatal("expected 'Y' to return true")
 	}
 	if ConfirmYes(io.Discard, "") {
 		t.Fatal("expected empty line to return false")
@@ -123,6 +129,10 @@ func TestNextStepsAndPrintDim(t *testing.T) {
 	testutil.SetTempHome(t)
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("RETA_HINTS", "")
+
+	if emptyOut := testutil.CaptureStdout(t, func() { NextSteps(nil) }); emptyOut != "" {
+		t.Fatalf("expected empty output for nil NextSteps, got %q", emptyOut)
+	}
 
 	out := testutil.CaptureStdout(t, func() {
 		NextSteps([]string{"make help", "reta doctor"})

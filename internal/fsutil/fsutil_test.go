@@ -71,13 +71,16 @@ func TestIsEnvGitignored(t *testing.T) {
 }
 
 func TestParseKeyValueFile(t *testing.T) {
-	cfgPath := testutil.WriteFile(t, filepath.Join(t.TempDir(), "config"), "\xef\xbb\xbf# comment\r\ninvalid_line\r\nhints = off\r\nhints=on\r\n")
+	cfgPath := testutil.WriteFile(t, filepath.Join(t.TempDir(), "config"), "\xef\xbb\xbf# comment\r\ninvalid_line\r\nhints = off\r\nhints=on\r\nendpoint=https://a.test?x=1&y=2\r\n")
 	values, err := ParseKeyValueFile(cfgPath)
 	if err != nil {
 		t.Fatalf("ParseKeyValueFile failed: %v", err)
 	}
 	if values["hints"] != "on" {
 		t.Fatalf("values[hints] = %q, want %q", values["hints"], "on")
+	}
+	if values["endpoint"] != "https://a.test?x=1&y=2" {
+		t.Fatalf("values[endpoint] = %q, want preserved '=' in value", values["endpoint"])
 	}
 	if _, err := ParseKeyValueFile(filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Fatal("expected error for missing file")
@@ -97,6 +100,11 @@ func TestIsTestPathAndDirClassification(t *testing.T) {
 		{"internal/secrets/check_secrets_test.go", false, true},
 		{"src/app.test.ts", false, true},
 		{"src/api.spec.js", false, true},
+		{"spec/user_spec.rb", false, true},
+		{"src/UserTest.java", false, true},
+		{"src/UserTests.java", false, true},
+		{"src/UserTest.kt", false, true},
+		{"py/conftest.py", false, true},
 		{"tests/run.sh", false, true},
 		{"internal/testutil/testutil.go", false, true},
 		{"src/main.go", false, false},
@@ -149,5 +157,67 @@ func TestOSJunkAndBinaryProbeBoundary(t *testing.T) {
 	pastLimit[binaryProbeLimit] = 0
 	if IsBinaryBytes(pastLimit) {
 		t.Fatal("NUL past binaryProbeLimit should not be probed")
+	}
+}
+
+func TestDetectLanguageEnvHelpersAndWriteFiles(t *testing.T) {
+	langCases := []struct {
+		file     string
+		fallback string
+		def      string
+		want     string
+	}{
+		{"cmd/app/main.go", "", "plaintext", "go"},
+		{"Dockerfile", "", "", "dockerfile"},
+		{"Justfile", "", "", "makefile"},
+		{"docker-compose.yml", "", "", "yaml"},
+		{".env.example", "", "", "bash"},
+		{"notes.unknown", "Rust", "plaintext", "rust"},
+		{"README", "", "plaintext", "plaintext"},
+		{"README", "", "", ""},
+	}
+	for _, tc := range langCases {
+		if got := DetectLanguage(tc.file, tc.fallback, tc.def); got != tc.want {
+			t.Fatalf("DetectLanguage(%q, %q, %q) = %q, want %q", tc.file, tc.fallback, tc.def, got, tc.want)
+		}
+	}
+
+	envCases := []struct {
+		name         string
+		wantTemplate bool
+		wantSecret   bool
+	}{
+		{".env", false, true},
+		{".env.local", false, true},
+		{".env.production", false, true},
+		{".env.example", true, false},
+		{".env.sample", true, false},
+		{".env.template", true, false},
+		{"main.go", false, false},
+	}
+	for _, tc := range envCases {
+		if got := IsEnvTemplateFile(tc.name); got != tc.wantTemplate {
+			t.Fatalf("IsEnvTemplateFile(%q) = %v, want %v", tc.name, got, tc.wantTemplate)
+		}
+		if got := IsEnvSecretFile(tc.name); got != tc.wantSecret {
+			t.Fatalf("IsEnvSecretFile(%q) = %v, want %v", tc.name, got, tc.wantSecret)
+		}
+	}
+
+	dir := t.TempDir()
+	pubPath := filepath.Join(dir, "nested", "pub.txt")
+	if err := WriteFileWithDir(pubPath, []byte("hello"), 0o644); err != nil {
+		t.Fatalf("WriteFileWithDir failed: %v", err)
+	}
+	if got := testutil.ReadFile(t, pubPath); got != "hello" {
+		t.Fatalf("pub.txt = %q, want hello", got)
+	}
+
+	privPath := filepath.Join(dir, "sec", "priv.txt")
+	if err := WritePrivateFile(privPath, []byte("secret")); err != nil {
+		t.Fatalf("WritePrivateFile failed: %v", err)
+	}
+	if got := testutil.ReadFile(t, privPath); got != "secret" {
+		t.Fatalf("priv.txt = %q, want secret", got)
 	}
 }

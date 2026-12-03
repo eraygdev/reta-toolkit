@@ -430,3 +430,35 @@ func TestReadSystemClipboardAndSetValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestClipRuneBoundaryTruncationAndExportsPreview(t *testing.T) {
+	dir := testutil.EnterTempDir(t)
+	setupClipEnv(t)
+	copiedFiles := setupClipFileMock(t)
+
+	if got := truncateRunes("abcdef", 3); got != "abc" {
+		t.Fatalf("truncateRunes(abcdef, 3) = %q, want abc", got)
+	}
+	if got := fitFieldToTerminal("12345678901234567890", 30, 35); got != "1234567890123..." {
+		t.Fatalf("fitFieldToTerminal narrow clamp = %q", got)
+	}
+
+	twelveRunes := "ğüşıöçĞÜŞİÖÇ"
+	thirteenRunes := twelveRunes + "x"
+	testutil.AssertExitCode(t, Run([]string{"set", twelveRunes + "=utf8 ok"}), 0)
+	testutil.AssertExitCode(t, Run([]string{"set", thirteenRunes + "=too long"}), 2)
+
+	if _, err := retasign.WriteSignature(dir); err != nil {
+		t.Fatal(err)
+	}
+	exportsDir := filepath.Join(dir, "exports")
+	for _, name := range []string{"f1.md", "f2.md", "f3.md", "f4.md", "f5.md", "f6.md"} {
+		testutil.WriteFile(t, filepath.Join(exportsDir, name), name)
+	}
+	err, expOut := testutil.CaptureStdoutErr(t, func() error { return Run([]string{"exports"}) })
+	testutil.AssertExitCode(t, err, 0)
+	if len(*copiedFiles) != 6 {
+		t.Fatalf("expected 6 copied export files, got %d", len(*copiedFiles))
+	}
+	testutil.AssertContains(t, expOut, "... and 1 more")
+}

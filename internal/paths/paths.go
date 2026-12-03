@@ -192,6 +192,47 @@ func ResolveAbs(rawPath string) string {
 	return abs
 }
 
+// IsWithinDir checks whether child stays inside parent.
+func IsWithinDir(parent, child string, allowEqual bool) bool {
+	if parent == "" || child == "" {
+		return false
+	}
+	cleanParent := filepath.Clean(parent)
+	cleanChild := filepath.Clean(child)
+	rel, err := filepath.Rel(cleanParent, cleanChild)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return allowEqual
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// ResolveExistingAncestor resolves symlinks on nearest existing ancestor.
+func ResolveExistingAncestor(absPath string) (string, error) {
+	cur := absPath
+	var tail []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return absPath, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
 // DisplayPath shortens home paths.
 func DisplayPath(rawPath string) string {
 	home, err := HomeDir()

@@ -293,23 +293,6 @@ func TestDownloadBytesAndWithinRoot(t *testing.T) {
 		t.Fatalf("parseChecksums() = %v", sums)
 	}
 
-	root := filepath.Join(t.TempDir(), ".reta")
-	for _, tc := range []struct {
-		cand string
-		root string
-		want bool
-	}{
-		{root, root, true},
-		{filepath.Join(root, "bin", "reta"), root, true},
-		{root + "-other", root, false},
-		{"", root, false},
-		{root, "", false},
-	} {
-		if ok := isWithinRoot(tc.cand, tc.root); ok != tc.want {
-			t.Fatalf("isWithinRoot(%q, %q) = %v, want %v", tc.cand, tc.root, ok, tc.want)
-		}
-	}
-
 	if err := installBuiltBinary(filepath.Join(t.TempDir(), "missing"), filepath.Join(t.TempDir(), "reta")); err == nil {
 		t.Fatal("expected installBuiltBinary on missing source to fail")
 	}

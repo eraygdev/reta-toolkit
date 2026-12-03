@@ -159,18 +159,12 @@ func saveStore(store promptStore) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("creating config directory: %w", err)
-	}
 	encoded, err := json.MarshalIndent(store, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encoding prompts: %w", err)
 	}
 	encoded = append(encoded, '\n')
-	if err := os.WriteFile(path, encoded, 0o600); err != nil {
-		return fmt.Errorf("writing %s: %w", path, err)
-	}
-	return nil
+	return fsutil.WritePrivateFile(path, encoded)
 }
 
 func validatePromptName(rawName string) (string, error) {

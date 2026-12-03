@@ -63,11 +63,11 @@ func TestVSCodePathDecodingAndParentCheck(t *testing.T) {
 	child := filepath.Join(parent, "internal", "app.go")
 	sibling := parent + "-other"
 
-	if !sameOrParentDir(parent, parent) || !sameOrParentDir(parent, child) {
-		t.Fatal("expected parent and child to match sameOrParentDir")
+	if !paths.IsWithinDir(parent, parent, true) || !paths.IsWithinDir(parent, child, true) {
+		t.Fatal("expected parent and child to match IsWithinDir")
 	}
-	if sameOrParentDir(parent, sibling) || sameOrParentDir(parent, filepath.Dir(parent)) {
-		t.Fatal("expected sibling and ancestor to be rejected by sameOrParentDir")
+	if paths.IsWithinDir(parent, sibling, true) || paths.IsWithinDir(parent, filepath.Dir(parent), true) {
+		t.Fatal("expected sibling and ancestor to be rejected by IsWithinDir")
 	}
 
 	if got := decodeVSCodePath("file:///tmp/workspace"); got != filepath.FromSlash("/tmp/workspace") {

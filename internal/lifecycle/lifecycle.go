@@ -406,15 +406,6 @@ func RunUpdate(args []string) error {
 	return nil
 }
 
-func isWithinRoot(candidate, root string) bool {
-	if candidate == "" || root == "" {
-		return false
-	}
-	cleanCand := filepath.Clean(candidate)
-	cleanRoot := filepath.Clean(root)
-	return cleanCand == cleanRoot || strings.HasPrefix(cleanCand, cleanRoot+string(filepath.Separator))
-}
-
 func isRetaManagedSymlink(targetBin, retaRoot string) (bool, string) {
 	rawLink, err := os.Readlink(targetBin)
 	if err != nil {
@@ -423,7 +414,7 @@ func isRetaManagedSymlink(targetBin, retaRoot string) (bool, string) {
 	if !filepath.IsAbs(rawLink) {
 		rawLink = filepath.Join(filepath.Dir(targetBin), rawLink)
 	}
-	if isWithinRoot(rawLink, retaRoot) {
+	if paths.IsWithinDir(retaRoot, rawLink, true) {
 		return true, rawLink
 	}
 	resolvedLink, linkErr := filepath.EvalSymlinks(targetBin)
@@ -431,10 +422,10 @@ func isRetaManagedSymlink(targetBin, retaRoot string) (bool, string) {
 		return false, rawLink
 	}
 	resolvedRoot, rootErr := filepath.EvalSymlinks(retaRoot)
-	if rootErr == nil && isWithinRoot(resolvedLink, resolvedRoot) {
+	if rootErr == nil && paths.IsWithinDir(resolvedRoot, resolvedLink, true) {
 		return true, resolvedLink
 	}
-	return isWithinRoot(resolvedLink, retaRoot), resolvedLink
+	return paths.IsWithinDir(retaRoot, resolvedLink, true), resolvedLink
 }
 
 // RunUninstall removes reta.

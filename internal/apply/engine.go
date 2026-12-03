@@ -41,6 +41,8 @@ const (
 	minShrinkWarnBytes     = 500
 	maxWorkspaceScanFiles  = 5000
 	maxBasenameSuggestions = 3
+	maxPathlessProbeBytes  = 512 * 1024
+	minPathlessTokens      = 5
 )
 
 var indexSkipDirs = map[string]bool{
@@ -107,37 +109,11 @@ func normalizeScope(scope string) string {
 	}
 }
 
-func resolveExistingAncestor(absPath string) (string, error) {
-	cur := absPath
-	var tail []string
-	for {
-		resolved, err := filepath.EvalSymlinks(cur)
-		if err == nil {
-			for i := len(tail) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, tail[i])
-			}
-			return resolved, nil
-		}
-		if !os.IsNotExist(err) {
-			return "", err
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return absPath, nil
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
-	}
-}
-
 func isProtectedTarget(base, relPosix string) bool {
 	if protectedPaths[base] || strings.HasPrefix(relPosix, ".git/") {
 		return true
 	}
-	if strings.HasPrefix(base, ".env.") && base != ".env.example" && base != ".env.sample" && base != ".env.template" {
-		return true
-	}
-	return false
+	return fsutil.IsEnvSecretFile(base)
 }
 
 func resolveSafeProjectPath(root, rawPath string) (abs string, rel string, err error) {
@@ -150,13 +126,16 @@ func resolveSafeProjectPath(root, rawPath string) (abs string, rel string, err e
 
 	resolvedRoot := paths.ResolveAbs(root)
 	absPath := filepath.Clean(filepath.Join(resolvedRoot, clean))
-	resolvedTarget, symErr := resolveExistingAncestor(absPath)
+	resolvedTarget, symErr := paths.ResolveExistingAncestor(absPath)
 	if symErr != nil {
 		return "", "", fmt.Errorf("resolving path '%s': %w", rawPath, symErr)
 	}
 
+	if !paths.IsWithinDir(resolvedRoot, resolvedTarget, false) {
+		return "", "", fmt.Errorf("path '%s' escapes project root", rawPath)
+	}
 	relPath, err := filepath.Rel(resolvedRoot, resolvedTarget)
-	if err != nil || strings.HasPrefix(relPath, "..") || relPath == "." {
+	if err != nil {
 		return "", "", fmt.Errorf("path '%s' escapes project root", rawPath)
 	}
 
@@ -187,14 +166,11 @@ func loadScopeIndex(scopeDir string) undoScopeIndex {
 }
 
 func saveScopeIndex(scopeDir string, idx undoScopeIndex) error {
-	if err := os.MkdirAll(scopeDir, 0o755); err != nil {
-		return fmt.Errorf("creating undo scope dir: %w", err)
-	}
 	encoded, err := json.Marshal(idx)
 	if err != nil {
 		return fmt.Errorf("encoding undo state: %w", err)
 	}
-	return os.WriteFile(filepath.Join(scopeDir, undoStateFile), encoded, 0o600)
+	return fsutil.WritePrivateFile(filepath.Join(scopeDir, undoStateFile), encoded)
 }
 
 // ClearScopeHistory removes undo/redo history for a scope.
@@ -223,6 +199,476 @@ func AnalyzeWorkspace(root string, rawOps []ParsedOp) (AnalyzeResult, error) {
 	return AnalyzeWorkspaceForScope(root, rawOps, ScopeGlobal)
 }
 
+type diskFileState struct {
+	Text   string
+	Exists bool
+}
+
+type workspaceIndex struct {
+	byBasename  map[string][]string
+	allRelPaths []string
+}
+
+type resolvedTarget struct {
+	absPath            string
+	relPath            string
+	diskState          diskFileState
+	resolvedByBasename bool
+	inferredPathless   bool
+	ambiguousMatches   []string
+	warnings           []string
+}
+
+type workspaceTracker struct {
+	root            string
+	index           *workspaceIndex
+	diskFiles       map[string]diskFileState
+	virtualFiles    map[string]diskFileState
+	virtualModified map[string]bool
+	virtualAuthors  map[string][]string
+}
+
+func newWorkspaceTracker(root string) *workspaceTracker {
+	return &workspaceTracker{
+		root:            root,
+		diskFiles:       make(map[string]diskFileState),
+		virtualFiles:    make(map[string]diskFileState),
+		virtualModified: make(map[string]bool),
+		virtualAuthors:  make(map[string][]string),
+	}
+}
+
+func (wt *workspaceTracker) ensureIndex() *workspaceIndex {
+	if wt.index == nil {
+		wt.index = buildWorkspaceIndex(wt.root)
+	}
+	return wt.index
+}
+
+func (wt *workspaceTracker) loadDisk(abs string) (diskFileState, error) {
+	if st, ok := wt.diskFiles[abs]; ok {
+		return st, nil
+	}
+	raw, err := os.ReadFile(abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			st := diskFileState{Exists: false}
+			wt.diskFiles[abs] = st
+			if _, exists := wt.virtualFiles[abs]; !exists {
+				wt.virtualFiles[abs] = st
+			}
+			return st, nil
+		}
+		return diskFileState{}, err
+	}
+	st := diskFileState{Text: fsutil.NormalizeText(string(raw)), Exists: true}
+	wt.diskFiles[abs] = st
+	if _, exists := wt.virtualFiles[abs]; !exists {
+		wt.virtualFiles[abs] = st
+	}
+	return st, nil
+}
+
+func (wt *workspaceTracker) currentVirtual(abs string) (diskFileState, error) {
+	if st, ok := wt.virtualFiles[abs]; ok {
+		return st, nil
+	}
+	return wt.loadDisk(abs)
+}
+
+func (wt *workspaceTracker) resolveSinglePath(rawPath string, allowBasename bool) (resolvedTarget, error) {
+	absPath, relPath, err := resolveSafeProjectPath(wt.root, rawPath)
+	if err != nil {
+		return resolvedTarget{}, err
+	}
+	diskState, readErr := wt.loadDisk(absPath)
+	if readErr != nil {
+		return resolvedTarget{}, fmt.Errorf("Reading file: %w", readErr)
+	}
+	target := resolvedTarget{
+		absPath:   absPath,
+		relPath:   relPath,
+		diskState: diskState,
+	}
+	if !diskState.Exists && allowBasename && !strings.Contains(relPath, "/") {
+		idx := wt.ensureIndex()
+		matches := idx.byBasename[filepath.Base(relPath)]
+		if len(matches) == 1 {
+			candAbs, candRel, candErr := resolveSafeProjectPath(wt.root, matches[0])
+			if candErr == nil {
+				if candState, candReadErr := wt.loadDisk(candAbs); candReadErr == nil && candState.Exists {
+					target.absPath = candAbs
+					target.relPath = candRel
+					target.diskState = candState
+					target.resolvedByBasename = true
+					target.warnings = append(target.warnings, fmt.Sprintf("Resolved filename '%s' to '%s'.", rawPath, candRel))
+				}
+			}
+		} else if len(matches) > 1 {
+			target.ambiguousMatches = matches
+		}
+	}
+	return target, nil
+}
+
+func (wt *workspaceTracker) probeTargetMatches(target resolvedTarget, op ParsedOp) (int, MatchMethod) {
+	if target.diskState.Exists {
+		cands, score, method, _ := LocateMatches(target.diskState.Text, op)
+		if method == MethodAlreadyApplied || len(cands) > 0 {
+			return score, method
+		}
+	}
+	if wt.virtualModified[target.absPath] {
+		if vState, err := wt.currentVirtual(target.absPath); err == nil && vState.Exists {
+			cands, score, method, _ := LocateMatches(vState.Text, op)
+			if method == MethodAlreadyApplied || len(cands) > 0 {
+				return score, method
+			}
+		}
+	}
+	return 0, MethodNone
+}
+
+func (wt *workspaceTracker) resolveMultiCandidateTarget(op ParsedOp, primary resolvedTarget) resolvedTarget {
+	if len(op.CandidateFiles) <= 1 || op.Kind == OpWriteFile || op.Kind == OpDeleteFile {
+		return primary
+	}
+
+	type scoredCandidate struct {
+		target resolvedTarget
+		score  int
+		method MatchMethod
+		idx    int
+	}
+
+	var strong []scoredCandidate
+	var bestFuzzy *scoredCandidate
+
+	for i, rawCand := range op.CandidateFiles {
+		var candTarget resolvedTarget
+		if i == 0 && rawCand == op.FilePath {
+			candTarget = primary
+		} else {
+			t, err := wt.resolveSinglePath(rawCand, true)
+			if err != nil {
+				continue
+			}
+			candTarget = t
+		}
+		vState, _ := wt.currentVirtual(candTarget.absPath)
+		if !candTarget.diskState.Exists && !vState.Exists {
+			continue
+		}
+		score, method := wt.probeTargetMatches(candTarget, op)
+		if method == MethodAlreadyApplied || score >= minYellowScore {
+			strong = append(strong, scoredCandidate{target: candTarget, score: score, method: method, idx: i})
+			continue
+		}
+		if score >= minFuzzyScore && (bestFuzzy == nil || score > bestFuzzy.score) {
+			sc := scoredCandidate{target: candTarget, score: score, method: method, idx: i}
+			bestFuzzy = &sc
+		}
+	}
+
+	if len(strong) == 1 {
+		chosen := strong[0].target
+		if strong[0].idx > 0 {
+			chosen.warnings = append(chosen.warnings, fmt.Sprintf("Resolved from multi-file header to '%s'.", chosen.relPath))
+		}
+		return chosen
+	}
+	if len(strong) > 1 {
+		best := strong[0]
+		rels := make([]string, 0, len(strong))
+		for _, s := range strong {
+			rels = append(rels, s.target.relPath)
+			if s.score > best.score {
+				best = s
+			}
+		}
+		chosen := best.target
+		chosen.warnings = append(chosen.warnings,
+			fmt.Sprintf("Matched in multiple header files (%s); verify target '%s'.", strings.Join(rels, ", "), chosen.relPath))
+		return chosen
+	}
+	if bestFuzzy != nil {
+		chosen := bestFuzzy.target
+		if bestFuzzy.idx > 0 {
+			chosen.warnings = append(chosen.warnings, fmt.Sprintf("Resolved from multi-file header to '%s'.", chosen.relPath))
+		}
+		return chosen
+	}
+	return primary
+}
+
+func (wt *workspaceTracker) resolvePathlessTarget(op ParsedOp) (resolvedTarget, bool) {
+	if op.Kind == OpWriteFile || op.Kind == OpDeleteFile {
+		return resolvedTarget{}, false
+	}
+	normFind := strings.TrimSpace(fsutil.NormalizeText(op.Find))
+	if normFind == "" || (!strings.Contains(normFind, "\n") && len(tokenize(normFind)) < minPathlessTokens) {
+		return resolvedTarget{}, false
+	}
+
+	idx := wt.ensureIndex()
+	var preferred, fallback []string
+	lang := strings.ToLower(strings.TrimSpace(op.Language))
+	hasLangFilter := lang != "" && lang != langPlaintext
+	for _, rel := range idx.allRelPaths {
+		if hasLangFilter && DetectLanguage(rel, "") == lang {
+			preferred = append(preferred, rel)
+		} else {
+			fallback = append(fallback, rel)
+		}
+	}
+
+	probeGroup := func(rels []string) []resolvedTarget {
+		var matched []resolvedTarget
+		for _, relPosix := range rels {
+			absPath, cleanRel, pathErr := resolveSafeProjectPath(wt.root, relPosix)
+			if pathErr != nil {
+				continue
+			}
+			info, statErr := os.Stat(absPath)
+			if statErr != nil || !info.Mode().IsRegular() || info.Size() > maxPathlessProbeBytes {
+				continue
+			}
+			raw, readErr := os.ReadFile(absPath)
+			if readErr != nil || fsutil.IsBinaryBytes(raw) {
+				continue
+			}
+			probeText := fsutil.NormalizeText(string(raw))
+			if wt.virtualModified[absPath] {
+				if vState, err := wt.currentVirtual(absPath); err == nil && vState.Exists {
+					probeText = vState.Text
+				}
+			}
+			cands, score, method, _ := LocateMatches(probeText, op)
+			if method == MethodAlreadyApplied || (len(cands) > 0 && score >= tokenFormatScore) {
+				diskState, _ := wt.loadDisk(absPath)
+				matched = append(matched, resolvedTarget{
+					absPath:          absPath,
+					relPath:          cleanRel,
+					diskState:        diskState,
+					inferredPathless: true,
+				})
+			}
+		}
+		return matched
+	}
+
+	matched := probeGroup(preferred)
+	if len(matched) == 0 && len(fallback) > 0 {
+		matched = probeGroup(fallback)
+	}
+	if len(matched) == 1 {
+		res := matched[0]
+		res.warnings = append(res.warnings, fmt.Sprintf("No file header found; inferred target '%s' from matching code.", res.relPath))
+		return res, true
+	}
+	if len(matched) > 1 {
+		rels := make([]string, 0, len(matched))
+		for _, m := range matched {
+			rels = append(rels, m.relPath)
+		}
+		return resolvedTarget{ambiguousMatches: rels}, false
+	}
+	return resolvedTarget{}, false
+}
+
+func (wt *workspaceTracker) advanceVirtual(absPath string, analyzed AnalyzedOp) {
+	if analyzed.Blocked || absPath == "" {
+		return
+	}
+	switch analyzed.Kind {
+	case OpDeleteFile:
+		if !analyzed.CanApply {
+			return
+		}
+		wt.virtualFiles[absPath] = diskFileState{Exists: false}
+		wt.virtualModified[absPath] = true
+		wt.virtualAuthors[absPath] = append(wt.virtualAuthors[absPath], analyzed.ID)
+	case OpWriteFile:
+		if !analyzed.CanApply {
+			return
+		}
+		wt.virtualFiles[absPath] = diskFileState{Text: fsutil.NormalizeText(analyzed.Replace), Exists: true}
+		wt.virtualModified[absPath] = true
+		wt.virtualAuthors[absPath] = append(wt.virtualAuthors[absPath], analyzed.ID)
+	default:
+		if !analyzed.CanApply || len(analyzed.Candidates) == 0 {
+			return
+		}
+		vState, err := wt.currentVirtual(absPath)
+		if err != nil || !vState.Exists {
+			return
+		}
+		opToApply := analyzed
+		if len(analyzed.DependsOn) == 0 && wt.virtualModified[absPath] {
+			cands, score, method, _ := LocateMatches(vState.Text, parsedOpFromAnalyzed(analyzed))
+			if method == MethodAlreadyApplied || len(cands) == 0 || score < minYellowScore {
+				return
+			}
+			opToApply.Candidates = cands
+			opToApply.SelectedIdx = 0
+		}
+		nextText := patchTextWithOp(vState.Text, opToApply)
+		wt.virtualFiles[absPath] = diskFileState{Text: nextText, Exists: true}
+		wt.virtualModified[absPath] = true
+		wt.virtualAuthors[absPath] = append(wt.virtualAuthors[absPath], analyzed.ID)
+	}
+}
+
+func parsedOpFromAnalyzed(op AnalyzedOp) ParsedOp {
+	return ParsedOp{
+		Index:      op.Index,
+		FilePath:   op.FilePath,
+		Language:   op.Language,
+		Kind:       op.Kind,
+		Find:       op.Find,
+		Replace:    op.Replace,
+		HasElision: op.HasElision,
+	}
+}
+
+func patchTextWithOp(text string, op AnalyzedOp) string {
+	type replacement struct {
+		start int
+		end   int
+		text  string
+	}
+	var reps []replacement
+	if op.Kind == OpReplaceAll {
+		for _, cand := range op.Candidates {
+			reps = append(reps, replacement{start: cand.StartByte, end: cand.EndByte, text: cand.ReplaceText})
+		}
+	} else if len(op.Candidates) > 0 {
+		selIdx := op.SelectedIdx
+		if selIdx < 0 || selIdx >= len(op.Candidates) {
+			selIdx = 0
+		}
+		cand := op.Candidates[selIdx]
+		reps = append(reps, replacement{start: cand.StartByte, end: cand.EndByte, text: cand.ReplaceText})
+	}
+	sort.Slice(reps, func(i, j int) bool {
+		if reps[i].start != reps[j].start {
+			return reps[i].start > reps[j].start
+		}
+		return reps[i].end > reps[j].end
+	})
+	for i := 1; i < len(reps); i++ {
+		if reps[i].end > reps[i-1].start || reps[i].start == reps[i-1].start {
+			return text
+		}
+	}
+	out := text
+	for _, r := range reps {
+		if r.start < 0 || r.end > len(out) || r.start > r.end {
+			continue
+		}
+		out = out[:r.start] + r.text + out[r.end:]
+	}
+	return out
+}
+
+func applyMatchResults(analyzed *AnalyzedOp, op ParsedOp, cands []MatchCandidate, bestScore int, method MatchMethod, reason string, forceYellow bool) {
+	analyzed.Score = bestScore
+	analyzed.Method = method
+	analyzed.Reason = reason
+	analyzed.Candidates = cands
+
+	switch {
+	case method == MethodAlreadyApplied:
+		analyzed.Tier = TierBlue
+		analyzed.CanApply = false
+	case len(cands) == 0:
+		analyzed.Tier = TierRed
+		analyzed.Blocked = true
+	case len(cands) == 1:
+		if bestScore >= exactMatchScore && !forceYellow {
+			analyzed.Tier = TierGreen
+		} else if bestScore >= minYellowScore || (bestScore >= exactMatchScore && forceYellow) {
+			analyzed.Tier = TierYellow
+		} else {
+			analyzed.Tier = TierRed
+		}
+		analyzed.CanApply = true
+	default:
+		if bestScore < minYellowScore {
+			analyzed.Tier = TierRed
+		} else {
+			analyzed.Tier = TierYellow
+		}
+		analyzed.CanApply = true
+		if op.Kind == OpReplaceAll {
+			analyzed.Reason = fmt.Sprintf("%d occurrences will be replaced.", len(cands))
+		} else if method == MethodFuzzy {
+			analyzed.Reason = fmt.Sprintf("%d fuzzy matches found — pick target line.", len(cands))
+		} else {
+			analyzed.Reason = fmt.Sprintf("%d occurrences found — pick target line.", len(cands))
+		}
+	}
+}
+
+func analyzePatchOp(wt *workspaceTracker, op ParsedOp, target resolvedTarget, analyzed *AnalyzedOp) {
+	hasVirtual := wt.virtualModified[target.absPath]
+	vState, _ := wt.currentVirtual(target.absPath)
+	if !target.diskState.Exists && (!hasVirtual || !vState.Exists) {
+		analyzed.Tier = TierRed
+		analyzed.Blocked = true
+		analyzed.Reason = missingFileReason(target.relPath, target.ambiguousMatches)
+		return
+	}
+
+	var diskCands []MatchCandidate
+	diskScore := 0
+	diskMethod := MethodNone
+	diskReason := ""
+	if target.diskState.Exists {
+		diskCands, diskScore, diskMethod, diskReason = LocateMatches(target.diskState.Text, op)
+	}
+
+	needVirtualFallback := hasVirtual && vState.Exists && (
+		!target.diskState.Exists ||
+			(diskMethod != MethodAlreadyApplied && (len(diskCands) == 0 || diskScore < minYellowScore)))
+
+	if needVirtualFallback {
+		vCands, vScore, vMethod, vReason := LocateMatches(vState.Text, op)
+		if vMethod == MethodAlreadyApplied || (len(vCands) > 0 && vScore >= minYellowScore) || (!target.diskState.Exists && len(vCands) > 0) {
+			authors := wt.virtualAuthors[target.absPath]
+			analyzed.DependsOn = append([]string(nil), authors...)
+			if vMethod == MethodAlreadyApplied {
+				applyMatchResults(analyzed, op, vCands, vScore, vMethod, "Already applied after earlier edit in this message.", true)
+				return
+			}
+			depLabel := strings.Join(authors, ", ")
+			analyzed.Warnings = appendUniqueWarning(analyzed.Warnings,
+				fmt.Sprintf("Depends on earlier edit (%s) in this file; apply together or apply %s first.", depLabel, authors[0]))
+			applyMatchResults(analyzed, op, vCands, vScore, vMethod, vReason, true)
+			return
+		}
+	}
+
+	if !target.diskState.Exists {
+		analyzed.Tier = TierRed
+		analyzed.Blocked = true
+		analyzed.Reason = missingFileReason(target.relPath, target.ambiguousMatches)
+		return
+	}
+
+	forceYellow := target.resolvedByBasename || target.inferredPathless
+	applyMatchResults(analyzed, op, diskCands, diskScore, diskMethod, diskReason, forceYellow)
+
+	if hasVirtual && vState.Exists && analyzed.CanApply {
+		_, vScore, vMethod, _ := LocateMatches(vState.Text, op)
+		if vMethod == MethodAlreadyApplied {
+			analyzed.Warnings = appendUniqueWarning(analyzed.Warnings, "Note: this change already appears in an earlier edit to this file.")
+		} else if vScore < minYellowScore {
+			analyzed.Warnings = appendUniqueWarning(analyzed.Warnings, "Note: target code is changed or removed by an earlier edit in this file.")
+		}
+	}
+}
+
 // AnalyzeWorkspaceForScope analyzes parsed edits for a specific undo/redo scope.
 func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (AnalyzeResult, error) {
 	hasUndo, hasRedo := scopeUndoRedoFlags(scope)
@@ -233,23 +679,7 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 		HasRedo: hasRedo,
 	}
 
-	var basenameIndex map[string][]string
-	virtualFiles := make(map[string]string)
-	loadVirtual := func(abs string) (string, bool, error) {
-		if content, ok := virtualFiles[abs]; ok {
-			return content, true, nil
-		}
-		data, err := os.ReadFile(abs)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return "", false, nil
-			}
-			return "", false, err
-		}
-		content := fsutil.NormalizeText(string(data))
-		virtualFiles[abs] = content
-		return content, true, nil
-	}
+	tracker := newWorkspaceTracker(root)
 
 	for i, op := range rawOps {
 		id := fmt.Sprintf("op-%d", i+1)
@@ -265,20 +695,8 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 			Warnings:    append([]string(nil), op.Warnings...),
 		}
 
-		absPath, relPath, err := resolveSafeProjectPath(root, op.FilePath)
-		if err != nil {
-			analyzed.FilePath = op.FilePath
-			analyzed.Tier = TierRed
-			analyzed.Blocked = true
-			analyzed.Reason = err.Error()
-			res.Operations = append(res.Operations, analyzed)
-			continue
-		}
-
-		analyzed.FilePath = relPath
-		analyzed.AbsPath = absPath
-
 		if op.ParseError != "" {
+			analyzed.FilePath = op.FilePath
 			analyzed.Tier = TierRed
 			analyzed.Blocked = true
 			analyzed.Reason = op.ParseError
@@ -287,6 +705,7 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 		}
 
 		if op.HasElision {
+			analyzed.FilePath = op.FilePath
 			analyzed.Tier = TierRed
 			analyzed.Blocked = true
 			analyzed.Reason = "AI code contains truncation placeholder (... existing code ...)."
@@ -294,50 +713,52 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 			continue
 		}
 
-		fileText, exists, readErr := loadVirtual(absPath)
-		if readErr != nil {
-			analyzed.Tier = TierRed
-			analyzed.Blocked = true
-			analyzed.Reason = fmt.Sprintf("Reading file: %v", readErr)
-			res.Operations = append(res.Operations, analyzed)
-			continue
-		}
-
-		resolvedByBasename := false
-		var ambiguousMatches []string
-		if !exists && op.Kind != OpWriteFile && !strings.Contains(relPath, "/") {
-			if basenameIndex == nil {
-				basenameIndex = buildBasenameIndex(root)
-			}
-			matches := basenameIndex[filepath.Base(relPath)]
-			if len(matches) == 1 {
-				candAbs, candRel, candErr := resolveSafeProjectPath(root, matches[0])
-				if candErr == nil {
-					if candText, candExists, candReadErr := loadVirtual(candAbs); candReadErr == nil && candExists {
-						absPath = candAbs
-						relPath = candRel
-						fileText = candText
-						exists = true
-						resolvedByBasename = true
-						analyzed.AbsPath = absPath
-						analyzed.FilePath = relPath
-						analyzed.Warnings = append(analyzed.Warnings, fmt.Sprintf("Resolved filename '%s' to '%s'.", op.FilePath, relPath))
-					}
+		var target resolvedTarget
+		if strings.TrimSpace(op.FilePath) == "" {
+			inferred, ok := tracker.resolvePathlessTarget(op)
+			if !ok {
+				analyzed.FilePath = op.FilePath
+				analyzed.Tier = TierRed
+				analyzed.Blocked = true
+				if len(inferred.ambiguousMatches) > 1 {
+					limit := minInt(len(inferred.ambiguousMatches), maxBasenameSuggestions)
+					analyzed.Reason = fmt.Sprintf("No file header found; snippet matches %d files: %s.",
+						len(inferred.ambiguousMatches), strings.Join(inferred.ambiguousMatches[:limit], ", "))
+				} else {
+					analyzed.Reason = "target file path is empty"
 				}
-			} else if len(matches) > 1 {
-				ambiguousMatches = matches
+				res.Operations = append(res.Operations, analyzed)
+				continue
 			}
+			target = inferred
+		} else {
+			var err error
+			target, err = tracker.resolveSinglePath(op.FilePath, op.Kind != OpWriteFile)
+			if err != nil {
+				analyzed.FilePath = op.FilePath
+				analyzed.Tier = TierRed
+				analyzed.Blocked = true
+				analyzed.Reason = err.Error()
+				res.Operations = append(res.Operations, analyzed)
+				continue
+			}
+			target = tracker.resolveMultiCandidateTarget(op, target)
 		}
 
-		analyzed.FileExists = exists
+		analyzed.FilePath = target.relPath
+		analyzed.AbsPath = target.absPath
+		analyzed.FileExists = target.diskState.Exists
+		for _, w := range target.warnings {
+			analyzed.Warnings = appendUniqueWarning(analyzed.Warnings, w)
+		}
 
 		switch op.Kind {
 		case OpDeleteFile:
 			analyzed.Method = MethodDeleteFile
-			if !exists {
+			if !target.diskState.Exists {
 				analyzed.Tier = TierRed
 				analyzed.Blocked = true
-				analyzed.Reason = missingFileReason(relPath, ambiguousMatches)
+				analyzed.Reason = missingFileReason(target.relPath, target.ambiguousMatches)
 			} else {
 				analyzed.Tier = TierYellow
 				analyzed.Score = exactMatchScore
@@ -346,8 +767,9 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 			}
 
 		case OpWriteFile:
+			fileText := target.diskState.Text
 			diffReplace := op.Replace
-			if !exists {
+			if !target.diskState.Exists {
 				analyzed.Method = MethodNewFile
 				analyzed.Tier = TierGreen
 				analyzed.Score = exactMatchScore
@@ -385,53 +807,10 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 			}}
 
 		default:
-			if !exists {
-				analyzed.Tier = TierRed
-				analyzed.Blocked = true
-				analyzed.Reason = missingFileReason(relPath, ambiguousMatches)
-				res.Operations = append(res.Operations, analyzed)
-				continue
-			}
-
-			cands, bestScore, method, reason := LocateMatches(fileText, op)
-			analyzed.Score = bestScore
-			analyzed.Method = method
-			analyzed.Reason = reason
-			analyzed.Candidates = cands
-
-			switch {
-			case method == MethodAlreadyApplied:
-				analyzed.Tier = TierBlue
-				analyzed.CanApply = false
-			case len(cands) == 0:
-				analyzed.Tier = TierRed
-				analyzed.Blocked = true
-			case len(cands) == 1:
-				if bestScore >= exactMatchScore && !resolvedByBasename {
-					analyzed.Tier = TierGreen
-				} else if bestScore >= minYellowScore || (bestScore >= exactMatchScore && resolvedByBasename) {
-					analyzed.Tier = TierYellow
-				} else {
-					analyzed.Tier = TierRed
-				}
-				analyzed.CanApply = true
-			default:
-				if bestScore < minYellowScore {
-					analyzed.Tier = TierRed
-				} else {
-					analyzed.Tier = TierYellow
-				}
-				analyzed.CanApply = true
-				if op.Kind == OpReplaceAll {
-					analyzed.Reason = fmt.Sprintf("%d occurrences will be replaced.", len(cands))
-				} else if method == MethodFuzzy {
-					analyzed.Reason = fmt.Sprintf("%d fuzzy matches found — pick target line.", len(cands))
-				} else {
-					analyzed.Reason = fmt.Sprintf("%d occurrences found — pick target line.", len(cands))
-				}
-			}
+			analyzePatchOp(tracker, op, target, &analyzed)
 		}
 
+		tracker.advanceVirtual(target.absPath, analyzed)
 		res.Operations = append(res.Operations, analyzed)
 	}
 
@@ -485,6 +864,19 @@ func ApplySelectedWithScope(root string, rawOps []ParsedOp, selectedIDs map[stri
 		return nil, nil
 	}
 
+	selectedSet := make(map[string]bool, len(toApply))
+	for _, op := range toApply {
+		selectedSet[op.ID] = true
+	}
+	for _, op := range toApply {
+		for _, depID := range op.DependsOn {
+			if !selectedSet[depID] {
+				return nil, fmt.Errorf("cannot apply %s (%s) without earlier edit %s; apply them together or apply %s first",
+					op.ID, op.FilePath, depID, depID)
+			}
+		}
+	}
+
 	snapshots, err := captureBeforeSnapshots(root, affectedPaths)
 	if err != nil {
 		return nil, fmt.Errorf("capturing undo snapshot: %w", err)
@@ -526,9 +918,11 @@ func ApplySelectedWithScope(root string, rawOps []ParsedOp, selectedIDs map[stri
 	return appliedIDs, nil
 }
 
-func buildBasenameIndex(root string) map[string][]string {
+func buildWorkspaceIndex(root string) *workspaceIndex {
 	resolvedRoot := paths.ResolveAbs(root)
-	index := make(map[string][]string)
+	idx := &workspaceIndex{
+		byBasename: make(map[string][]string),
+	}
 	count := 0
 	_ = filepath.WalkDir(resolvedRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -552,14 +946,15 @@ func buildBasenameIndex(root string) map[string][]string {
 		if isProtectedTarget(name, relPosix) {
 			return nil
 		}
-		index[name] = append(index[name], relPosix)
+		idx.byBasename[name] = append(idx.byBasename[name], relPosix)
+		idx.allRelPaths = append(idx.allRelPaths, relPosix)
 		count++
 		if count >= maxWorkspaceScanFiles {
 			return fs.SkipAll
 		}
 		return nil
 	})
-	return index
+	return idx
 }
 
 func missingFileReason(relPath string, ambiguous []string) string {
@@ -576,7 +971,7 @@ func detectBatchOverlaps(ops []AnalyzedOp) {
 		if !ops[i].CanApply || ops[i].Blocked || ops[i].AbsPath == "" || len(ops[i].Candidates) == 0 {
 			continue
 		}
-		if ops[i].Kind == OpWriteFile || ops[i].Kind == OpDeleteFile {
+		if ops[i].Kind == OpWriteFile || ops[i].Kind == OpDeleteFile || len(ops[i].DependsOn) > 0 {
 			continue
 		}
 		byFile[ops[i].AbsPath] = append(byFile[ops[i].AbsPath], i)
@@ -630,6 +1025,67 @@ func restoreFileFormatting(content string, hasBOM, isCRLF bool) string {
 	return out
 }
 
+func applySequentialFileOps(absPath string, ops []AnalyzedOp, fileMode os.FileMode) error {
+	var hasBOM, isCRLF, exists bool
+	var currentText string
+
+	if orig, readErr := os.ReadFile(absPath); readErr == nil {
+		hasBOM, isCRLF = detectFileFormatting(orig)
+		currentText = fsutil.NormalizeText(string(orig))
+		exists = true
+	} else if !os.IsNotExist(readErr) {
+		return readErr
+	}
+
+	isMutated := false
+	for _, op := range ops {
+		switch op.Kind {
+		case OpDeleteFile:
+			exists = false
+			currentText = ""
+			isMutated = true
+		case OpWriteFile:
+			currentText = fsutil.NormalizeText(op.Replace)
+			exists = true
+			isMutated = true
+		default:
+			if !exists {
+				return fmt.Errorf("cannot patch missing file %s", filepath.Base(absPath))
+			}
+			opToApply := op
+			if isMutated || len(op.DependsOn) > 0 {
+				cands, score, method, reason := LocateMatches(currentText, parsedOpFromAnalyzed(op))
+				if method == MethodAlreadyApplied {
+					continue
+				}
+				if len(cands) == 0 {
+					return fmt.Errorf("applying %s on updated %s: %s", op.ID, filepath.Base(absPath), reason)
+				}
+				if score < minYellowScore && op.Tier != TierRed {
+					return fmt.Errorf("low-confidence match for %s on updated %s (%d%%)", op.ID, filepath.Base(absPath), score)
+				}
+				opToApply.Candidates = cands
+				if opToApply.SelectedIdx < 0 || opToApply.SelectedIdx >= len(cands) {
+					opToApply.SelectedIdx = 0
+				}
+			}
+			currentText = patchTextWithOp(currentText, opToApply)
+			isMutated = true
+		}
+	}
+
+	if !exists {
+		if rmErr := os.Remove(absPath); rmErr != nil && !os.IsNotExist(rmErr) {
+			return rmErr
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(absPath, []byte(restoreFileFormatting(currentText, hasBOM, isCRLF)), fileMode)
+}
+
 func applyFileOps(absPath string, ops []AnalyzedOp) error {
 	fileMode := os.FileMode(0o644)
 	if info, statErr := os.Stat(absPath); statErr == nil {
@@ -637,22 +1093,8 @@ func applyFileOps(absPath string, ops []AnalyzedOp) error {
 	}
 
 	for _, op := range ops {
-		if op.Kind == OpDeleteFile || op.Kind == OpWriteFile {
-			if len(ops) > 1 {
-				return fmt.Errorf("cannot combine %s with other edits on %s", op.Kind, filepath.Base(absPath))
-			}
-			if op.Kind == OpDeleteFile {
-				return os.Remove(absPath)
-			}
-			if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
-				return err
-			}
-			output := op.Replace
-			if orig, readErr := os.ReadFile(absPath); readErr == nil {
-				hasBOM, isCRLF := detectFileFormatting(orig)
-				output = restoreFileFormatting(op.Replace, hasBOM, isCRLF)
-			}
-			return os.WriteFile(absPath, []byte(output), fileMode)
+		if op.Kind == OpDeleteFile || op.Kind == OpWriteFile || len(op.DependsOn) > 0 {
+			return applySequentialFileOps(absPath, ops, fileMode)
 		}
 	}
 
@@ -756,11 +1198,7 @@ func captureAfterSnapshots(snaps []*undoFileSnapshot) error {
 }
 
 func writeSnapshotFile(baseDir, relPosix string, data []byte) error {
-	dst := filepath.Join(baseDir, filepath.FromSlash(relPosix))
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(dst, data, 0o644)
+	return fsutil.WriteFileWithDir(filepath.Join(baseDir, filepath.FromSlash(relPosix)), data, 0o644)
 }
 
 func recordStepInScope(scope, root, stepID string, appliedIDs []string, snaps []*undoFileSnapshot) error {
@@ -805,14 +1243,11 @@ func recordStepInScope(scope, root, stepID string, appliedIDs []string, snaps []
 		AppliedIDs: append([]string(nil), appliedIDs...),
 		Files:      records,
 	}
-	if err := os.MkdirAll(stepDir, 0o755); err != nil {
-		return err
-	}
 	metaBytes, err := json.Marshal(meta)
 	if err != nil {
 		return fmt.Errorf("encoding undo step metadata: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(stepDir, undoMetaFile), metaBytes, 0o600); err != nil {
+	if err := fsutil.WritePrivateFile(filepath.Join(stepDir, undoMetaFile), metaBytes); err != nil {
 		return err
 	}
 

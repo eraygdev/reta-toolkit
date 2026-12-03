@@ -29,6 +29,25 @@ var osJunkFiles = map[string]bool{
 	"desktop.ini": true,
 }
 
+var envTemplateFiles = map[string]bool{
+	".env.example":  true,
+	".env.sample":   true,
+	".env.template": true,
+}
+
+// IsEnvTemplateFile detects .env template files.
+func IsEnvTemplateFile(name string) bool {
+	return envTemplateFiles[name]
+}
+
+// IsEnvSecretFile detects secret .env files.
+func IsEnvSecretFile(name string) bool {
+	if name == ".env" {
+		return true
+	}
+	return strings.HasPrefix(name, ".env.") && !IsEnvTemplateFile(name)
+}
+
 // IsOSJunkFile detects OS junk filenames.
 func IsOSJunkFile(name string) bool {
 	return osJunkFiles[name]
@@ -119,4 +138,28 @@ func ParseKeyValueFile(path string) (map[string]string, error) {
 		values[strings.TrimSpace(key)] = strings.TrimSpace(val)
 	}
 	return values, nil
+}
+
+// WriteFileWithDir creates parent dirs and writes file.
+func WriteFileWithDir(path string, data []byte, perm os.FileMode) error {
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("creating directory for %s: %w", path, err)
+		}
+	}
+	if err := os.WriteFile(path, data, perm); err != nil {
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	return nil
+}
+
+// WritePrivateFile writes a 0600 file creating parent dirs.
+func WritePrivateFile(path string, data []byte) error {
+	if err := WriteFileWithDir(path, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("setting permissions on %s: %w", path, err)
+	}
+	return nil
 }

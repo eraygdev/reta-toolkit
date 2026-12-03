@@ -47,18 +47,19 @@ const (
 
 // ParsedOp holds parsed markdown edit.
 type ParsedOp struct {
-	Index       int      `json:"index"`
-	FilePath    string   `json:"file_path"`
-	Language    string   `json:"language"`
-	Kind        OpKind   `json:"kind"`
-	Find        string   `json:"find"`
-	Replace     string   `json:"replace"`
-	RawMarkdown string   `json:"raw_markdown,omitempty"`
-	ScopeHint   string   `json:"scope_hint,omitempty"`
-	HasElision  bool     `json:"has_elision"`
-	IsInferred  bool     `json:"is_inferred"`
-	ParseError  string   `json:"parse_error,omitempty"`
-	Warnings    []string `json:"warnings,omitempty"`
+	Index          int      `json:"index"`
+	FilePath       string   `json:"file_path"`
+	CandidateFiles []string `json:"candidate_files,omitempty"`
+	Language       string   `json:"language"`
+	Kind           OpKind   `json:"kind"`
+	Find           string   `json:"find"`
+	Replace        string   `json:"replace"`
+	RawMarkdown    string   `json:"raw_markdown,omitempty"`
+	ScopeHint      string   `json:"scope_hint,omitempty"`
+	HasElision     bool     `json:"has_elision"`
+	IsInferred     bool     `json:"is_inferred"`
+	ParseError     string   `json:"parse_error,omitempty"`
+	Warnings       []string `json:"warnings,omitempty"`
 }
 
 // MatchCandidate represents one candidate location.
@@ -105,6 +106,7 @@ type AnalyzedOp struct {
 	Blocked     bool             `json:"blocked"`
 	CanApply    bool             `json:"can_apply"`
 	SelectedIdx int              `json:"selected_idx"`
+	DependsOn   []string         `json:"depends_on,omitempty"`
 	Candidates  []MatchCandidate `json:"candidates"`
 	Warnings    []string         `json:"warnings,omitempty"`
 }

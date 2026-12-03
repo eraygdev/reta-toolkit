@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
@@ -91,6 +92,18 @@ func TestConfigLoadSanitization(t *testing.T) {
 			key:     "hud-monitor",
 			wantVal: DefaultHUDMonitor,
 		},
+		{
+			name:    "invalid_hud_browser_fallback",
+			raw:     "hud-browser=opera\n",
+			key:     "hud-browser",
+			wantVal: DefaultHUDBrowser,
+		},
+		{
+			name:    "uppercase_hud_browser_normalized",
+			raw:     "hud-browser=CHROME\n",
+			key:     "hud-browser",
+			wantVal: "chrome",
+		},
 	}
 
 	for _, tc := range cases {
@@ -116,6 +129,7 @@ func TestConfigValidationErrors(t *testing.T) {
 		{"unknown_key", []string{"unknown"}, 1},
 		{"invalid_hints", []string{"hints", "maybe"}, 2},
 		{"invalid_hud", []string{"hud", "maybe"}, 2},
+		{"invalid_hud_browser", []string{"hud-browser", "opera"}, 2},
 		{"hud_monitor_too_high", []string{"hud-monitor", "2"}, 2},
 		{"hud_monitor_too_low", []string{"--", "hud-monitor", "-2"}, 2},
 		{"hud_monitor_non_numeric", []string{"hud-monitor", "left"}, 2},
@@ -124,6 +138,7 @@ func TestConfigValidationErrors(t *testing.T) {
 		{"agents_file_parent_traversal", []string{"agents-file", "../escape.md"}, 2},
 		{"agents_file_absolute", []string{"agents-file", filepath.Join(home, "abs.md")}, 2},
 		{"agents_file_trailing_slash", []string{"agents-file", "docs/"}, 2},
+		{"agents_file_trailing_backslash", []string{"agents-file", `docs\`}, 2},
 		{"agents_file_dot", []string{"agents-file", "."}, 2},
 		{"agents_file_dotdot", []string{"agents-file", ".."}, 2},
 		{"agents_file_tilde", []string{"agents-file", "~/AGENTS.md"}, 2},
@@ -242,4 +257,23 @@ func TestConfigHUDAndMonitorSettings(t *testing.T) {
 			t.Fatalf("HUDMonitor() after %q = %d, want %d", tc.in, got, tc.want)
 		}
 	}
+
+	if got := HUDBrowser(); got != DefaultHUDBrowser {
+		t.Fatalf("default HUDBrowser() = %q, want %q", got, DefaultHUDBrowser)
+	}
+	for _, browser := range []string{"default", "CHROME", "firefox", "safari", "auto"} {
+		testutil.AssertExitCode(t, Run([]string{"hud-browser", browser}), 0)
+		if got := HUDBrowser(); got != strings.ToLower(browser) {
+			t.Fatalf("HUDBrowser() after %q = %q", browser, got)
+		}
+	}
+
+	testutil.AssertExitCode(t, Run([]string{"agents-file", ""}), 0)
+	err, afOut := testutil.CaptureStdoutErr(t, func() error { return Run([]string{"agents-file"}) })
+	testutil.AssertExitCode(t, err, 0)
+	testutil.AssertContains(t, afOut, "disabled")
+
+	err, atOut := testutil.CaptureStdoutErr(t, func() error { return Run([]string{"agents-template"}) })
+	testutil.AssertExitCode(t, err, 0)
+	testutil.AssertContains(t, atOut, "empty")
 }
