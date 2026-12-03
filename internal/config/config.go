@@ -23,6 +23,7 @@ const DefaultAgentsFile = "AGENTS.md"
 var defaults = map[string]string{
 	"agents-file":     DefaultAgentsFile,
 	"agents-template": "",
+	"editor":          "code",
 	"hints":           "on",
 	"learn":           "off",
 	"search-depth":    strconv.Itoa(DefaultSearchDepth),
@@ -129,6 +130,15 @@ func AgentsTemplate() string {
 	return Load()["agents-template"]
 }
 
+// Editor returns configured code editor.
+func Editor() string {
+	val := Load()["editor"]
+	if val == "" {
+		return "code"
+	}
+	return val
+}
+
 func printHelp() {
 	fmt.Println("Usage: reta config [--reset] [key] [value]")
 	fmt.Println("")
@@ -137,6 +147,7 @@ func printHelp() {
 	fmt.Println("Keys:")
 	fmt.Println("  agents-file      File created by 'reta init' (default: AGENTS.md; \"\" disables)")
 	fmt.Println("  agents-template  Local prompt file copied into agents-file (default: empty)")
+	fmt.Println("  editor           Editor for clickable links (code, cursor, zed; default: code)")
 	fmt.Println("  hints            on/off (show or hide Next steps)")
 	fmt.Println("  learn            on/off (print underlying make commands)")
 	fmt.Println("  search-depth     integer >= 1 (max depth for reta search)")

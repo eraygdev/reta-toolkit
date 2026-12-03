@@ -1,0 +1,88 @@
+package apply
+
+import (
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/eraygdev/reta-toolkit/internal/cli"
+	"github.com/eraygdev/reta-toolkit/internal/clip"
+	"github.com/eraygdev/reta-toolkit/internal/paths"
+	"github.com/eraygdev/reta-toolkit/internal/retasign"
+	"github.com/eraygdev/reta-toolkit/internal/ui"
+)
+
+func printHelp() {
+	fmt.Println("Usage: reta apply [FILE] [options]")
+	fmt.Println("")
+	fmt.Println("Interactive web diff UI for applying AI code modifications.")
+	fmt.Println("")
+	fmt.Println("Options:")
+	fmt.Println("  --undo        Revert files modified by latest apply")
+	fmt.Println("  --stdin       Read Markdown content from stdin")
+	fmt.Println("  -h, --help    Show this help message")
+}
+
+// Run manages the interactive apply command.
+func Run(args []string) error {
+	parser := cli.NewParser()
+	var shouldUndo bool
+	var useStdin bool
+	var showHelp bool
+
+	parser.Bool(&shouldUndo, "undo", "")
+	parser.Bool(&useStdin, "stdin", "")
+	parser.Bool(&showHelp, "help", "h")
+
+	pos, err := parser.Parse(args)
+	if err != nil {
+		return err
+	}
+	if showHelp {
+		printHelp()
+		return nil
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		return cli.Wrap(1, err, "resolving working directory")
+	}
+	root := paths.ResolveAbs(cwd)
+	if err := retasign.RequireSignature(root); err != nil {
+		return cli.Exit(1, "%s", err.Error())
+	}
+
+	if shouldUndo {
+		count, undoErr := UndoLatest(root)
+		if undoErr != nil {
+			return cli.Exit(1, "%s", undoErr.Error())
+		}
+		ui.StatusOK(os.Stdout, fmt.Sprintf("Restored %d file(s) from latest undo backup", count))
+		return nil
+	}
+
+	markdown := ""
+	if useStdin {
+		raw, readErr := io.ReadAll(os.Stdin)
+		if readErr != nil {
+			return cli.Wrap(1, readErr, "reading stdin")
+		}
+		markdown = string(raw)
+	} else if len(pos) == 1 {
+		filePath := pos[0]
+		data, readErr := os.ReadFile(filePath)
+		if readErr != nil {
+			return cli.Wrap(1, readErr, "reading %s", filePath)
+		}
+		markdown = string(data)
+	} else if len(pos) > 1 {
+		return cli.Exit(2, "unexpected argument: %s", pos[1])
+	} else {
+		if clipText, clipErr := clip.ReadSystemClipboard(); clipErr == nil {
+			markdown = clipText
+		}
+	}
+
+	ui.StatusOK(os.Stdout, "Starting interactive patch session...")
+	return StartInteractiveUI(root, markdown)
+}

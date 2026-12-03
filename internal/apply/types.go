@@ -1,0 +1,119 @@
+package apply
+
+// OpKind defines edit operation type.
+type OpKind string
+
+const (
+	OpReplace      OpKind = "replace"
+	OpReplaceAll   OpKind = "replace_all"
+	OpDelete       OpKind = "delete"
+	OpInsertBefore OpKind = "insert_before"
+	OpInsertAfter  OpKind = "insert_after"
+	OpWriteFile    OpKind = "write_file"
+	OpDeleteFile   OpKind = "delete_file"
+)
+
+// Tier groups match confidence levels.
+type Tier string
+
+const (
+	TierGreen  Tier = "green"
+	TierYellow Tier = "yellow"
+	TierRed    Tier = "red"
+)
+
+// MatchMethod identifies snippet match strategy.
+type MatchMethod string
+
+const (
+	MethodExact       MatchMethod = "exact"
+	MethodIndent      MatchMethod = "indent"
+	MethodTokenFormat MatchMethod = "token_format"
+	MethodFuzzy       MatchMethod = "fuzzy"
+	MethodNone        MatchMethod = "none"
+	MethodNewFile     MatchMethod = "new_file"
+	MethodFullFile    MatchMethod = "full_file"
+	MethodDeleteFile  MatchMethod = "delete_file"
+)
+
+const (
+	DiffEqual  = "equal"
+	DiffDelete = "del"
+	DiffAdd    = "add"
+)
+
+// ParsedOp holds parsed markdown edit.
+type ParsedOp struct {
+	Index      int      `json:"index"`
+	FilePath   string   `json:"file_path"`
+	Language   string   `json:"language"`
+	Kind       OpKind   `json:"kind"`
+	Find       string   `json:"find"`
+	Replace    string   `json:"replace"`
+	ScopeHint  string   `json:"scope_hint,omitempty"`
+	HasElision bool     `json:"has_elision"`
+	IsInferred bool     `json:"is_inferred"`
+	Warnings   []string `json:"warnings,omitempty"`
+}
+
+// MatchCandidate represents one candidate location.
+type MatchCandidate struct {
+	StartByte   int         `json:"start_byte"`
+	EndByte     int         `json:"end_byte"`
+	StartLine   int         `json:"start_line"`
+	EndLine     int         `json:"end_line"`
+	Score       int         `json:"score"`
+	Method      MatchMethod `json:"method"`
+	MatchedText string      `json:"matched_text"`
+	ReplaceText string      `json:"replace_text"`
+	ScopeName   string      `json:"scope_name,omitempty"`
+	Diff        []DiffLine  `json:"diff"`
+}
+
+// DiffLine represents one diff line.
+type DiffLine struct {
+	Type    string `json:"type"`
+	OldLine int    `json:"old_line,omitempty"`
+	NewLine int    `json:"new_line,omitempty"`
+	Text    string `json:"text"`
+}
+
+// AnalyzedOp holds workspace-resolved edit analysis.
+type AnalyzedOp struct {
+	ID          string           `json:"id"`
+	Index       int              `json:"index"`
+	FilePath    string           `json:"file_path"`
+	AbsPath     string           `json:"abs_path"`
+	FileExists  bool             `json:"file_exists"`
+	Language    string           `json:"language"`
+	Kind        OpKind           `json:"kind"`
+	Tier        Tier             `json:"tier"`
+	Score       int              `json:"score"`
+	Method      MatchMethod      `json:"method"`
+	Reason      string           `json:"reason"`
+	Find        string           `json:"find"`
+	Replace     string           `json:"replace"`
+	HasElision  bool             `json:"has_elision"`
+	Blocked     bool             `json:"blocked"`
+	CanApply    bool             `json:"can_apply"`
+	SelectedIdx int              `json:"selected_idx"`
+	Candidates  []MatchCandidate `json:"candidates"`
+	Warnings    []string         `json:"warnings,omitempty"`
+}
+
+// AnalyzeSummary counts edits per tier.
+type AnalyzeSummary struct {
+	Total  int `json:"total"`
+	Green  int `json:"green"`
+	Yellow int `json:"yellow"`
+	Red    int `json:"red"`
+}
+
+// AnalyzeResult holds full workspace analysis.
+type AnalyzeResult struct {
+	Root       string         `json:"root"`
+	Editor     string         `json:"editor"`
+	Operations []AnalyzedOp   `json:"operations"`
+	Summary    AnalyzeSummary `json:"summary"`
+	Errors     []string       `json:"errors,omitempty"`
+}

@@ -1,0 +1,228 @@
+package apply
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/eraygdev/reta-toolkit/internal/clip"
+)
+
+type serverState struct {
+	sync.Mutex
+	Root        string
+	Token       string
+	Markdown    string
+	CurrentRes  AnalyzeResult
+	RawOps      []ParsedOp
+	ShutdownSig chan struct{}
+	closeOnce   sync.Once
+}
+
+func openBrowser(rawURL string) {
+	switch runtime.GOOS {
+	case "darwin":
+		_ = exec.Command("open", rawURL).Start()
+	case "windows":
+		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL).Start()
+	default:
+		_ = exec.Command("xdg-open", rawURL).Start()
+	}
+}
+
+// StartInteractiveUI boots a local web UI server on 127.0.0.1.
+func StartInteractiveUI(root, initialMarkdown string) error {
+	token, err := GenerateSessionToken()
+	if err != nil {
+		return err
+	}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("binding local server: %w", err)
+	}
+
+	port := listener.Addr().(*net.TCPAddr).Port
+	state := &serverState{
+		Root:        root,
+		Token:       token,
+		Markdown:    initialMarkdown,
+		ShutdownSig: make(chan struct{}),
+	}
+
+	if state.Markdown == "" {
+		if clipText, clipErr := clip.ReadSystemClipboard(); clipErr == nil && strings.Contains(clipText, "```") {
+			state.Markdown = clipText
+		}
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", state.handleIndex)
+	mux.HandleFunc("/api/analyze", state.handleAPIAnalyze)
+	mux.HandleFunc("/api/clipboard", state.handleAPIClipboard)
+	mux.HandleFunc("/api/apply", state.handleAPIApply)
+	mux.HandleFunc("/api/undo", state.handleAPIUndo)
+	mux.HandleFunc("/api/close", state.handleAPIClose)
+
+	srv := &http.Server{
+		Handler:      mux,
+		ReadTimeout:  15 * time.Second,
+		WriteTimeout: 15 * time.Second,
+	}
+
+	go func() {
+		if serveErr := srv.Serve(listener); serveErr != nil && serveErr != http.ErrServerClosed {
+			fmt.Printf("Web server stopped: %v\n", serveErr)
+		}
+	}()
+
+	appURL := fmt.Sprintf("http://127.0.0.1:%d/?token=%s", port, token)
+	fmt.Printf("Web UI running at: %s\n", appURL)
+	openBrowser(appURL)
+
+	<-state.ShutdownSig
+	_ = srv.Close()
+	return nil
+}
+
+func (s *serverState) checkToken(r *http.Request) bool {
+	t := r.URL.Query().Get("token")
+	if t == "" {
+		t = r.Header.Get("X-Reta-Token")
+	}
+	return t == s.Token
+}
+
+func (s *serverState) handleIndex(w http.ResponseWriter, r *http.Request) {
+	if !s.checkToken(r) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(uiHTMLTemplate))
+}
+
+func (s *serverState) handleAPIClipboard(w http.ResponseWriter, r *http.Request) {
+	if !s.checkToken(r) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	clipText, err := clip.ReadSystemClipboard()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"markdown": clipText})
+}
+
+func (s *serverState) handleAPIAnalyze(w http.ResponseWriter, r *http.Request) {
+	if !s.checkToken(r) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	s.Lock()
+	defer s.Unlock()
+
+	if r.Method == http.MethodPost {
+		var payload struct {
+			Markdown string `json:"markdown"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.Markdown = payload.Markdown
+	}
+
+	rawOps := ParseMarkdown(s.Markdown)
+	res, err := AnalyzeWorkspace(s.Root, rawOps)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.RawOps = rawOps
+	s.CurrentRes = res
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"markdown": s.Markdown,
+		"analysis": res,
+	})
+}
+
+func (s *serverState) handleAPIApply(w http.ResponseWriter, r *http.Request) {
+	if !s.checkToken(r) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	s.Lock()
+	defer s.Unlock()
+
+	var payload struct {
+		Selected map[string]int `json:"selected"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	count, err := ApplySelected(s.Root, s.RawOps, payload.Selected)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	res, _ := AnalyzeWorkspace(s.Root, s.RawOps)
+	s.CurrentRes = res
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"applied_count": count,
+		"analysis":      res,
+	})
+}
+
+func (s *serverState) handleAPIUndo(w http.ResponseWriter, r *http.Request) {
+	if !s.checkToken(r) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	s.Lock()
+	defer s.Unlock()
+
+	count, err := UndoLatest(s.Root)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	res, _ := AnalyzeWorkspace(s.Root, s.RawOps)
+	s.CurrentRes = res
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"restored_count": count,
+		"analysis":       res,
+	})
+}
+
+func (s *serverState) handleAPIClose(w http.ResponseWriter, r *http.Request) {
+	if !s.checkToken(r) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"status":"closed"}`))
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		s.closeOnce.Do(func() {
+			close(s.ShutdownSig)
+		})
+	}()
+}

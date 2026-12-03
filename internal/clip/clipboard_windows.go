@@ -26,6 +26,7 @@ var (
 	procOpenClip     = user32DLL.NewProc("OpenClipboard")
 	procCloseClip    = user32DLL.NewProc("CloseClipboard")
 	procEmptyClip    = user32DLL.NewProc("EmptyClipboard")
+	procGetClipData  = user32DLL.NewProc("GetClipboardData")
 	procSetClipData  = user32DLL.NewProc("SetClipboardData")
 	procGlobalAlloc  = kernel32DLL.NewProc("GlobalAlloc")
 	procGlobalLock   = kernel32DLL.NewProc("GlobalLock")
@@ -86,6 +87,44 @@ func writeClipboardBytes(format uintptr, payload []byte) error {
 		return fmt.Errorf("SetClipboardData failed: %w", setErr)
 	}
 	return nil
+}
+
+func readSystemClipboard() (string, error) {
+	opened := false
+	var openErr error
+	for attempt := 0; attempt < maxClipboardRetries; attempt++ {
+		ret, _, callErr := procOpenClip.Call(0)
+		if ret != 0 {
+			opened = true
+			break
+		}
+		openErr = callErr
+		time.Sleep(clipboardRetryDelay)
+	}
+	if !opened {
+		return "", fmt.Errorf("OpenClipboard failed: %w", openErr)
+	}
+	defer procCloseClip.Call()
+
+	hMem, _, _ := procGetClipData.Call(cfUnicodeText)
+	if hMem == 0 {
+		return "", nil
+	}
+	ptr, _, lockErr := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		return "", fmt.Errorf("GlobalLock failed: %w", lockErr)
+	}
+	defer procGlobalUnlock.Call(hMem)
+
+	var u16 []uint16
+	for p := ptr; ; p += 2 {
+		val := *(*uint16)(unsafe.Pointer(p))
+		if val == 0 {
+			break
+		}
+		u16 = append(u16, val)
+	}
+	return windows.UTF16ToString(u16), nil
 }
 
 func writeSystemClipboard(text string) error {

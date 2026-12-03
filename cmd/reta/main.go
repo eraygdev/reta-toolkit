@@ -9,6 +9,7 @@ import (
 
 	reta "github.com/eraygdev/reta-toolkit"
 	"github.com/eraygdev/reta-toolkit/internal/adopt"
+	"github.com/eraygdev/reta-toolkit/internal/apply"
 	"github.com/eraygdev/reta-toolkit/internal/clean"
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/clip"
@@ -107,6 +108,14 @@ var commands = []command{
 		Group: "Utilities",
 		Order: 50,
 		Run:   port.Run,
+	},
+	{
+		Name:    "apply",
+		Aliases: []string{"a"},
+		Desc:    "Interactively review and apply AI code edits.",
+		Group:   "Utilities",
+		Order:   54,
+		Run:     apply.Run,
 	},
 	{
 		Name:    "c",

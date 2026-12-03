@@ -54,9 +54,15 @@ var reservedNames = map[string]bool{
 }
 
 var (
+	clipboardRead       = readSystemClipboard
 	clipboardWrite      = writeSystemClipboard
 	clipboardWriteFiles = writeSystemClipboardFiles
 )
+
+// ReadSystemClipboard reads plain text from OS clipboard.
+func ReadSystemClipboard() (string, error) {
+	return clipboardRead()
+}
 
 var terminalWidth = func() int {
 	width, _, err := term.GetSize(int(os.Stdout.Fd()))

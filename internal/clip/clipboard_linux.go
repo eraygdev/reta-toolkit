@@ -60,6 +60,33 @@ func ClipboardTool() (string, bool) {
 	return bin, ok
 }
 
+func detectClipboardPasteCommand() (bin string, args []string, ok bool) {
+	return lookupClipboardCommand(
+		[]clipboardCandidate{{bin: "wl-paste", args: []string{"--no-newline"}}},
+		[]clipboardCandidate{
+			{bin: "xclip", args: []string{"-selection", "clipboard", "-o"}},
+			{bin: "xsel", args: []string{"--clipboard", "--output"}},
+		},
+		[]clipboardCandidate{
+			{bin: "wl-paste", args: []string{"--no-newline"}},
+			{bin: "xclip", args: []string{"-selection", "clipboard", "-o"}},
+			{bin: "xsel", args: []string{"--clipboard", "--output"}},
+		},
+	)
+}
+
+func readSystemClipboard() (string, error) {
+	bin, args, ok := detectClipboardPasteCommand()
+	if !ok {
+		return "", fmt.Errorf("no clipboard paste tool found on PATH (install wl-clipboard or xclip)")
+	}
+	out, err := exec.Command(bin, args...).Output()
+	if err != nil {
+		return "", fmt.Errorf("running %s: %w", bin, err)
+	}
+	return string(out), nil
+}
+
 func writeSystemClipboard(text string) error {
 	bin, args, ok := detectClipboardCommand()
 	if !ok {

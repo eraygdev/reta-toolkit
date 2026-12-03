@@ -16,6 +16,17 @@ func ClipboardTool() (string, bool) {
 	return "", false
 }
 
+func readSystemClipboard() (string, error) {
+	if _, err := exec.LookPath("pbpaste"); err != nil {
+		return "", fmt.Errorf("pbpaste is not available on PATH")
+	}
+	out, err := exec.Command("pbpaste").Output()
+	if err != nil {
+		return "", fmt.Errorf("running pbpaste: %w", err)
+	}
+	return string(out), nil
+}
+
 func writeSystemClipboard(text string) error {
 	if _, err := exec.LookPath("pbcopy"); err != nil {
 		return fmt.Errorf("pbcopy is not available on PATH")
