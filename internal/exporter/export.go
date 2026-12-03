@@ -27,21 +27,21 @@ const (
 	// DetailedHeading marks detailed .exportignore section.
 	DetailedHeading = "# DETAILED (omitted from content, listed with byte size)"
 	// HiddenHeading marks hidden .exportignore section.
-	HiddenHeading        = "# HIDDEN (completely omitted — no filename, no byte size)"
-	maxLatinExtRune      = 0x024F
-	emojiZWJ             = 0x200D
-	emojiVSMin           = 0xFE00
-	emojiVSMax           = 0xFE0F
-	emojiSkinMin         = 0x1F3FB
-	emojiSkinMax         = 0x1F3FF
-	gptSubwordBaseLen    = 5
-	gptSubwordCharStep   = 4.8
-	gptDigitChunkSize    = 3
-	gptSingleDigitGap    = 2
-	nonFirstSegBase      = 0.85
-	latinExtGPTWeight    = 0.12
-	latinExtGeminiWeight = 0.08
-	latinExtClaudeWeight = 0.32
+	HiddenHeading          = "# HIDDEN (completely omitted — no filename, no byte size)"
+	maxLatinExtRune        = 0x024F
+	emojiZWJ               = 0x200D
+	emojiVSMin             = 0xFE00
+	emojiVSMax             = 0xFE0F
+	emojiSkinMin           = 0x1F3FB
+	emojiSkinMax           = 0x1F3FF
+	gptSubwordBaseLen      = 5
+	gptSubwordCharStep     = 4.8
+	gptDigitChunkSize      = 3
+	gptSingleDigitGap      = 2
+	nonFirstSegBase        = 0.85
+	latinExtGPTWeight      = 0.12
+	latinExtGeminiWeight   = 0.08
+	latinExtClaudeWeight   = 0.32
 	otherScriptGPTCost     = 0.85
 	otherScriptGemCost     = 0.75
 	otherScriptClaude      = 1.15

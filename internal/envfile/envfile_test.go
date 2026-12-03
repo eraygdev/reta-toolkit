@@ -247,7 +247,7 @@ func TestResolveEnvMarkerInteractiveAndMissingEnvFile(t *testing.T) {
 		t.Fatalf("resolveEnvMarker(non-empty) = (%q, %q, %v)", val, kind, err)
 	}
 	skippedVal, skippedKind, err := resolveEnvMarker("OPT_KEY", "", true)
-	if err != nil || skippedVal != "" || skippedKind != "prompt" {
+	if err != nil || skippedVal != "" || skippedKind != "skip" {
 		t.Fatalf("resolveEnvMarker(empty) = (%q, %q, %v)", skippedVal, skippedKind, err)
 	}
 

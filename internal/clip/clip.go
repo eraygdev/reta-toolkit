@@ -30,7 +30,7 @@ const (
 	KindFile = "file"
 	// MaxPromptNameLength limits prompt name length.
 	MaxPromptNameLength = 12
-	bytesPerMB = 1024 * 1024
+	bytesPerMB          = 1024 * 1024
 	// MaxPromptFileBytes limits prompt file size.
 	MaxPromptFileBytes     = 10 * bytesPerMB
 	nameColumnWidth        = 12
