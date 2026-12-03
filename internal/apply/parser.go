@@ -773,14 +773,15 @@ func isStrongFilePath(tok string) bool {
 	if !looksLikePath(cleaned) {
 		return false
 	}
-	if strings.Contains(cleaned, "/") {
-		return true
-	}
 	base := filepath.Base(cleaned)
-	if knownExtensionlessFiles[base] {
+	if knownExtensionlessFiles[base] || knownDotfiles[base] {
 		return true
 	}
-	return isKnownFileExt(filepath.Ext(cleaned))
+	ext := filepath.Ext(base)
+	if strings.Contains(cleaned, "/") {
+		return len(ext) >= minPathExtLength && len(ext) <= maxPathExtLength && !isAllDigits(strings.TrimPrefix(ext, "."))
+	}
+	return isKnownFileExt(ext)
 }
 
 func extractFileFromCommentLine(body string) string {
