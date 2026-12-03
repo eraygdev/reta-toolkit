@@ -309,6 +309,17 @@ func (p *markdownParser) processText(text string) {
 			p.resetSectionContext()
 			continue
 		}
+		if isHorizontalRule(trimmed) {
+			p.flushPendingFind()
+			p.pendingLabel = ""
+			p.pendingLabelRaw = ""
+			p.pendingScope = ""
+			p.hasProseAfterFind = false
+			if p.currentFile != "" && p.emittedFiles[p.currentFile] {
+				p.hasProseAfterEmitted = true
+			}
+			continue
+		}
 		if scope := extractScopeMention(rawLine, p.currentFiles); scope != "" {
 			p.pendingScope = scope
 		}
@@ -904,6 +915,10 @@ func isSectionResetLine(trimmed string, currentHeadingLevel int) bool {
 		}
 		return currentHeadingLevel > 0 && level <= currentHeadingLevel
 	}
+	return false
+}
+
+func isHorizontalRule(trimmed string) bool {
 	if len(trimmed) < minHorizontalRuleChars {
 		return false
 	}
