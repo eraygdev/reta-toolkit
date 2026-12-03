@@ -544,7 +544,7 @@ function updateCountdownUI(remainingMs) {
     fill.style.transform = "scaleX(" + ratio.toFixed(4) + ")";
   }
   if (badge) {
-    badge.classList.remove("is-hidden");
+    badge.classList.remove("is-hidden", "is-paused");
     badge.textContent = secs + "s";
   }
 }
@@ -570,7 +570,9 @@ function cancelAutoDismiss() {
   }
   var badge = document.getElementById("hudCountdown");
   if (badge) {
-    badge.classList.add("is-hidden");
+    badge.classList.remove("is-hidden");
+    badge.classList.add("is-paused");
+    badge.textContent = "⏸";
   }
 }
 
@@ -597,26 +599,12 @@ function startAutoDismissTimer() {
   resetAutoDismissTimer();
 }
 
-function onHUDInteraction(event) {
+function onHUDInteraction() {
   if (isAutoDismissCanceled || isDismissed) return;
-  if (event.type === "mousemove") {
-    if (Date.now() - hudOpenedAt < HUD_INTERACTION_GRACE_MS) {
-      return;
-    }
-    if (!hudMoveOrigin) {
-      hudMoveOrigin = { x: event.clientX, y: event.clientY };
-      return;
-    }
-    var dx = Math.abs(event.clientX - hudMoveOrigin.x);
-    var dy = Math.abs(event.clientY - hudMoveOrigin.y);
-    if (dx < HUD_MOVE_THRESHOLD_PX && dy < HUD_MOVE_THRESHOLD_PX) {
-      return;
-    }
-  }
   cancelAutoDismiss();
 }
 
-["pointerdown", "mousedown", "keydown", "wheel", "change", "mousemove"].forEach(
+["pointerdown", "mousedown", "keydown", "wheel", "change"].forEach(
   function (evtName) {
     document.addEventListener(evtName, onHUDInteraction, { passive: true });
   },

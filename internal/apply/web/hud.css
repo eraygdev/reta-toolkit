@@ -148,6 +148,12 @@ body.hud-body {
   white-space: nowrap;
 }
 
+.hud-countdown.is-paused {
+  color: var(--dim);
+  background: rgba(255, 255, 255, 0.04);
+  border-color: var(--border);
+}
+
 .hud-timer-track {
   height: 3px;
   flex-shrink: 0;

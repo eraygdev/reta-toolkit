@@ -425,6 +425,23 @@ func (wc *watchCoordinator) handleClipboardUpdate(isCopyEvent bool) {
 	launchHUDWindow(hudURL, sizePreset)
 }
 
+func disableChromiumProfileTranslate(profileDir string) {
+	defaultDir := filepath.Join(profileDir, "Default")
+	if err := os.MkdirAll(defaultDir, 0o755); err != nil {
+		return
+	}
+	prefsPath := filepath.Join(defaultDir, "Preferences")
+	prefs := make(map[string]any)
+	if raw, err := os.ReadFile(prefsPath); err == nil {
+		_ = json.Unmarshal(raw, &prefs)
+	}
+	prefs["translate"] = map[string]any{"enabled": false}
+	prefs["translate_blocked_languages"] = []string{"en", "tr"}
+	if encoded, err := json.Marshal(prefs); err == nil {
+		_ = os.WriteFile(prefsPath, encoded, 0o600)
+	}
+}
+
 func launchChromiumHUD(hudURL string, width, height int, hasPos bool, winX, winY int) bool {
 	browserBin := findChromiumBrowser()
 	if browserBin == "" {
@@ -433,7 +450,8 @@ func launchChromiumHUD(hudURL string, width, height int, hasPos bool, winX, winY
 	args := []string{
 		"--app=" + hudURL,
 		fmt.Sprintf("--window-size=%d,%d", width, height),
-		"--disable-features=Translate,TranslateUI",
+		"--lang=en",
+		"--disable-features=Translate,TranslateUI,LanguageDetection",
 	}
 	if hasPos {
 		args = append(args, fmt.Sprintf("--window-position=%d,%d", winX, winY))
@@ -442,6 +460,7 @@ func launchChromiumHUD(hudURL string, width, height int, hasPos bool, winX, winY
 	if cacheDir, err := paths.CacheDir(); err == nil {
 		profileDir := filepath.Join(cacheDir, hudProfileDirName)
 		if mkErr := os.MkdirAll(profileDir, 0o755); mkErr == nil {
+			disableChromiumProfileTranslate(profileDir)
 			args = append(args,
 				"--user-data-dir="+profileDir,
 				"--no-first-run",
