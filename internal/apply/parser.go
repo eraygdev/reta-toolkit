@@ -38,9 +38,9 @@ const (
 )
 
 var (
-	headingFileRE  = regexp.MustCompile(`^#{1,6}\s+(?:\d+[.)]\s+|[-*•]\s+)?(?:\*\*|__)?(?:(?:File|Path|Dosya)\s*:\s*)?(?:\*\*|__)?` + "`?" + `((?:[A-Za-z0-9_.\-/\\]*\.[A-Za-z0-9_]+|(?:[A-Za-z0-9_.\-/\\]*[/\\])?(?:Makefile|Dockerfile|Containerfile|Justfile|Taskfile\.ya?ml)))` + "`?")
-	inlineFileRE   = regexp.MustCompile(`^(?:\d+[.)]\s+|[-*•]\s+)?(?:\*\*|__)?(?:(?:File|Path|Target|Update|Modify|Create|Edit|Dosya)\s*:\s*)?(?:\*\*|__)?\s*` + "`" + `((?:[A-Za-z0-9_.\-/\\]*\.[A-Za-z0-9_]+|(?:[A-Za-z0-9_.\-/\\]*[/\\])?(?:Makefile|Dockerfile|Containerfile)))` + "`" + `(?:\*\*|__)?\s*:?\s*$`)
-	plainLabelPath = regexp.MustCompile(`^(?:File|Path|Dosya)\s*:\s*` + "`?" + `([A-Za-z0-9_.\-/\\]+)` + "`?" + `\s*$`)
+	headingFileRE  = regexp.MustCompile(`^#{1,6}\s+(?:\d+[.)]\s+|[-*•]\s+)?(?:\*\*|__)?(?:(?:New\s+File|Create\s+File|Full\s+File|Yeni\s+Dosya|Tam\s+Dosya|File|Path|Dosya)\s*:\s*)?(?:\*\*|__)?` + "`?" + `((?:[A-Za-z0-9_.\-/\\]*\.[A-Za-z0-9_]+|(?:[A-Za-z0-9_.\-/\\]*[/\\])?(?:Makefile|Dockerfile|Containerfile|Justfile|Taskfile\.ya?ml)))` + "`?")
+	inlineFileRE   = regexp.MustCompile(`^(?:\d+[.)]\s+|[-*•]\s+)?(?:\*\*|__)?(?:(?:New\s+File|Create\s+File|Full\s+File|Yeni\s+Dosya|Tam\s+Dosya|File|Path|Target|Update|Modify|Create|Edit|Dosya)\s*:\s*)?(?:\*\*|__)?\s*` + "`" + `((?:[A-Za-z0-9_.\-/\\]*\.[A-Za-z0-9_]+|(?:[A-Za-z0-9_.\-/\\]*[/\\])?(?:Makefile|Dockerfile|Containerfile)))` + "`" + `(?:\*\*|__)?\s*:?\s*$`)
+	plainLabelPath = regexp.MustCompile(`^(?:New\s+File|Create\s+File|Full\s+File|Yeni\s+Dosya|Tam\s+Dosya|File|Path|Dosya)\s*:\s*` + "`?" + `([A-Za-z0-9_.\-/\\]+)` + "`?" + `\s*$`)
 	deleteFileRE   = regexp.MustCompile(`(?i)^(?:delete|remove|rm)\s+(?:file\s+)?` + "`?" + `([A-Za-z0-9_.\-/\\]*\.[A-Za-z0-9_]+)` + "`?" + `\s*$`)
 	scopeMentionRE = regexp.MustCompile("`([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)?)`")
 

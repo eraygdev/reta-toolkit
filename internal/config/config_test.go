@@ -130,6 +130,17 @@ func TestConfigAgentsFileTemplateAndListing(t *testing.T) {
 	if got := AgentsTemplate(); got != "" {
 		t.Fatalf("default AgentsTemplate() = %q, want empty", got)
 	}
+	if got := Editor(); got != DefaultEditor {
+		t.Fatalf("default Editor() = %q, want %q", got, DefaultEditor)
+	}
+	testutil.AssertExitCode(t, Run([]string{"editor", "cursor"}), 0)
+	if got := Editor(); got != "cursor" {
+		t.Fatalf("Editor() after set = %q, want cursor", got)
+	}
+	testutil.AssertExitCode(t, Run([]string{"editor", ""}), 0)
+	if got := Editor(); got != DefaultEditor {
+		t.Fatalf("Editor() after clear = %q, want %q", got, DefaultEditor)
+	}
 
 	fileCases := []struct {
 		in   string
