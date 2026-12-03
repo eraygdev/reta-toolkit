@@ -61,14 +61,14 @@ type ParsedOp struct {
 
 // MatchCandidate represents one candidate location.
 type MatchCandidate struct {
-	StartByte   int         `json:"start_byte"`
-	EndByte     int         `json:"end_byte"`
-	StartLine   int         `json:"start_line"`
-	EndLine     int         `json:"end_line"`
-	Score       int         `json:"score"`
-	Method      MatchMethod `json:"method"`
-	MatchedText string      `json:"matched_text"`
-	ReplaceText string      `json:"replace_text"`
+	StartByte     int         `json:"start_byte"`
+	EndByte       int         `json:"end_byte"`
+	StartLine     int         `json:"start_line"`
+	EndLine       int         `json:"end_line"`
+	Score         int         `json:"score"`
+	Method        MatchMethod `json:"method"`
+	MatchedText   string      `json:"matched_text"`
+	ReplaceText   string      `json:"replace_text"`
 	ScopeName     string      `json:"scope_name,omitempty"`
 	Diff          []DiffLine  `json:"diff"`
 	ContextBefore []DiffLine  `json:"context_before,omitempty"`

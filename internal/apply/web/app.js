@@ -6,17 +6,23 @@ var SELECTION_SCROLL_MAX_STEP_PX = 24;
 var WHEEL_LINE_HEIGHT_PX = 20;
 var DRAG_THRESHOLD_PX = 4;
 
+var MAX_INPUT_HISTORY = 50;
+
 var token = new URLSearchParams(window.location.search).get("token");
 var analysisData = null;
 var selectedCand = {};
 var checkedMap = {};
 var expandedMap = {};
 var appliedMap = {};
+var applyTiers = { green: true, yellow: false, red: false };
+var inputHistory = [];
+var inputHistoryIndex = -1;
 var activeFilter = null;
 var debounceTimer = null;
 var isBusy = false;
 var isInputCollapsed = false;
 var isExplicitClose = false;
+var pendingForceTargets = null;
 var suppressExpandClick = false;
 var dragScrollState = {
   container: null,
@@ -79,19 +85,20 @@ function getButtonLabel(btn) {
 function setBusy(busy, targetBtn, busyLabel) {
   isBusy = busy;
   var lockIDs = [
+    "inputUndoBtn",
+    "inputRedoBtn",
     "clipboardBtn",
     "reanalyzeBtn",
     "undoBtn",
     "clearInputBtn",
-    "applySafeBtn",
-    "applyAllReadyBtn",
+    "applyTierBtn",
     "applySelectedBtn",
   ];
   lockIDs.forEach(function (id) {
     var btn = document.getElementById(id);
     if (!btn) return;
     if (busy) {
-      if (!btn.dataset.origLabel) {
+      if (!btn.classList.contains("btn-icon-only") && !btn.dataset.origLabel) {
         btn.dataset.origLabel = getButtonLabel(btn);
       }
       btn.disabled = true;
@@ -119,7 +126,61 @@ function setBusy(busy, targetBtn, busyLabel) {
 
   if (!busy) {
     render();
+    updateInputHistoryButtons();
   }
+}
+
+function updateInputHistoryButtons() {
+  var undoBtn = document.getElementById("inputUndoBtn");
+  var redoBtn = document.getElementById("inputRedoBtn");
+  if (undoBtn) {
+    undoBtn.disabled = isBusy || inputHistoryIndex <= 0;
+  }
+  if (redoBtn) {
+    redoBtn.disabled =
+      isBusy || inputHistoryIndex >= inputHistory.length - 1;
+  }
+}
+
+function recordInputSnapshot(text) {
+  var val = typeof text === "string" ? text : "";
+  if (inputHistoryIndex >= 0 && inputHistory[inputHistoryIndex] === val) {
+    updateInputHistoryButtons();
+    return;
+  }
+  if (inputHistoryIndex < inputHistory.length - 1) {
+    inputHistory = inputHistory.slice(0, inputHistoryIndex + 1);
+  }
+  inputHistory.push(val);
+  if (inputHistory.length > MAX_INPUT_HISTORY) {
+    inputHistory.shift();
+  }
+  inputHistoryIndex = inputHistory.length - 1;
+  updateInputHistoryButtons();
+}
+
+function undoInputHistory() {
+  if (isBusy || inputHistoryIndex <= 0) return;
+  inputHistoryIndex--;
+  var input = document.getElementById("markdownInput");
+  if (input) {
+    input.value = inputHistory[inputHistoryIndex];
+  }
+  updateInputMeta();
+  updateInputHistoryButtons();
+  reanalyze(true);
+}
+
+function redoInputHistory() {
+  if (isBusy || inputHistoryIndex >= inputHistory.length - 1) return;
+  inputHistoryIndex++;
+  var input = document.getElementById("markdownInput");
+  if (input) {
+    input.value = inputHistory[inputHistoryIndex];
+  }
+  updateInputMeta();
+  updateInputHistoryButtons();
+  reanalyze(true);
 }
 
 function updateInputMeta() {
@@ -145,7 +206,9 @@ function clearInput() {
   if (isBusy) return;
   var input = document.getElementById("markdownInput");
   if (!input || input.value === "") return;
+  recordInputSnapshot(input.value);
   input.value = "";
+  recordInputSnapshot("");
   updateInputMeta();
   reanalyze(true);
 }
@@ -164,19 +227,37 @@ function toggleInputCollapse() {
 
 function loadClipboard() {
   if (isBusy) return;
+  var input = document.getElementById("markdownInput");
+  if (input) {
+    recordInputSnapshot(input.value);
+  }
   var btn = document.getElementById("clipboardBtn");
   setBusy(true, btn, "Loading...");
   fetchJSON("/api/clipboard")
     .then(function (data) {
-      if (data.markdown) {
-        document.getElementById("markdownInput").value = data.markdown;
-        updateInputMeta();
+      if (!data.markdown) {
         setBusy(false);
-        reanalyze(true);
+        showToast("Clipboard is empty.", "warn");
         return;
       }
-      setBusy(false);
-      showToast("Clipboard is empty.", "warn");
+      if (input) {
+        input.value = data.markdown;
+      }
+      recordInputSnapshot(data.markdown);
+      setButtonLabel(btn, "Analyzing...");
+      return fetchJSON("/api/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ markdown: data.markdown }),
+      }).then(function (analyzeRes) {
+        appliedMap = {};
+        selectedCand = {};
+        checkedMap = {};
+        expandedMap = {};
+        analysisData = analyzeRes.analysis;
+        setBusy(false);
+        showToast("Loaded clipboard and analyzed.", "ok");
+      });
     })
     .catch(function (err) {
       setBusy(false);
@@ -191,10 +272,31 @@ function scheduleReanalyze() {
   }, ANALYZE_DEBOUNCE_MS);
 }
 
+function loadInitialAnalysis() {
+  if (isBusy) return;
+  var btn = document.getElementById("reanalyzeBtn");
+  setBusy(true, btn, "Analyzing...");
+  fetchJSON("/api/analyze")
+    .then(function (data) {
+      var input = document.getElementById("markdownInput");
+      if (input && data.markdown) {
+        input.value = data.markdown;
+      }
+      recordInputSnapshot(input ? input.value : "");
+      analysisData = data.analysis;
+      setBusy(false);
+    })
+    .catch(function (err) {
+      setBusy(false);
+      showToast("Analyze failed: " + err.message, "err");
+    });
+}
+
 function reanalyze(resetState) {
   if (isBusy) return;
   var btn = document.getElementById("reanalyzeBtn");
-  var md = document.getElementById("markdownInput").value;
+  var input = document.getElementById("markdownInput");
+  var md = input ? input.value : "";
   setBusy(true, btn, "Analyzing...");
   fetchJSON("/api/analyze", {
     method: "POST",
@@ -208,9 +310,10 @@ function reanalyze(resetState) {
         checkedMap = {};
         expandedMap = {};
       }
-      if (data.markdown && !document.getElementById("markdownInput").value) {
-        document.getElementById("markdownInput").value = data.markdown;
+      if (input && data.markdown && !input.value) {
+        input.value = data.markdown;
       }
+      recordInputSnapshot(input ? input.value : md);
       analysisData = data.analysis;
       setBusy(false);
     })
@@ -605,12 +708,32 @@ function updateFilterUI() {
     .classList.toggle("is-hidden", !activeFilter);
 }
 
+function toggleApplyTier(tier) {
+  applyTiers[tier] = !applyTiers[tier];
+  updateApplyButtons();
+}
+
+function syncTierCheckUI(btnId, isChecked) {
+  var btn = document.getElementById(btnId);
+  if (!btn) return;
+  btn.classList.toggle("checked", isChecked);
+  btn.setAttribute("aria-pressed", isChecked ? "true" : "false");
+  var mark = btn.querySelector(".tier-check-mark");
+  if (mark) {
+    mark.textContent = isChecked ? "✓" : "";
+  }
+}
+
 function updateApplyButtons() {
   var selectedCount = 0;
-  var safeCount = 0;
-  var nearCount = 0;
+  var tierReadyCount = 0;
+  var redReadyCount = 0;
   var visibleEligible = 0;
   var visibleChecked = 0;
+
+  syncTierCheckUI("tierPickGreen", applyTiers.green);
+  syncTierCheckUI("tierPickYellow", applyTiers.yellow);
+  syncTierCheckUI("tierPickRed", applyTiers.red);
 
   if (analysisData) {
     analysisData.operations.forEach(function (op) {
@@ -618,10 +741,11 @@ function updateApplyButtons() {
       if (isReady && checkedMap[op.id]) {
         selectedCount++;
       }
-      if (isReady && op.tier === "green") {
-        safeCount++;
-      } else if (isReady && op.tier === "yellow") {
-        nearCount++;
+      if (isReady && applyTiers[op.tier]) {
+        tierReadyCount++;
+        if (op.tier === "red") {
+          redReadyCount++;
+        }
       }
     });
 
@@ -636,18 +760,10 @@ function updateApplyButtons() {
     });
   }
 
-  var safeBtn = document.getElementById("applySafeBtn");
-  safeBtn.textContent = "Apply Safe (" + safeCount + ")";
-  safeBtn.disabled = isBusy || safeCount === 0;
-
-  var readyBtn = document.getElementById("applyAllReadyBtn");
-  var totalReady = safeCount + nearCount;
-  readyBtn.textContent =
-    safeCount > 0
-      ? "Apply Exact + Near (" + totalReady + ")"
-      : "Apply Near (" + nearCount + ")";
-  readyBtn.classList.toggle("is-hidden", nearCount === 0);
-  readyBtn.disabled = isBusy || nearCount === 0;
+  var applyBtn = document.getElementById("applyTierBtn");
+  applyBtn.textContent = "Apply (" + tierReadyCount + ")";
+  applyBtn.disabled = isBusy || tierReadyCount === 0;
+  applyBtn.classList.toggle("has-risk", applyTiers.red && redReadyCount > 0);
 
   var selBtn = document.getElementById("applySelectedBtn");
   selBtn.textContent = "Apply Selected (" + selectedCount + ")";
@@ -955,48 +1071,116 @@ function applySingle(btn) {
   sendApply(selected, btn, "Applying...");
 }
 
-function applySafe() {
-  if (isBusy || !analysisData) return;
-  var selected = {};
-  analysisData.operations.forEach(function (op) {
-    if (
-      !appliedMap[op.id] &&
-      !op.blocked &&
-      op.can_apply &&
-      op.tier === "green"
-    ) {
-      selected[op.id] = selectedCand[op.id] || 0;
-    }
-  });
-  if (Object.keys(selected).length === 0) {
-    showToast("No Exact Match (green) changes available to apply.", "warn");
-    return;
+function openForceModal(targets, redOps, nonRedCount, blockedRedCount) {
+  pendingForceTargets = targets;
+  var total = Object.keys(targets).length;
+  var bodyEl = document.getElementById("forceModalBody");
+  var confirmBtn = document.getElementById("confirmForceBtn");
+
+  var itemsHtml = redOps
+    .map(function (op) {
+      return (
+        "<li>" +
+        escapeHtml(op.file_path || "(unknown)") +
+        " (" +
+        op.score +
+        "% — " +
+        escapeHtml(op.reason || "Low similarity") +
+        ")</li>"
+      );
+    })
+    .join("");
+
+  var extraHtml = "";
+  if (nonRedCount > 0) {
+    extraHtml +=
+      '<p class="modal-note">' +
+      nonRedCount +
+      " Exact/Near match(es) will also be applied together.</p>";
   }
-  sendApply(selected, document.getElementById("applySafeBtn"), "Applying...");
+  if (blockedRedCount > 0) {
+    extraHtml +=
+      '<p class="modal-note">' +
+      blockedRedCount +
+      " unmatched/blocked Red item(s) have no target location and will be skipped.</p>";
+  }
+
+  bodyEl.innerHTML =
+    "<p>You are about to force-apply <strong>" +
+    redOps.length +
+    "</strong> low-confidence Red match(es):</p>" +
+    '<ul class="modal-list">' +
+    itemsHtml +
+    "</ul>" +
+    extraHtml;
+  confirmBtn.textContent = "Force Apply (" + total + ")";
+  document.getElementById("forceModal").classList.remove("is-hidden");
 }
 
-function applyAllReady() {
+function closeForceModal() {
+  pendingForceTargets = null;
+  var modal = document.getElementById("forceModal");
+  if (modal) {
+    modal.classList.add("is-hidden");
+  }
+}
+
+function onModalBackdropClick(event) {
+  if (event.target && event.target.id === "forceModal") {
+    closeForceModal();
+  }
+}
+
+function confirmForceApply() {
+  if (!pendingForceTargets || isBusy) return;
+  var targets = pendingForceTargets;
+  closeForceModal();
+  sendApply(targets, document.getElementById("applyTierBtn"), "Applying...");
+}
+
+function handleTierApplyClick() {
   if (isBusy || !analysisData) return;
-  var selected = {};
+  var targets = {};
+  var redOps = [];
+  var nonRedCount = 0;
+  var blockedRedCount = 0;
+
   analysisData.operations.forEach(function (op) {
-    if (
-      !appliedMap[op.id] &&
-      !op.blocked &&
-      op.can_apply &&
-      (op.tier === "green" || op.tier === "yellow")
-    ) {
-      selected[op.id] = selectedCand[op.id] || 0;
+    if (appliedMap[op.id]) return;
+    if (op.tier === "red" && (op.blocked || !op.can_apply)) {
+      if (applyTiers.red) {
+        blockedRedCount++;
+      }
+      return;
+    }
+    if (!op.blocked && op.can_apply && applyTiers[op.tier]) {
+      targets[op.id] = selectedCand[op.id] || 0;
+      if (op.tier === "red") {
+        redOps.push(op);
+      } else {
+        nonRedCount++;
+      }
     }
   });
-  if (Object.keys(selected).length === 0) {
-    showToast("No Exact or Near Match changes available to apply.", "warn");
+
+  if (Object.keys(targets).length === 0) {
+    if (applyTiers.red && blockedRedCount > 0) {
+      showToast(
+        "Unmatched/blocked Red items cannot be applied automatically.",
+        "warn",
+      );
+    } else {
+      showToast("No ready operations in the ticked tiers.", "warn");
+    }
     return;
   }
-  sendApply(
-    selected,
-    document.getElementById("applyAllReadyBtn"),
-    "Applying...",
-  );
+
+  if (applyTiers.red && redOps.length > 0) {
+    openForceModal(targets, redOps, nonRedCount, blockedRedCount);
+    return;
+  }
+
+  sendApply(targets, document.getElementById("applyTierBtn"), "Applying...");
 }
 
 function applySelected() {
@@ -1090,6 +1274,11 @@ document.addEventListener("keydown", function (e) {
     return;
   }
   if (e.key === "Escape") {
+    var modal = document.getElementById("forceModal");
+    if (modal && !modal.classList.contains("is-hidden")) {
+      closeForceModal();
+      return;
+    }
     if (activeFilter !== null) {
       clearTierFilter();
       return;
@@ -1240,9 +1429,12 @@ window.addEventListener("DOMContentLoaded", function () {
       input.classList.remove("is-dragover");
       var files = e.dataTransfer && e.dataTransfer.files;
       if (!files || files.length === 0) return;
+      recordInputSnapshot(input.value);
       var reader = new FileReader();
       reader.onload = function (ev) {
-        input.value = String(ev.target.result || "");
+        var nextText = String(ev.target.result || "");
+        input.value = nextText;
+        recordInputSnapshot(nextText);
         updateInputMeta();
         reanalyze(true);
       };
@@ -1250,5 +1442,6 @@ window.addEventListener("DOMContentLoaded", function () {
     });
   }
   updateInputMeta();
-  reanalyze(false);
+  updateInputHistoryButtons();
+  loadInitialAnalysis();
 });

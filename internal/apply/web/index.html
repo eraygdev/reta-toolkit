@@ -15,15 +15,33 @@
             <div id="workspaceRoot" class="workspace-root"></div>
         </div>
         <div class="actions">
-            <button type="button" id="clipboardBtn" onclick="loadClipboard()"
-                title="Load AI response from system clipboard">
-                <svg class="btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
-                    aria-hidden="true">
-                    <rect x="4" y="3" width="8" height="11" rx="1.5" />
-                    <path d="M6 3V2h4v1" />
-                </svg>
-                <span>From Clipboard</span>
-            </button>
+            <div class="clipboard-group" role="group" aria-label="Clipboard and input history">
+                <button type="button" id="inputUndoBtn" class="btn-icon-only" onclick="undoInputHistory()"
+                    title="Previous input text" aria-label="Previous input text" disabled>
+                    <svg class="btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"
+                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M5 6.5h5a3.5 3.5 0 0 1 0 7H7.5" />
+                        <path d="M7.5 4 5 6.5 7.5 9" />
+                    </svg>
+                </button>
+                <button type="button" id="inputRedoBtn" class="btn-icon-only" onclick="redoInputHistory()"
+                    title="Next input text" aria-label="Next input text" disabled>
+                    <svg class="btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"
+                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M11 6.5H6a3.5 3.5 0 0 0 0 7h2.5" />
+                        <path d="M8.5 4 11 6.5 8.5 9" />
+                    </svg>
+                </button>
+                <button type="button" id="clipboardBtn" onclick="loadClipboard()"
+                    title="Load from clipboard and analyze immediately">
+                    <svg class="btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+                        aria-hidden="true">
+                        <rect x="4" y="3" width="8" height="11" rx="1.5" />
+                        <path d="M6 3V2h4v1" />
+                    </svg>
+                    <span>Paste Clipboard</span>
+                </button>
+            </div>
             <button type="button" id="reanalyzeBtn" onclick="reanalyze(true)" title="Re-analyze input (Ctrl/Cmd + Enter)">
                 <svg class="btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
                     aria-hidden="true">
@@ -32,7 +50,7 @@
                 </svg>
                 <span>Re-Analyze</span>
             </button>
-            <button type="button" id="undoBtn" onclick="undo()" title="Revert latest applied changes">
+            <button type="button" id="undoBtn" onclick="undo()" title="Revert files modified by latest apply">
                 <svg class="btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
                     aria-hidden="true">
                     <path d="M4.5 6H10a3.5 3.5 0 1 1 0 7H7" />
@@ -85,12 +103,29 @@
         </div>
 
         <div class="apply-bar">
-            <button type="button" id="applySafeBtn" class="primary" onclick="applySafe()"
-                title="Apply all Exact Match (green) changes">Apply Safe (0)</button>
-            <button type="button" id="applyAllReadyBtn" class="warn-action is-hidden" onclick="applyAllReady()"
-                title="Apply all Exact Match (green) and Near Match (yellow) changes">Apply Exact + Near (0)</button>
+            <div class="apply-pill" role="group" aria-label="Choose match tiers to apply">
+                <div class="tier-check-group">
+                    <button type="button" id="tierPickGreen" class="tier-check green checked"
+                        onclick="toggleApplyTier('green')" aria-pressed="true"
+                        title="Include Exact Match (green) in Apply">
+                        <span class="tier-check-mark" aria-hidden="true">✓</span>
+                    </button>
+                    <button type="button" id="tierPickYellow" class="tier-check yellow"
+                        onclick="toggleApplyTier('yellow')" aria-pressed="false"
+                        title="Include Near Match (yellow) in Apply">
+                        <span class="tier-check-mark" aria-hidden="true"></span>
+                    </button>
+                    <button type="button" id="tierPickRed" class="tier-check red"
+                        onclick="toggleApplyTier('red')" aria-pressed="false"
+                        title="Include Low Match (red) in Apply (requires confirmation)">
+                        <span class="tier-check-mark" aria-hidden="true"></span>
+                    </button>
+                </div>
+                <button type="button" id="applyTierBtn" class="primary" onclick="handleTierApplyClick()"
+                    title="Apply all ready operations for the ticked tiers">Apply (0)</button>
+            </div>
             <button type="button" id="applySelectedBtn" class="primary is-hidden" onclick="applySelected()"
-                title="Apply manually checked changes">Apply Selected (0)</button>
+                title="Apply manually checked cards">Apply Selected (0)</button>
             <label class="select-all-wrap" title="Select or deselect all visible ready cards">
                 <span>Select all</span>
                 <input type="checkbox" id="selectAllCheckbox" class="op-checkbox"
@@ -100,6 +135,21 @@
     </div>
 
     <main id="cardsList" class="cards-list"></main>
+
+    <div id="forceModal" class="modal-backdrop is-hidden" role="dialog" aria-modal="true"
+        aria-labelledby="forceModalTitle" onclick="onModalBackdropClick(event)">
+        <div class="modal-card">
+            <div class="modal-head">
+                <h2 id="forceModalTitle">Low-Confidence (Red) Matches Selected</h2>
+            </div>
+            <div id="forceModalBody" class="modal-body"></div>
+            <div class="modal-actions">
+                <button type="button" onclick="closeForceModal()">Cancel</button>
+                <button type="button" id="confirmForceBtn" class="danger-solid" onclick="confirmForceApply()">Force
+                    Apply</button>
+            </div>
+        </div>
+    </div>
 
     <script src="/app.js"></script>
 </body>
