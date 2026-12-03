@@ -696,7 +696,8 @@ func TestParseMarkdownExtendedFormats(t *testing.T) {
 				Language:    "text",
 				Kind:        OpWriteFile,
 				Replace:     "line1",
-				RawMarkdown: "File: note.txt\n\nFull File:\n```text\nline1",
+				RawMarkdown: "File: note.txt\n\n```text\nline1",
+				ParseError:  "Code block fence is unclosed (missing closing fence).",
 			}},
 		},
 		{
