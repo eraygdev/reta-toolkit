@@ -1,7 +1,5 @@
 var HUD_POLL_MS = 500;
 var HUD_AUTO_DISMISS_MS = 5000;
-var HUD_INTERACTION_GRACE_MS = 600;
-var HUD_MOVE_THRESHOLD_PX = 10;
 var HUD_COUNTDOWN_STEP_MS = 100;
 var HUD_STORAGE_SIZE_KEY = "reta_hud_size";
 var HUD_DIMENSIONS = {
@@ -12,7 +10,6 @@ var HUD_DIMENSIONS = {
 
 var token = new URLSearchParams(window.location.search).get("token");
 var hudAnalysis = null;
-var hudOpenProjects = [];
 var hudTiers = { green: true, yellow: false, red: false };
 var hudAppliedMap = {};
 var hudMarkdownHash = "";
@@ -24,7 +21,6 @@ var pendingForceTargets = null;
 var autoDismissTimer = null;
 var autoDismissInterval = null;
 var autoDismissDeadline = 0;
-var hudMoveOrigin = null;
 var isAutoDismissCanceled = false;
 var isDismissed = false;
 var isSuperseded = false;
@@ -275,7 +271,6 @@ function loadHUDState(isInitial) {
 
       var prevRoot = hudAnalysis ? hudAnalysis.root : "";
       var prevHash = hudMarkdownHash;
-      hudOpenProjects = data.open_projects || [];
       hudMarkdownHash = data.markdown_hash || "";
       hudAnalysis = data.analysis;
 
@@ -580,7 +575,6 @@ function resetAutoDismissTimer() {
   stopCountdownTimers();
   isAutoDismissCanceled = false;
   hudOpenedAt = Date.now();
-  hudMoveOrigin = null;
   autoDismissDeadline = hudOpenedAt + HUD_AUTO_DISMISS_MS;
   updateCountdownUI(HUD_AUTO_DISMISS_MS);
 

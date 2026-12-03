@@ -455,30 +455,6 @@ func EnsureExportIgnoreSections(content string) (string, bool) {
 	return trimmed + "\n", true
 }
 
-func matchesIgnore(relPosix string, isDir bool, patterns []string) bool {
-	relClean := strings.TrimRight(relPosix, "/")
-	baseName := filepath.Base(filepath.FromSlash(relClean))
-	for _, pat := range patterns {
-		if strings.HasSuffix(pat, "/") {
-			if !isDir {
-				continue
-			}
-			base := strings.TrimRight(pat, "/")
-			if relClean == base || strings.HasPrefix(relClean, base+"/") {
-				return true
-			}
-			if !strings.Contains(base, "/") && baseName == base {
-				return true
-			}
-		} else if fnmatch(pat, relClean) {
-			return true
-		} else if !strings.Contains(pat, "/") && fnmatch(pat, baseName) {
-			return true
-		}
-	}
-	return false
-}
-
 func isCodeExcluded(relPosix string, isDir bool) bool {
 	base := filepath.Base(filepath.FromSlash(strings.TrimRight(relPosix, "/")))
 	low := strings.ToLower(base)

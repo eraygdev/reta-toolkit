@@ -283,7 +283,6 @@ func TestRegisterDirWriteJumpAndMenuErrors(t *testing.T) {
 	testutil.FeedStdin(t, "99\n")
 	testutil.AssertExitCode(t, Run([]string{"api-"}), 1)
 
-	emptyHome := testutil.SetupEnv(t)
-	_ = emptyHome
+	testutil.SetupEnv(t)
 	testutil.AssertExitCode(t, Run(nil), 1)
 }

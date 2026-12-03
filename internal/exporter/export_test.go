@@ -128,29 +128,6 @@ func TestRunExportFilteringAndExportignore(t *testing.T) {
 	testutil.AssertContains(t, content, "## `data/`")
 }
 
-func TestMatchesIgnoreDirAndFileDistinction(t *testing.T) {
-	patterns := []string{"src/generated", "keepfile/", "tests/"}
-
-	cases := []struct {
-		name  string
-		path  string
-		isDir bool
-		want  bool
-	}{
-		{"dir_without_trailing_slash", "src/generated", true, true},
-		{"trailing_slash_ignores_file", "keepfile", false, false},
-		{"trailing_slash_matches_dir", "keepfile", true, true},
-		{"nested_dir_trailing_slash", "pkg/tests", true, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := matchesIgnore(tc.path, tc.isDir, patterns); got != tc.want {
-				t.Fatalf("matchesIgnore(%q, %v) = %v, want %v", tc.path, tc.isDir, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestExportIgnoreDetailedAndHiddenSections(t *testing.T) {
 	testutil.SilenceStdio(t)
 

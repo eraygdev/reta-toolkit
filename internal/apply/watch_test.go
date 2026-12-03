@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/eraygdev/reta-toolkit/internal/config"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
@@ -289,5 +288,4 @@ func TestHasActionableMatchAllowsExistingFileRedMatch(t *testing.T) {
 	if hasActionableMatch(blockedRed) {
 		t.Fatal("expected blocked Red match on missing file not to be actionable")
 	}
-	_ = config.HUDEnabled()
 }

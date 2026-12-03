@@ -77,7 +77,6 @@ type fencedBlock struct {
 	FileHint string
 	Body     string
 	Raw      string
-	StartLn  int
 }
 
 type rawSegment struct {
@@ -762,10 +761,6 @@ func isNonTargetFenceForFile(filePath, fenceLang string) bool {
 	}
 	expected := DetectLanguage(filePath, "")
 	if expected == langPlaintext {
-		ext := strings.ToLower(filepath.Ext(filePath))
-		if (ext == ".txt" && normFence == "text") || (ext == ".log" && normFence == "log") {
-			return false
-		}
 		return false
 	}
 	return !langsCompatible(expected, normFence)
@@ -1110,7 +1105,7 @@ func collectFenceSegment(lines []string, startIdx int, openChar byte, openCount 
 			SRFind:    srFind,
 			SRReplace: srReplace,
 			Raw:       rawBlock,
-			Fence:     fencedBlock{Lang: lang, FileHint: fileHint, Raw: rawBlock, StartLn: startIdx + 1},
+			Fence:     fencedBlock{Lang: lang, FileHint: fileHint, Raw: rawBlock},
 		}, idx
 	}
 	return rawSegment{
@@ -1121,7 +1116,6 @@ func collectFenceSegment(lines []string, startIdx int, openChar byte, openCount 
 			FileHint: fileHint,
 			Body:     body,
 			Raw:      rawBlock,
-			StartLn:  startIdx + 1,
 		},
 	}, idx
 }
@@ -1154,7 +1148,7 @@ func collectSearchReplaceSegment(lines []string, startIdx int) (rawSegment, int)
 		SRFind:    strings.Join(findLines, "\n"),
 		SRReplace: strings.Join(replaceLines, "\n"),
 		Raw:       rawBlock,
-		Fence:     fencedBlock{Raw: rawBlock, StartLn: startIdx + 1},
+		Fence:     fencedBlock{Raw: rawBlock},
 	}, idx
 }
 

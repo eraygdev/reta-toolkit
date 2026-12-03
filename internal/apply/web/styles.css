@@ -21,7 +21,6 @@
   --red-bg: rgba(248, 81, 73, 0.14);
   --red-border: #f85149;
   --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
-  --collapsed-code-height: 210px;
 }
 
 * {
