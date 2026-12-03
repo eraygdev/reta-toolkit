@@ -1,6 +1,10 @@
 var ANALYZE_DEBOUNCE_MS = 200;
 var COLLAPSE_THRESHOLD_LINES = 10;
 var COLLAPSED_HEAD_LINES = 8;
+var SELECTION_SCROLL_EDGE_PX = 28;
+var SELECTION_SCROLL_MAX_STEP_PX = 24;
+var WHEEL_LINE_HEIGHT_PX = 20;
+var DRAG_THRESHOLD_PX = 4;
 
 var token = new URLSearchParams(window.location.search).get("token");
 var analysisData = null;
@@ -11,6 +15,14 @@ var appliedMap = {};
 var activeFilter = null;
 var debounceTimer = null;
 var isBusy = false;
+var suppressExpandClick = false;
+var dragScrollState = {
+  container: null,
+  startX: 0,
+  hasDragged: false,
+  speedX: 0,
+  rafId: 0,
+};
 
 function showToast(msg, variant) {
   var el = document.getElementById("toast");
@@ -257,15 +269,17 @@ function renderDiffInner(op, rows, isExpanded) {
 
   if (rows.length <= COLLAPSE_THRESHOLD_LINES) {
     return (
-      '<div class="diff-view">' + rows.map(renderDiffRow).join("") + "</div>"
+      '<div class="diff-view"><div class="diff-lines">' +
+      rows.map(renderDiffRow).join("") +
+      "</div></div>"
     );
   }
 
   if (isExpanded) {
     return (
-      '<div class="diff-view">' +
+      '<div class="diff-view"><div class="diff-lines">' +
       rows.map(renderDiffRow).join("") +
-      "</div>" +
+      "</div></div>" +
       '<div class="diff-toggle-hint">Click code to collapse (' +
       totalLines +
       " lines)</div>"
@@ -278,13 +292,13 @@ function renderDiffInner(op, rows, isExpanded) {
   var hiddenLines = Math.max(1, rows.length - COLLAPSED_HEAD_LINES - 1);
 
   return (
-    '<div class="diff-view">' +
+    '<div class="diff-view"><div class="diff-lines">' +
     headRows.map(renderDiffRow).join("") +
-    '<div class="diff-ellipsis">... ' +
+    '<div class="diff-ellipsis"><span>... ' +
     hiddenLines +
-    " hidden line(s) — click code to expand ...</div>" +
+    " hidden line(s) — click code to expand ...</span></div>" +
     renderDiffRow(tailRow) +
-    "</div>" +
+    "</div></div>" +
     '<div class="diff-toggle-hint">Click code to expand (' +
     totalLines +
     " lines)</div>"
@@ -301,7 +315,20 @@ function findOpById(opId) {
   return null;
 }
 
-function toggleCodeExpand(container) {
+function toggleCodeExpand(container, event) {
+  if (suppressExpandClick) {
+    suppressExpandClick = false;
+    return;
+  }
+  var view = container.querySelector(".diff-view");
+  if (
+    view &&
+    event &&
+    event.target === view &&
+    event.offsetY > view.clientHeight
+  ) {
+    return;
+  }
   var sel = window.getSelection();
   if (sel && sel.toString().length > 0) {
     return;
@@ -560,7 +587,9 @@ function buildCardElement(op, inGroup) {
         "diff-container" +
         (isCollapsible ? " is-collapsible" : "") +
         (isExpanded ? " expanded" : "");
-      var clickAttr = isCollapsible ? ' onclick="toggleCodeExpand(this)"' : "";
+      var clickAttr = isCollapsible
+        ? ' onclick="toggleCodeExpand(this, event)"'
+        : "";
       diffHtml =
         '<div class="' +
         cls +
@@ -816,6 +845,121 @@ document.addEventListener("keydown", function (e) {
     }
   }
 });
+
+function stopDragScroll() {
+  dragScrollState.container = null;
+  dragScrollState.hasDragged = false;
+  dragScrollState.speedX = 0;
+  if (dragScrollState.rafId) {
+    cancelAnimationFrame(dragScrollState.rafId);
+    dragScrollState.rafId = 0;
+  }
+}
+
+function stepDragScroll() {
+  var el = dragScrollState.container;
+  if (!el || dragScrollState.speedX === 0) {
+    dragScrollState.rafId = 0;
+    return;
+  }
+  el.scrollLeft += dragScrollState.speedX;
+  dragScrollState.rafId = requestAnimationFrame(stepDragScroll);
+}
+
+document.addEventListener(
+  "wheel",
+  function (e) {
+    if (!e.shiftKey || e.deltaY === 0 || e.deltaX !== 0) {
+      return;
+    }
+    var target =
+      e.target && e.target.closest ? e.target.closest(".diff-view") : null;
+    if (!target || target.scrollWidth <= target.clientWidth) {
+      return;
+    }
+    var delta = e.deltaY;
+    if (e.deltaMode === 1) {
+      delta *= WHEEL_LINE_HEIGHT_PX;
+    } else if (e.deltaMode === 2) {
+      delta *= target.clientWidth;
+    }
+    target.scrollLeft += delta;
+    e.preventDefault();
+  },
+  { passive: false },
+);
+
+document.addEventListener("mousedown", function (e) {
+  if (e.button !== 0) {
+    return;
+  }
+  var target =
+    e.target && e.target.closest ? e.target.closest(".diff-view") : null;
+  if (!target || target.scrollWidth <= target.clientWidth) {
+    stopDragScroll();
+    return;
+  }
+  if (e.target === target && e.offsetY > target.clientHeight) {
+    suppressExpandClick = true;
+    stopDragScroll();
+    return;
+  }
+  suppressExpandClick = false;
+  dragScrollState.container = target;
+  dragScrollState.startX = e.clientX;
+  dragScrollState.hasDragged = false;
+  dragScrollState.speedX = 0;
+});
+
+document.addEventListener("mousemove", function (e) {
+  var el = dragScrollState.container;
+  if (!el) {
+    return;
+  }
+  if ((e.buttons & 1) === 0) {
+    stopDragScroll();
+    return;
+  }
+  if (
+    !dragScrollState.hasDragged &&
+    Math.abs(e.clientX - dragScrollState.startX) < DRAG_THRESHOLD_PX
+  ) {
+    return;
+  }
+  dragScrollState.hasDragged = true;
+
+  var rect = el.getBoundingClientRect();
+  var speed = 0;
+  if (e.clientX > rect.right - SELECTION_SCROLL_EDGE_PX) {
+    var overRight = e.clientX - (rect.right - SELECTION_SCROLL_EDGE_PX);
+    speed = Math.min(
+      SELECTION_SCROLL_MAX_STEP_PX,
+      Math.max(2, Math.round(overRight / 4)),
+    );
+  } else if (e.clientX < rect.left + SELECTION_SCROLL_EDGE_PX) {
+    var overLeft = rect.left + SELECTION_SCROLL_EDGE_PX - e.clientX;
+    speed = -Math.min(
+      SELECTION_SCROLL_MAX_STEP_PX,
+      Math.max(2, Math.round(overLeft / 4)),
+    );
+  }
+
+  dragScrollState.speedX = speed;
+  if (speed !== 0 && !dragScrollState.rafId) {
+    dragScrollState.rafId = requestAnimationFrame(stepDragScroll);
+  }
+});
+
+document.addEventListener("mouseup", function () {
+  stopDragScroll();
+  if (suppressExpandClick) {
+    setTimeout(function () {
+      suppressExpandClick = false;
+    }, 0);
+  }
+});
+
+window.addEventListener("blur", stopDragScroll);
 
 window.addEventListener("DOMContentLoaded", function () {
   reanalyze(false);

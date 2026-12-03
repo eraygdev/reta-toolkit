@@ -512,8 +512,12 @@ button.danger:hover:not(:disabled) {
   background: #0b1017;
   border-top: 1px dashed #222b36;
   border-bottom: 1px dashed #222b36;
-  text-align: center;
   user-select: none;
+}
+
+.diff-ellipsis span {
+  position: sticky;
+  left: 14px;
 }
 
 .diff-toggle-hint {
@@ -546,13 +550,29 @@ button.danger:hover:not(:disabled) {
   background: var(--code-bg);
   overflow-x: auto;
   padding: 8px 0;
+  scrollbar-width: thin;
+  scrollbar-color: #30363d transparent;
+}
+
+.diff-view::-webkit-scrollbar {
+  height: 8px;
+}
+
+.diff-view::-webkit-scrollbar-thumb {
+  background: #30363d;
+  border-radius: 4px;
+}
+
+.diff-lines {
+  min-width: 100%;
+  width: max-content;
 }
 
 .diff-line {
   display: flex;
+  min-width: 100%;
   padding: 1px 12px;
-  white-space: pre-wrap;
-  word-break: break-all;
+  white-space: pre;
 }
 
 .diff-line.del {

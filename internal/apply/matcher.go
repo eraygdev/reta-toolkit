@@ -138,6 +138,15 @@ func resolveMatchedCandidates(req matchRequest, scopeHint string, candidates []M
 	if (req.kind == OpReplace || req.kind == OpReplaceAll) && req.findText == req.repText {
 		return prioritizeByScope(markCandidatesAlreadyApplied(candidates, exactMatchScore), scopeHint), exactMatchScore, MethodAlreadyApplied, "Already applied in target file."
 	}
+	if req.kind == OpReplace || req.kind == OpReplaceAll {
+		remaining, appliedCands, repScore := filterAppliedOverlap(req, candidates)
+		if len(remaining) == 0 && len(appliedCands) > 0 {
+			return prioritizeByScope(markCandidatesAlreadyApplied(appliedCands, repScore), scopeHint), repScore, MethodAlreadyApplied, "Already applied in target file."
+		}
+		if len(remaining) > 0 {
+			candidates = remaining
+		}
+	}
 	if isInsertAlreadyApplied(req, candidates) {
 		return prioritizeByScope(markCandidatesAlreadyApplied(candidates, exactMatchScore), scopeHint), exactMatchScore, MethodAlreadyApplied, "Already applied in target file."
 	}
@@ -154,6 +163,61 @@ func markCandidatesAlreadyApplied(candidates []MatchCandidate, score int) []Matc
 	return candidates
 }
 
+func matchReplaceCandidates(req matchRequest) ([]MatchCandidate, int) {
+	if strings.TrimSpace(req.repText) == "" {
+		return nil, 0
+	}
+	repReq := matchRequest{
+		fileText: req.fileText,
+		findText: req.repText,
+		repText:  req.repText,
+		kind:     OpReplace,
+		spans:    req.spans,
+	}
+	if cands := findExactMatches(repReq); len(cands) > 0 {
+		return cands, exactMatchScore
+	}
+	if cands := findIndentMatches(repReq); len(cands) > 0 {
+		return cands, exactMatchScore
+	}
+	if cands := findTokenFormatMatches(repReq); len(cands) > 0 {
+		return cands, tokenFormatScore
+	}
+	return nil, 0
+}
+
+func candidatesOverlap(a, b MatchCandidate) bool {
+	return a.StartByte < b.EndByte && b.StartByte < a.EndByte
+}
+
+func filterAppliedOverlap(req matchRequest, findCands []MatchCandidate) (remaining []MatchCandidate, appliedCands []MatchCandidate, appliedScore int) {
+	if (req.kind != OpReplace && req.kind != OpReplaceAll) || len(findCands) == 0 {
+		return findCands, nil, 0
+	}
+	repCands, repScore := matchReplaceCandidates(req)
+	if len(repCands) == 0 {
+		return findCands, nil, 0
+	}
+
+	usedRep := make([]bool, len(repCands))
+	for _, fc := range findCands {
+		isCovered := false
+		for i, rc := range repCands {
+			if candidatesOverlap(fc, rc) {
+				isCovered = true
+				if !usedRep[i] {
+					usedRep[i] = true
+					appliedCands = append(appliedCands, rc)
+				}
+			}
+		}
+		if !isCovered {
+			remaining = append(remaining, fc)
+		}
+	}
+	return remaining, appliedCands, repScore
+}
+
 func findAlreadyAppliedMatches(req matchRequest) ([]MatchCandidate, int, bool) {
 	if req.kind != OpReplace && req.kind != OpReplaceAll {
 		return nil, 0, false
@@ -165,24 +229,11 @@ func findAlreadyAppliedMatches(req matchRequest) ([]MatchCandidate, int, bool) {
 	if !strings.Contains(strings.TrimSpace(req.repText), "\n") && len(tokenize(req.repText)) < minTokenMatchCount {
 		return nil, 0, false
 	}
-
-	repReq := matchRequest{
-		fileText: req.fileText,
-		findText: req.repText,
-		repText:  req.repText,
-		kind:     OpReplace,
-		spans:    req.spans,
+	cands, score := matchReplaceCandidates(req)
+	if len(cands) == 0 {
+		return nil, 0, false
 	}
-	if cands := findExactMatches(repReq); len(cands) > 0 {
-		return markCandidatesAlreadyApplied(cands, exactMatchScore), exactMatchScore, true
-	}
-	if cands := findIndentMatches(repReq); len(cands) > 0 {
-		return markCandidatesAlreadyApplied(cands, exactMatchScore), exactMatchScore, true
-	}
-	if cands := findTokenFormatMatches(repReq); len(cands) > 0 {
-		return markCandidatesAlreadyApplied(cands, tokenFormatScore), tokenFormatScore, true
-	}
-	return nil, 0, false
+	return markCandidatesAlreadyApplied(cands, score), score, true
 }
 
 func isInsertAlreadyApplied(req matchRequest, candidates []MatchCandidate) bool {
