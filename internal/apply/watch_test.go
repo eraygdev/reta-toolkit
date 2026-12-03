@@ -90,11 +90,15 @@ func TestHUDDimensionsPrefsAndMonitorPositioning(t *testing.T) {
 	if got := loadHUDSizePref(); got != hudSizeMedium {
 		t.Fatalf("default loadHUDSizePref() = %q, want %q", got, hudSizeMedium)
 	}
-	saveHUDSizePref("invalid")
+	if err := saveHUDSizePref("invalid"); err == nil {
+		t.Fatal("expected error for invalid HUD size preset")
+	}
 	if got := loadHUDSizePref(); got != hudSizeMedium {
 		t.Fatalf("invalid saveHUDSizePref changed pref to %q", got)
 	}
-	saveHUDSizePref(hudSizeLarge)
+	if err := saveHUDSizePref(hudSizeLarge); err != nil {
+		t.Fatalf("saveHUDSizePref(%q) failed: %v", hudSizeLarge, err)
+	}
 	if got := loadHUDSizePref(); got != hudSizeLarge {
 		t.Fatalf("loadHUDSizePref() = %q, want %q", got, hudSizeLarge)
 	}

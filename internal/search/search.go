@@ -50,7 +50,22 @@ func registryFile() string {
 	return p
 }
 
-const defaultProjectColWidth = 20
+const (
+	defaultProjectColWidth = 20
+	defaultFilePerm        = 0o644
+)
+
+func slicesEqual(first, second []string) bool {
+	if len(first) != len(second) {
+		return false
+	}
+	for i := range first {
+		if first[i] != second[i] {
+			return false
+		}
+	}
+	return true
+}
 
 func jumpFile() string {
 	p, err := paths.JumpFile()
@@ -136,17 +151,17 @@ func promptAddSignature(dir string) (sigID string, isEOF bool, err error) {
 	return "", false, nil
 }
 
-func loadAndValidateCache(promptMissing bool) ([]string, map[string]string) {
+func loadAndValidateCache(shouldPromptMissing bool) ([]string, map[string]string) {
 	rf := registryFile()
 	idMap := make(map[string]string)
 	if rf == "" {
 		return nil, idMap
 	}
-	data, err := os.ReadFile(rf)
+	cacheBytes, err := os.ReadFile(rf)
 	if err != nil {
 		return nil, idMap
 	}
-	rawLines := strings.Split(strings.TrimSuffix(fsutil.NormalizeText(string(data)), "\n"), "\n")
+	rawLines := strings.Split(strings.TrimSuffix(fsutil.NormalizeText(string(cacheBytes)), "\n"), "\n")
 	if len(rawLines) == 1 && rawLines[0] == "" {
 		rawLines = nil
 	}
@@ -180,7 +195,7 @@ func loadAndValidateCache(promptMissing bool) ([]string, map[string]string) {
 			continue
 		}
 
-		if !promptMissing {
+		if !shouldPromptMissing {
 			isDirty = true
 			continue
 		}
@@ -206,16 +221,7 @@ func loadAndValidateCache(promptMissing bool) ([]string, map[string]string) {
 	for _, ln := range rawLines {
 		rawStripped = append(rawStripped, strings.TrimSpace(ln))
 	}
-	isSame := len(validPaths) == len(rawStripped)
-	if isSame {
-		for i := range validPaths {
-			if validPaths[i] != rawStripped[i] {
-				isSame = false
-				break
-			}
-		}
-	}
-	if isDirty || !isSame {
+	if isDirty || !slicesEqual(validPaths, rawStripped) {
 		if err := saveProjects(validPaths); err != nil {
 			ui.StatusWarn(os.Stderr, err.Error())
 		}
@@ -292,17 +298,7 @@ func mergeDiscovered(projects []string, idMap map[string]string, discovered map[
 		mergedPaths = append(mergedPaths, p)
 	}
 	sort.Strings(mergedPaths)
-
-	same := len(mergedPaths) == len(projects)
-	if same {
-		for i := range mergedPaths {
-			if mergedPaths[i] != projects[i] {
-				same = false
-				break
-			}
-		}
-	}
-	if changed || !same {
+	if changed || !slicesEqual(mergedPaths, projects) {
 		if err := saveProjects(mergedPaths); err != nil {
 			ui.StatusWarn(os.Stderr, err.Error())
 		}
@@ -393,60 +389,54 @@ func clearJump() error {
 		return nil
 	}
 	if err := os.Remove(jf); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("clearing jump file %s: %w", jf, err)
+		return err
 	}
 	return nil
 }
 
-func writeJump(target string) bool {
+func writeJump(target string) error {
 	info, err := os.Stat(target)
 	if err != nil || !info.IsDir() {
-		ui.PrintError(os.Stderr, fmt.Sprintf("Directory not found: %s", target))
 		if rmErr := removeFromCache(target); rmErr != nil {
 			ui.StatusWarn(os.Stderr, rmErr.Error())
 		}
-		return false
+		return cli.Exit(1, "Directory not found: %s", target)
 	}
 	resolved := paths.ResolveAbs(target)
 	if isSkippedPath(resolved) {
-		ui.PrintError(os.Stderr, fmt.Sprintf("Directory not found: %s", target))
-		if rmErr := removeFromCache(target); rmErr != nil {
+		if rmErr := removeFromCache(resolved); rmErr != nil {
 			ui.StatusWarn(os.Stderr, rmErr.Error())
 		}
-		return false
+		return cli.Exit(1, "Directory not found: %s", target)
 	}
 	if retasign.ReadSignatureID(resolved) == "" {
 		sigID, isEOF, sigErr := promptAddSignature(resolved)
 		if isEOF {
-			return false
+			return cli.Exit(1, "")
 		}
 		if sigErr != nil {
-			ui.PrintError(os.Stderr, sigErr.Error())
-			return false
+			return cli.Wrap(1, sigErr, "adding .retasign to %s", resolved)
 		}
 		if sigID == "" {
 			if rmErr := removeFromCache(resolved); rmErr != nil {
 				ui.StatusWarn(os.Stderr, rmErr.Error())
 			}
-			return false
+			return cli.Exit(1, "")
 		}
 	}
 
 	if err := ensureInCache(resolved); err != nil {
-		ui.PrintError(os.Stderr, err.Error())
-		return false
+		return cli.Wrap(1, err, "updating project cache")
 	}
 	jf := jumpFile()
 	if jf == "" {
-		ui.PrintError(os.Stderr, "resolving jump file path")
-		return false
+		return cli.Exit(1, "resolving jump file path")
 	}
-	if err := fsutil.WriteFileWithDir(jf, []byte(resolved), 0o644); err != nil {
-		ui.PrintError(os.Stderr, err.Error())
-		return false
+	if err := fsutil.WriteFileWithDir(jf, []byte(resolved), defaultFilePerm); err != nil {
+		return cli.Wrap(1, err, "writing jump file %s", jf)
 	}
 	fmt.Printf("Jumping to %s\n", resolved)
-	return true
+	return nil
 }
 
 func printDepthHint() {
@@ -556,7 +546,7 @@ func Run(args []string) error {
 					projects = append(projects, resolved)
 					sort.Strings(projects)
 					if saveErr := saveProjects(projects); saveErr != nil {
-						return cli.Wrap(1, saveErr, "")
+						return cli.Wrap(1, saveErr, "saving project registry")
 					}
 				}
 			}
@@ -568,31 +558,25 @@ func Run(args []string) error {
 	}
 
 	if err := clearJump(); err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "clearing jump file")
 	}
 	searchDepth := config.SearchDepth()
 	home, err := paths.HomeDir()
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "resolving home directory")
 	}
 
 	if query != "" {
 		status, matched := resolveQuery(query, projects)
 		if status == "jump" {
-			if writeJump(matched[0]) {
-				return nil
-			}
-			return cli.Exit(1, "")
+			return writeJump(matched[0])
 		}
 		if status == "none" {
 			discovered := scanHomeForProjects(home, searchDepth)
 			projects, idMap = mergeDiscovered(projects, idMap, discovered)
 			status, matched = resolveQuery(query, projects)
 			if status == "jump" {
-				if writeJump(matched[0]) {
-					return nil
-				}
-				return cli.Exit(1, "")
+				return writeJump(matched[0])
 			}
 		}
 		if status == "menu" {
@@ -607,9 +591,9 @@ func Run(args []string) error {
 		projects, idMap = mergeDiscovered(projects, idMap, discovered)
 	}
 
-	c := ui.Colors()
+	palette := ui.Colors()
 	if len(projects) == 0 {
-		fmt.Fprintf(os.Stderr, "%sNo projects found. Run 'reta init' in a project.%s\n", c.Dim, c.Reset)
+		fmt.Fprintf(os.Stderr, "%sNo projects found. Run 'reta init' in a project.%s\n", palette.Dim, palette.Reset)
 		printDepthHint()
 		return cli.Exit(1, "")
 	}
@@ -618,7 +602,7 @@ func Run(args []string) error {
 	fmt.Fprintln(os.Stderr, "")
 	printDepthHint()
 
-	fmt.Fprintf(os.Stderr, "\n%sSelect (1-%d, or q):%s ", c.Bold, len(projects), c.Reset)
+	fmt.Fprintf(os.Stderr, "\n%sSelect (1-%d, or q):%s ", palette.Bold, len(projects), palette.Reset)
 	choice, err := ui.ReadLine()
 	if err != nil && choice == "" {
 		fmt.Fprintln(os.Stderr, "")
@@ -628,13 +612,10 @@ func Run(args []string) error {
 	if choice == "" || strings.ToLower(choice) == "q" {
 		return nil
 	}
-	if idx, err := strconv.Atoi(choice); err == nil {
+	if idx, convErr := strconv.Atoi(choice); convErr == nil {
 		posIdx := idx - 1
 		if posIdx >= 0 && posIdx < len(projects) {
-			if writeJump(projects[posIdx]) {
-				return nil
-			}
-			return cli.Exit(1, "")
+			return writeJump(projects[posIdx])
 		}
 	}
 

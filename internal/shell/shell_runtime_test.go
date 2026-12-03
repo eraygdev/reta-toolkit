@@ -55,8 +55,8 @@ func TestShellScriptsParseWithHostShells(t *testing.T) {
 					testutil.AssertExitCode(t, err, 0)
 					cmd := exec.Command(binPath, sh.cmdArgs...)
 					cmd.Stdin = strings.NewReader(out)
-					if res, runErr := cmd.CombinedOutput(); runErr != nil {
-						t.Fatalf("%s syntax check failed: %v\n%s", sh.target, runErr, string(res))
+					if cmdOutput, runErr := cmd.CombinedOutput(); runErr != nil {
+						t.Fatalf("%s syntax check failed: %v\n%s", sh.target, runErr, string(cmdOutput))
 					}
 				})
 			}

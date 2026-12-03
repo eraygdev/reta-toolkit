@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	bytesPerKB = 1024
-	bytesPerMB = 1024 * 1024
-	bytesPerGB = 1024 * 1024 * 1024
-	kbPerMB    = 1024
+	bytesPerKB        = 1024
+	bytesPerMB        = 1024 * 1024
+	bytesPerGB        = 1024 * 1024 * 1024
+	kbPerMB           = 1024
+	percentMultiplier = 100
 )
 
 func printHelp() {
@@ -130,20 +131,17 @@ func removeDirContents(dir string) error {
 // Run executes the clean command.
 func Run(args []string) error {
 	parser := cli.NewParser()
-	var showHelp bool
-	parser.Bool(&showHelp, "help", "h")
+	var shouldShowHelp bool
+	parser.Bool(&shouldShowHelp, "help", "h")
 
 	_, err := parser.Parse(args)
 	if err != nil {
 		return err
 	}
-	if showHelp {
+	if shouldShowHelp {
 		printHelp()
 		return nil
 	}
 
-	if code := runPlatformClean(); code != 0 {
-		return cli.Exit(code, "")
-	}
-	return nil
+	return runPlatformClean()
 }

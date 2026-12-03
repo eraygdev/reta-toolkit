@@ -252,19 +252,19 @@ func TestRegisterDirWriteJumpAndMenuErrors(t *testing.T) {
 		t.Fatalf("expected exact match to win over partial, got (%q, %v)", status, matched)
 	}
 
-	if writeJump(filepath.Join(home, "missing")) {
-		t.Fatal("writeJump(missing) must return false")
+	if err := writeJump(filepath.Join(home, "missing")); err == nil {
+		t.Fatal("writeJump(missing) must return error")
 	}
-	if writeJump(skipped) {
-		t.Fatal("writeJump(skipped) must return false")
+	if err := writeJump(skipped); err == nil {
+		t.Fatal("writeJump(skipped) must return error")
 	}
 
 	if err := saveProjects([]string{signed, unsigned}); err != nil {
 		t.Fatal(err)
 	}
 	testutil.FeedStdin(t, "n\n")
-	if writeJump(unsigned) {
-		t.Fatal("writeJump(unsigned) declined must return false")
+	if err := writeJump(unsigned); err == nil {
+		t.Fatal("writeJump(unsigned) declined must return error")
 	}
 	testutil.AssertNotContains(t, testutil.ReadFile(t, registryFile()), "unsigned")
 

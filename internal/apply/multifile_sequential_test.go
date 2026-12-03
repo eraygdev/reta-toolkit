@@ -5,19 +5,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/eraygdev/reta-toolkit/internal/testutil"
 )
 
 func setupApplyWorkspace(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
 	for rel, content := range files {
-		abs := filepath.Join(root, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
-			t.Fatalf("mkdir %s: %v", rel, err)
-		}
-		if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
-			t.Fatalf("write %s: %v", rel, err)
-		}
+		testutil.WriteFile(t, filepath.Join(root, filepath.FromSlash(rel)), content)
 	}
 	return root
 }
@@ -163,11 +159,11 @@ func TestSequentialWriteFileAndPatch(t *testing.T) {
 		t.Fatalf("op2 = %+v, want yellow dependent on op-1", op2)
 	}
 
-	if _, depErr := ApplySelectedWithScope(root, ops, map[string]int{"op-2": 0}, ScopeWeb); depErr == nil {
+	if _, depErr := ApplySelectedWithScope(ApplyRequest{Root: root, RawOps: ops, SelectedIDs: map[string]int{"op-2": 0}, Scope: ScopeWeb}); depErr == nil {
 		t.Fatalf("expected error applying op-2 without op-1")
 	}
 
-	applied, err := ApplySelectedWithScope(root, ops, map[string]int{"op-1": 0, "op-2": 0}, ScopeWeb)
+	applied, err := ApplySelectedWithScope(ApplyRequest{Root: root, RawOps: ops, SelectedIDs: map[string]int{"op-1": 0, "op-2": 0}, Scope: ScopeWeb})
 	if err != nil {
 		t.Fatalf("ApplySelectedWithScope: %v", err)
 	}

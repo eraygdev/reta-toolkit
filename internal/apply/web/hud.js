@@ -1,6 +1,7 @@
 var HUD_POLL_MS = 500;
 var HUD_AUTO_DISMISS_MS = 5000;
 var HUD_COUNTDOWN_STEP_MS = 100;
+var MS_PER_SECOND = 1000;
 var HUD_STORAGE_SIZE_KEY = "reta_hud_size";
 var HUD_DIMENSIONS = {
   sm: { width: 360, height: 195 },
@@ -31,10 +32,11 @@ function hudFetch(url, opts) {
 }
 
 function showHUDToast(msg, variant) {
-  var el = document.getElementById("hudToast");
-  if (!el) return;
-  el.textContent = msg;
-  el.className = "hud-toast " + (variant || "ok");
+  window.RetaApplyCommon.showToastElement(
+    "hudToast",
+    msg,
+    "hud-toast " + (variant || "ok"),
+  );
 }
 
 function hideHUDToast() {
@@ -98,19 +100,7 @@ function toggleHUDTier(tier) {
 }
 
 function syncHUDCircle(btnId, countId, isChecked, count) {
-  var btn = document.getElementById(btnId);
-  var countEl = document.getElementById(countId);
-  if (btn) {
-    btn.classList.toggle("checked", isChecked);
-    btn.setAttribute("aria-pressed", isChecked ? "true" : "false");
-    var mark = btn.querySelector(".tier-check-mark");
-    if (mark) {
-      mark.textContent = isChecked ? "✓" : "";
-    }
-  }
-  if (countEl) {
-    countEl.textContent = String(count);
-  }
+  window.RetaApplyCommon.syncTierButton(btnId, isChecked, countId, count);
 }
 
 function renderHUDProject(state) {
@@ -372,14 +362,14 @@ function executeHUDApply(selected) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ selected: selected, scope: "hud" }),
   })
-    .then(function (res) {
-      (res.applied_ids || []).forEach(function (id) {
+    .then(function (response) {
+      (response.applied_ids || []).forEach(function (id) {
         hudAppliedMap[id] = true;
       });
-      hudAnalysis = res.analysis;
+      hudAnalysis = response.analysis;
       hudBusy = false;
       renderHUD();
-      showHUDToast("Applied " + res.applied_count + " change(s).", "ok");
+      showHUDToast("Applied " + response.applied_count + " change(s).", "ok");
     })
     .catch(function (err) {
       hudBusy = false;
@@ -397,8 +387,8 @@ function undoHUD() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ scope: "hud" }),
   })
-    .then(function (res) {
-      var undone = res.undone_ids || [];
+    .then(function (response) {
+      var undone = response.undone_ids || [];
       if (undone.length > 0) {
         undone.forEach(function (id) {
           delete hudAppliedMap[id];
@@ -406,10 +396,10 @@ function undoHUD() {
       } else {
         hudAppliedMap = {};
       }
-      hudAnalysis = res.analysis;
+      hudAnalysis = response.analysis;
       hudBusy = false;
       renderHUD();
-      showHUDToast("Restored " + res.restored_count + " file(s).", "ok");
+      showHUDToast("Restored " + response.restored_count + " file(s).", "ok");
     })
     .catch(function (err) {
       hudBusy = false;
@@ -427,14 +417,14 @@ function redoHUD() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ scope: "hud" }),
   })
-    .then(function (res) {
-      (res.redone_ids || []).forEach(function (id) {
+    .then(function (response) {
+      (response.redone_ids || []).forEach(function (id) {
         hudAppliedMap[id] = true;
       });
-      hudAnalysis = res.analysis;
+      hudAnalysis = response.analysis;
       hudBusy = false;
       renderHUD();
-      showHUDToast("Re-applied " + res.reapplied_count + " file(s).", "ok");
+      showHUDToast("Re-applied " + response.reapplied_count + " file(s).", "ok");
     })
     .catch(function (err) {
       hudBusy = false;
@@ -474,7 +464,7 @@ function updateCountdownUI(remainingMs) {
   var badge = document.getElementById("hudCountdown");
   var clamped = Math.max(0, Math.min(HUD_AUTO_DISMISS_MS, remainingMs));
   var ratio = clamped / HUD_AUTO_DISMISS_MS;
-  var secs = remainingMs <= 0 ? 0 : Math.max(1, Math.ceil(clamped / 1000));
+  var secs = remainingMs <= 0 ? 0 : Math.max(1, Math.ceil(clamped / MS_PER_SECOND));
   if (track) {
     track.classList.remove("is-hidden");
   }

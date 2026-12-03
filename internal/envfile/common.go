@@ -101,11 +101,11 @@ func parseEnvFile(path string) (parsedEnv, error) {
 		RawValues: make(map[string]string),
 		Quoted:    make(map[string]bool),
 	}
-	data, err := os.ReadFile(path)
+	envBytes, err := os.ReadFile(path)
 	if err != nil {
 		return out, err
 	}
-	content := fsutil.NormalizeText(string(data))
+	content := fsutil.NormalizeText(string(envBytes))
 	seenDup := make(map[string]bool)
 	for _, raw := range strings.Split(content, "\n") {
 		line := strings.TrimSpace(raw)
@@ -136,43 +136,59 @@ func parseEnvFile(path string) (parsedEnv, error) {
 	return out, nil
 }
 
+func printMarkerStatus(key, kind, detail, staticVerb string) {
+	palette := ui.Colors()
+	switch kind {
+	case "secret":
+		fmt.Printf("  %sgenerated%s %s%s%s\n", palette.Green, palette.Reset, palette.Cyan, key, palette.Reset)
+	case "hash":
+		fmt.Printf("  %shashed%s %s%s%s\n", palette.Green, palette.Reset, palette.Cyan, key, palette.Reset)
+	case "prompt":
+		fmt.Printf("  %sset%s %s%s%s\n", palette.Green, palette.Reset, palette.Cyan, key, palette.Reset)
+	case "skip":
+		if detail != "" {
+			fmt.Printf("  %sskip%s %s (%s)\n", palette.Yellow, palette.Reset, key, detail)
+		} else {
+			fmt.Printf("  %sskip%s %s\n", palette.Yellow, palette.Reset, key)
+		}
+	default:
+		if staticVerb != "" {
+			fmt.Printf("  %s%s%s %s%s%s\n", palette.Green, staticVerb, palette.Reset, palette.Cyan, key, palette.Reset)
+		}
+	}
+}
+
 func resolveEnvMarker(key, marker string, isTTY bool) (resolved, kind string, err error) {
-	c := ui.Colors()
+	palette := ui.Colors()
 	switch marker {
 	case "GENERATE_SECRET":
 		secret, genErr := generateSecret()
 		if genErr != nil {
-			return "", "", genErr
+			return "", "", fmt.Errorf("generating secret for %s: %w", key, genErr)
 		}
-		fmt.Printf("  %sgenerated%s %s%s%s\n", c.Green, c.Reset, c.Cyan, key, c.Reset)
 		return secret, "secret", nil
 	case "AUTO_HASH":
 		if !isTTY {
-			fmt.Printf("  %sskip%s %s (non-interactive)\n", c.Yellow, c.Reset, key)
 			return "", "skip", nil
 		}
 		pw, pwErr := readPasswordPrompt(fmt.Sprintf("  password for %s: ", key))
 		if pwErr != nil || pw == "" {
-			fmt.Printf("  %sskip%s %s (empty password)\n", c.Yellow, c.Reset, key)
 			return "", "skip", nil
 		}
 		hashed, hashErr := hashPassword(pw)
 		if hashErr != nil {
-			return "", "", hashErr
+			return "", "", fmt.Errorf("hashing %s: %w", key, hashErr)
 		}
-		fmt.Printf("  %shashed%s %s%s%s\n", c.Green, c.Reset, c.Cyan, key, c.Reset)
 		return hashed, "hash", nil
 	case "":
 		userVal := ""
 		if isTTY {
-			userVal = readLinePrompt(fmt.Sprintf("  %s %s(press Enter to skip)%s: ", key, c.Dim, c.Reset))
+			userVal = readLinePrompt(fmt.Sprintf("  %s %s(press Enter to skip)%s: ", key, palette.Dim, palette.Reset))
 		}
 		if userVal != "" {
-			fmt.Printf("  %sset%s %s%s%s\n", c.Green, c.Reset, c.Cyan, key, c.Reset)
-		} else {
-			fmt.Printf("  %sskip%s %s\n", c.Yellow, c.Reset, key)
+			return userVal, "prompt", nil
 		}
-		return userVal, "prompt", nil
+		return "", "skip", nil
 	default:
 		return marker, "", nil
 	}

@@ -202,7 +202,7 @@ func findOpenTerminalDirs() []string {
 	return dirs
 }
 
-func launchSafariHUD(string, int, int, bool, int, int) bool {
+func launchSafariHUD(hudWindowConfig) bool {
 	return false
 }
 

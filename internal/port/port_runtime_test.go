@@ -56,8 +56,8 @@ func TestCollectPortsAndPIDsLiveListener(t *testing.T) {
 		}
 	}
 
-	if code := cmdList([]string{portStr}); code != 0 {
-		t.Fatalf("cmdList(%s) = %d, want 0", portStr, code)
+	if listErr := cmdList([]string{portStr}); listErr != nil {
+		t.Fatalf("cmdList(%s) failed: %v", portStr, listErr)
 	}
 }
 

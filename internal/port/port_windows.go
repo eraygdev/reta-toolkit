@@ -73,8 +73,9 @@ func killPIDs(pids []string) int {
 			killed++
 		}
 	}
+	const killGraceDelay = 1 * time.Second
 	if len(graceful) > 0 {
-		time.Sleep(1 * time.Second)
+		time.Sleep(killGraceDelay)
 	}
 	for _, pid := range pids {
 		if isPIDAliveWindows(pid) {

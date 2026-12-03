@@ -34,8 +34,8 @@ func SilenceStdio(t *testing.T) {
 		os.Stderr = origErr
 		_ = f.Close()
 		if t.Failed() {
-			if data, rErr := os.ReadFile(logPath); rErr == nil {
-				if trimmed := strings.TrimSpace(string(data)); trimmed != "" {
+			if logBytes, rErr := os.ReadFile(logPath); rErr == nil {
+				if trimmed := strings.TrimSpace(string(logBytes)); trimmed != "" {
 					t.Logf("captured stdout/stderr:\n%s", trimmed)
 				}
 			}
@@ -139,13 +139,18 @@ func FeedStdinEOF(t *testing.T) {
 	os.Stdin = r
 }
 
+func setHomeEnvVars(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+}
+
 // SetTempHome isolates home env vars.
 func SetTempHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	setHomeEnvVars(t, home)
 	return home
 }
 
@@ -165,24 +170,22 @@ func ChdirTemp(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmp := t.TempDir()
+	tempDir := t.TempDir()
 	t.Cleanup(func() { _ = os.Chdir(origWd) })
-	if err := os.Chdir(tmp); err != nil {
+	if err := os.Chdir(tempDir); err != nil {
 		t.Fatal(err)
 	}
-	return tmp
+	return tempDir
 }
 
-// EnterTempDir changes into an isolated temporary directory and configures deterministic test env vars.
+// EnterTempDir enters isolated temp dir.
 func EnterTempDir(t *testing.T) string {
 	t.Helper()
-	tmp := ChdirTemp(t)
-	t.Setenv("HOME", tmp)
-	t.Setenv("USERPROFILE", tmp)
-	t.Setenv("LOCALAPPDATA", filepath.Join(tmp, "AppData", "Local"))
+	tempDir := ChdirTemp(t)
+	setHomeEnvVars(t, tempDir)
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("RETA_HINTS", "off")
-	return tmp
+	return tempDir
 }
 
 // WriteFile writes test file.
@@ -200,11 +203,11 @@ func WriteFile(t *testing.T, path, content string) string {
 // ReadFile reads test file.
 func ReadFile(t *testing.T, path string) string {
 	t.Helper()
-	data, err := os.ReadFile(path)
+	fileBytes, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("reading %s: %v", path, err)
 	}
-	return string(data)
+	return string(fileBytes)
 }
 
 // AssertFileExists asserts file exists.
@@ -215,7 +218,7 @@ func AssertFileExists(t *testing.T, path string) {
 	}
 }
 
-// AssertFileNotExists fails the test if path still exists.
+// AssertFileNotExists asserts file missing.
 func AssertFileNotExists(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -223,7 +226,7 @@ func AssertFileNotExists(t *testing.T, path string) {
 	}
 }
 
-// AssertFileNotExists asserts file missing.
+// AssertContains asserts substring present.
 func AssertContains(t *testing.T, haystack, needle string) {
 	t.Helper()
 	if !strings.Contains(haystack, needle) {

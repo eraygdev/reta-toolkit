@@ -97,17 +97,67 @@ func resolveGitPaths(cwd string) (toplevel, gitDir string, ok bool) {
 	return toplevel, gitDir, true
 }
 
+const (
+	defaultDirPerm  = 0o755
+	defaultExecPerm = 0o755
+)
+
+func installHook(toplevel, hookFile string) error {
+	if hookBytes, err := os.ReadFile(hookFile); err == nil && !strings.Contains(string(hookBytes), "check-secrets") {
+		ui.StatusWarn(os.Stdout, "A different pre-commit hook already exists.")
+		if !ui.ConfirmYes(os.Stdout, "Overwrite? [y/N] ") {
+			fmt.Println("Cancelled.")
+			return nil
+		}
+	}
+	if err := os.WriteFile(hookFile, []byte(hookScript), defaultExecPerm); err != nil {
+		return cli.Wrap(1, err, "writing %s", hookFile)
+	}
+	if err := os.Chmod(hookFile, defaultExecPerm); err != nil {
+		return cli.Wrap(1, err, "setting permissions on %s", hookFile)
+	}
+	displayPath := hookFile
+	if rel, err := filepath.Rel(toplevel, hookFile); err == nil {
+		displayPath = filepath.ToSlash(rel)
+	}
+	ui.StatusOK(os.Stdout, fmt.Sprintf("Installed pre-commit secret scanner hook into %s", displayPath))
+	ui.NextSteps([]string{"git commit -m 'test'    Test the pre-commit hook protection"})
+	return nil
+}
+
+func removeHook(hookFile string) error {
+	hookBytes, err := os.ReadFile(hookFile)
+	if err == nil && strings.Contains(string(hookBytes), "check-secrets") {
+		if rmErr := os.Remove(hookFile); rmErr != nil {
+			return cli.Wrap(1, rmErr, "removing %s", hookFile)
+		}
+		ui.StatusOK(os.Stdout, "Removed pre-commit hook.")
+		return nil
+	}
+	fmt.Println("No reta pre-commit hook found.")
+	return nil
+}
+
+func printHookStatus(hookFile string) {
+	palette := ui.Colors()
+	if hookBytes, err := os.ReadFile(hookFile); err == nil && strings.Contains(string(hookBytes), "check-secrets") {
+		fmt.Printf("%sActive%s pre-commit hook is installed.\n", palette.Green, palette.Reset)
+		return
+	}
+	fmt.Printf("%sInactive%s no pre-commit hook installed.\n", palette.Dim, palette.Reset)
+}
+
 // Run manages pre-commit hooks.
 func Run(args []string) error {
 	parser := cli.NewParser()
-	var showHelp bool
-	parser.Bool(&showHelp, "help", "h")
+	var shouldShowHelp bool
+	parser.Bool(&shouldShowHelp, "help", "h")
 
 	pos, err := parser.Parse(args)
 	if err != nil {
 		return err
 	}
-	if showHelp {
+	if shouldShowHelp {
 		printHelp()
 		return nil
 	}
@@ -124,10 +174,9 @@ func Run(args []string) error {
 		return cli.Exit(2, "unexpected argument: %s", pos[1])
 	}
 
-	c := ui.Colors()
 	cwd, err := os.Getwd()
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "resolving working directory")
 	}
 
 	toplevel, gitDir, ok := resolveGitPaths(cwd)
@@ -139,53 +188,18 @@ func Run(args []string) error {
 	}
 
 	hooksDir := filepath.Join(gitDir, "hooks")
-	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
-		return cli.Wrap(1, err, "")
+	if err := os.MkdirAll(hooksDir, defaultDirPerm); err != nil {
+		return cli.Wrap(1, err, "creating hooks directory %s", hooksDir)
 	}
 	hookFile := filepath.Join(hooksDir, "pre-commit")
 
 	switch action {
 	case "install":
-		if data, err := os.ReadFile(hookFile); err == nil {
-			if !strings.Contains(string(data), "check-secrets") {
-				ui.StatusWarn(os.Stdout, "A different pre-commit hook already exists.")
-				if !ui.ConfirmYes(os.Stdout, "Overwrite? [y/N] ") {
-					fmt.Println("Cancelled.")
-					return nil
-				}
-			}
-		}
-		if err := os.WriteFile(hookFile, []byte(hookScript), 0o755); err != nil {
-			return cli.Wrap(1, err, "writing %s", hookFile)
-		}
-		if err := os.Chmod(hookFile, 0o755); err != nil {
-			return cli.Wrap(1, err, "setting permissions on %s", hookFile)
-		}
-		displayPath := hookFile
-		if rel, err := filepath.Rel(toplevel, hookFile); err == nil {
-			displayPath = filepath.ToSlash(rel)
-		}
-		ui.StatusOK(os.Stdout, fmt.Sprintf("Installed pre-commit secret scanner hook into %s", displayPath))
-		ui.NextSteps([]string{"git commit -m 'test'    Test the pre-commit hook protection"})
-		return nil
-
+		return installHook(toplevel, hookFile)
 	case "remove":
-		if data, err := os.ReadFile(hookFile); err == nil && strings.Contains(string(data), "check-secrets") {
-			if err := os.Remove(hookFile); err != nil {
-				return cli.Wrap(1, err, "")
-			}
-			ui.StatusOK(os.Stdout, "Removed pre-commit hook.")
-		} else {
-			fmt.Println("No reta pre-commit hook found.")
-		}
-		return nil
-
+		return removeHook(hookFile)
 	case "status":
-		if data, err := os.ReadFile(hookFile); err == nil && strings.Contains(string(data), "check-secrets") {
-			fmt.Printf("%sActive%s pre-commit hook is installed.\n", c.Green, c.Reset)
-		} else {
-			fmt.Printf("%sInactive%s no pre-commit hook installed.\n", c.Dim, c.Reset)
-		}
+		printHookStatus(hookFile)
 		return nil
 	}
 	return nil

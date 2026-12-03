@@ -232,11 +232,11 @@ func TestUnusedPortListAndKillNoOp(t *testing.T) {
 	}
 
 	out := testutil.CaptureStdout(t, func() {
-		if code := cmdList([]string{unusedPort}); code != 0 {
-			t.Fatalf("cmdList(%s) = %d, want 0", unusedPort, code)
+		if listErr := cmdList([]string{unusedPort}); listErr != nil {
+			t.Fatalf("cmdList(%s) failed: %v", unusedPort, listErr)
 		}
-		if code := cmdKillByPort(unusedPort); code != 0 {
-			t.Fatalf("cmdKillByPort(%s) = %d, want 0", unusedPort, code)
+		if killErr := cmdKillByPort(unusedPort); killErr != nil {
+			t.Fatalf("cmdKillByPort(%s) failed: %v", unusedPort, killErr)
 		}
 	})
 	testutil.AssertContains(t, out, "No process listening on port "+unusedPort)

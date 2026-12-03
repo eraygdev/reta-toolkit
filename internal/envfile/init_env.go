@@ -65,9 +65,9 @@ func RunInitEnv(args []string) error {
 		return cli.Exit(1, "%s already exists. Use %s--force%s to overwrite.", outputPath, c.Bold, c.Reset)
 	}
 
-	rawData, err := os.ReadFile(inputPath)
+	rawBytes, err := os.ReadFile(inputPath)
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "reading %s", inputPath)
 	}
 
 	fmt.Printf("%sreta init-env%s\n", c.Bold, c.Reset)
@@ -75,57 +75,54 @@ func RunInitEnv(args []string) error {
 	fmt.Printf("  output: %s\n", outputPath)
 	fmt.Println()
 
-	text := strings.TrimSuffix(fsutil.NormalizeText(string(rawData)), "\n")
+	text := strings.TrimSuffix(fsutil.NormalizeText(string(rawBytes)), "\n")
 	rawLines := strings.Split(text, "\n")
 	outputLines := make([]string, 0, len(rawLines))
 	secretCount, hashCount, promptCount, skipCount := 0, 0, 0, 0
-	tty := isStdinTTY()
+	isTTY := isStdinTTY()
 
 	for _, rawLine := range rawLines {
 		stripped := strings.TrimSpace(rawLine)
-		if stripped == "" || strings.HasPrefix(stripped, "#") {
+		if stripped == "" || strings.HasPrefix(stripped, "#") || !strings.Contains(rawLine, "=") {
 			outputLines = append(outputLines, rawLine)
 			continue
 		}
 
-		if strings.Contains(rawLine, "=") {
-			linePrefix := ""
-			lineBody := rawLine
-			if strings.HasPrefix(stripped, exportPrefix) {
-				idx := strings.Index(rawLine, exportPrefix)
-				linePrefix = rawLine[:idx+len(exportPrefix)]
-				lineBody = rawLine[idx+len(exportPrefix):]
-			}
+		linePrefix := ""
+		lineBody := rawLine
+		if strings.HasPrefix(stripped, exportPrefix) {
+			idx := strings.Index(rawLine, exportPrefix)
+			linePrefix = rawLine[:idx+len(exportPrefix)]
+			lineBody = rawLine[idx+len(exportPrefix):]
+		}
 
-			key, value, _ := strings.Cut(lineBody, "=")
-			key = strings.TrimRight(key, " \t")
-			_, marker, isQuoted := splitEnvValue(value)
-			if isQuoted {
-				outputLines = append(outputLines, rawLine)
-				continue
-			}
+		key, value, _ := strings.Cut(lineBody, "=")
+		key = strings.TrimRight(key, " \t")
+		_, marker, isQuoted := splitEnvValue(value)
+		if isQuoted {
+			outputLines = append(outputLines, rawLine)
+			continue
+		}
 
-			resolved, kind, resolveErr := resolveEnvMarker(key, marker, tty)
-			if resolveErr != nil {
-				return cli.Wrap(1, resolveErr, "")
-			}
-			switch kind {
-			case "secret":
-				secretCount++
-				outputLines = append(outputLines, fmt.Sprintf("%s%s=%s", linePrefix, key, resolved))
-			case "hash":
-				hashCount++
-				outputLines = append(outputLines, fmt.Sprintf("%s%s=%s", linePrefix, key, resolved))
-			case "skip":
-				skipCount++
-				outputLines = append(outputLines, fmt.Sprintf("%s%s=", linePrefix, key))
-			case "prompt":
-				promptCount++
-				outputLines = append(outputLines, fmt.Sprintf("%s%s=%s", linePrefix, key, resolved))
-			default:
-				outputLines = append(outputLines, rawLine)
-			}
-		} else {
+		resolved, kind, resolveErr := resolveEnvMarker(key, marker, isTTY)
+		if resolveErr != nil {
+			return cli.Wrap(1, resolveErr, "resolving %s", key)
+		}
+		printMarkerStatus(key, kind, "", "")
+		switch kind {
+		case "secret":
+			secretCount++
+			outputLines = append(outputLines, fmt.Sprintf("%s%s=%s", linePrefix, key, resolved))
+		case "hash":
+			hashCount++
+			outputLines = append(outputLines, fmt.Sprintf("%s%s=%s", linePrefix, key, resolved))
+		case "skip":
+			skipCount++
+			outputLines = append(outputLines, fmt.Sprintf("%s%s=", linePrefix, key))
+		case "prompt":
+			promptCount++
+			outputLines = append(outputLines, fmt.Sprintf("%s%s=%s", linePrefix, key, resolved))
+		default:
 			outputLines = append(outputLines, rawLine)
 		}
 	}
@@ -139,7 +136,7 @@ func RunInitEnv(args []string) error {
 	}
 
 	if err := fsutil.WritePrivateFile(outputPath, []byte(result)); err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "writing %s", outputPath)
 	}
 
 	fmt.Println()

@@ -82,19 +82,19 @@ for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
             echo "  WARN  found '$RCD_START' without closing '$RCD_END' in $rc; skipped"
             continue
         fi
-        tmp="$(mktemp)"
+        tmp_rc="$(mktemp)"
         awk -v start="$RCD_START" -v end="$RCD_END" -v block="$RCD_BLOCK" '
             $0 == start { print block; skip = 1; next }
             skip && $0 == end { skip = 0; next }
             !skip { print }
-        ' "$rc" > "$tmp"
-        if ! cmp -s "$tmp" "$rc"; then
-            cat "$tmp" > "$rc"
+        ' "$rc" > "$tmp_rc"
+        if ! cmp -s "$tmp_rc" "$rc"; then
+            cat "$tmp_rc" > "$rc"
             echo "  OK    updated rcd block in $rc"
         else
             echo "  OK    rcd block up to date in $rc"
         fi
-        rm -f "$tmp"
+        rm -f "$tmp_rc"
     else
         printf '\n%s\n' "$RCD_BLOCK" >> "$rc"
         echo "  OK    added rcd block to $rc"

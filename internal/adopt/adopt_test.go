@@ -510,9 +510,9 @@ func TestAdoptFileAndRunCLI(t *testing.T) {
 	orig := "serve:\n\t@echo serve\n"
 	testutil.WriteFile(t, mkPath, orig)
 
-	changed, _, err := AdoptFile(mkPath, Options{DryRun: true, NoHints: true})
-	if err != nil || !changed {
-		t.Fatalf("AdoptFile(DryRun) = (%v, %v), want (true, nil)", changed, err)
+	dryRes, err := AdoptFile(mkPath, Options{DryRun: true, NoHints: true})
+	if err != nil || !dryRes.Changed {
+		t.Fatalf("AdoptFile(DryRun) = (%+v, %v), want Changed=true", dryRes, err)
 	}
 	testutil.AssertFileNotExists(t, mkPath+".bak")
 	if retasign.ReadSignatureID(dir) != "" {
@@ -531,9 +531,9 @@ func TestAdoptFileAndRunCLI(t *testing.T) {
 		t.Fatalf("expected converted Makefile to use base.mk:\n%s", testutil.ReadFile(t, mkPath))
 	}
 
-	changedAgain, _, err := AdoptFile(mkPath, Options{NoHints: true})
-	if err != nil || changedAgain {
-		t.Fatalf("second AdoptFile should skip already converted file, got (%v, %v)", changedAgain, err)
+	againRes, err := AdoptFile(mkPath, Options{NoHints: true})
+	if err != nil || againRes.Changed {
+		t.Fatalf("second AdoptFile should skip already converted file, got (%+v, %v)", againRes, err)
 	}
 }
 
@@ -567,15 +567,10 @@ func TestAdoptEdgeCasesAndMatrix(t *testing.T) {
 		"t7:\n\t@echo 7",
 	}, "\n")+"\n")
 
-	var changed bool
-	var rep Report
-	var adoptErr error
-	out := testutil.CaptureStdout(t, func() {
-		changed, rep, adoptErr = AdoptFile(mkPath, Options{NoBackup: true, NoHints: true})
+	runErr, out := testutil.CaptureStdoutErr(t, func() error {
+		return Run([]string{mkPath, "--no-backup", "--no-hints"})
 	})
-	if adoptErr != nil || !changed || len(rep.HiddenTargets) != 7 {
-		t.Fatalf("AdoptFile(NoBackup) = (changed=%v, hidden=%d, err=%v)", changed, len(rep.HiddenTargets), adoptErr)
-	}
+	testutil.AssertExitCode(t, runErr, 0)
 	testutil.AssertFileNotExists(t, mkPath+".bak")
 	testutil.AssertContains(t, out, "(+2 more)")
 }
@@ -616,7 +611,7 @@ func TestConvertMakefileAdditionalConstructsAndMissingFile(t *testing.T) {
 		testutil.AssertContains(t, converted, want)
 	}
 
-	if _, _, err := AdoptFile(filepath.Join(t.TempDir(), "missing.mk"), Options{NoHints: true}); err == nil {
+	if _, err := AdoptFile(filepath.Join(t.TempDir(), "missing.mk"), Options{NoHints: true}); err == nil {
 		t.Fatal("expected AdoptFile on missing file to return error")
 	}
 }

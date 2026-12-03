@@ -22,6 +22,9 @@ const (
 	// TemplateVersionPrefix marks template version line.
 	TemplateVersionPrefix = "template="
 	signatureDigitCount   = 12
+	signatureDigitBase    = 10
+	maxSemverParts        = 3
+	defaultFilePerm       = 0o644
 )
 
 var signPattern = regexp.MustCompile(`^RETA\*rid([0-9]+)r$`)
@@ -42,11 +45,11 @@ func normalizeVersion(raw string) string {
 func GenerateSignature() (string, error) {
 	var b strings.Builder
 	b.Grow(signatureDigitCount)
-	ten := big.NewInt(10)
+	digitBase := big.NewInt(signatureDigitBase)
 	for i := 0; i < signatureDigitCount; i++ {
-		n, err := rand.Int(rand.Reader, ten)
+		n, err := rand.Int(rand.Reader, digitBase)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("generating signature digit: %w", err)
 		}
 		b.WriteByte('0' + byte(n.Int64()))
 	}
@@ -59,11 +62,11 @@ func readSignLines(projectDir string) []string {
 	if err != nil || info.IsDir() {
 		return nil
 	}
-	data, err := os.ReadFile(signFile)
+	signBytes, err := os.ReadFile(signFile)
 	if err != nil {
 		return nil
 	}
-	return strings.Split(fsutil.NormalizeText(string(data)), "\n")
+	return strings.Split(fsutil.NormalizeText(string(signBytes)), "\n")
 }
 
 // ReadSignatureID extracts project ID.
@@ -137,9 +140,12 @@ func WriteSignatureWithVersion(projectDir, version string) (string, error) {
 		return "", err
 	}
 	m := signPattern.FindStringSubmatch(sig)
+	if len(m) != 2 {
+		return "", fmt.Errorf("invalid generated signature %q", sig)
+	}
 	sigID := "rid" + m[1] + "r"
 	signFile := filepath.Join(projectDir, SignFilename)
-	if err := os.WriteFile(signFile, []byte(formatSignFileContent(sigID, version)), 0o644); err != nil {
+	if err := os.WriteFile(signFile, []byte(formatSignFileContent(sigID, version)), defaultFilePerm); err != nil {
 		return "", fmt.Errorf("writing %s: %w", signFile, err)
 	}
 	return sigID, nil
@@ -161,11 +167,14 @@ func UpdateSignatureVersion(projectDir, version string) (sigID string, prevVersi
 			return "", prevVersion, false, genErr
 		}
 		m := signPattern.FindStringSubmatch(sig)
+		if len(m) != 2 {
+			return "", prevVersion, false, fmt.Errorf("invalid generated signature %q", sig)
+		}
 		existingID = "rid" + m[1] + "r"
 	}
 
 	signFile := filepath.Join(projectDir, SignFilename)
-	if wErr := os.WriteFile(signFile, []byte(formatSignFileContent(existingID, cleanVer)), 0o644); wErr != nil {
+	if wErr := os.WriteFile(signFile, []byte(formatSignFileContent(existingID, cleanVer)), defaultFilePerm); wErr != nil {
 		return "", prevVersion, false, fmt.Errorf("updating %s: %w", signFile, wErr)
 	}
 	return existingID, prevVersion, true, nil
@@ -186,10 +195,10 @@ func parseSemver(raw string) semverParts {
 	}
 	core, prerelease, _ := strings.Cut(clean, "-")
 	fields := strings.Split(core, ".")
-	if len(fields) == 0 || len(fields) > 3 {
+	if len(fields) == 0 || len(fields) > maxSemverParts {
 		return semverParts{}
 	}
-	var nums [3]int
+	var nums [maxSemverParts]int
 	for i, f := range fields {
 		n, err := strconv.Atoi(f)
 		if err != nil || n < 0 {
@@ -208,23 +217,23 @@ func parseSemver(raw string) semverParts {
 
 // CompareSemver compares semantic version strings.
 func CompareSemver(a, b string) int {
-	pa := parseSemver(a)
-	pb := parseSemver(b)
-	if !pa.isValid || !pb.isValid {
-		na := normalizeVersion(a)
-		nb := normalizeVersion(b)
-		if na < nb {
+	firstVer := parseSemver(a)
+	secondVer := parseSemver(b)
+	if !firstVer.isValid || !secondVer.isValid {
+		firstNorm := normalizeVersion(a)
+		secondNorm := normalizeVersion(b)
+		if firstNorm < secondNorm {
 			return -1
 		}
-		if na > nb {
+		if firstNorm > secondNorm {
 			return 1
 		}
 		return 0
 	}
 	for _, pair := range [][2]int{
-		{pa.major, pb.major},
-		{pa.minor, pb.minor},
-		{pa.patch, pb.patch},
+		{firstVer.major, secondVer.major},
+		{firstVer.minor, secondVer.minor},
+		{firstVer.patch, secondVer.patch},
 	} {
 		if pair[0] < pair[1] {
 			return -1
@@ -233,17 +242,17 @@ func CompareSemver(a, b string) int {
 			return 1
 		}
 	}
-	if pa.prerelease == pb.prerelease {
+	if firstVer.prerelease == secondVer.prerelease {
 		return 0
 	}
 	// Pre-release precedes stable version.
-	if pa.prerelease != "" && pb.prerelease == "" {
+	if firstVer.prerelease != "" && secondVer.prerelease == "" {
 		return -1
 	}
-	if pa.prerelease == "" && pb.prerelease != "" {
+	if firstVer.prerelease == "" && secondVer.prerelease != "" {
 		return 1
 	}
-	if pa.prerelease < pb.prerelease {
+	if firstVer.prerelease < secondVer.prerelease {
 		return -1
 	}
 	return 1

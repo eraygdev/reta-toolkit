@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -22,6 +23,7 @@ import (
 )
 
 const (
+	loopbackBindAddr   = "127.0.0.1:0"
 	serverReadTimeout  = 15 * time.Second
 	serverWriteTimeout = 15 * time.Second
 	shutdownGraceDelay = 200 * time.Millisecond
@@ -74,26 +76,32 @@ func (s *serverState) scheduleClose(delay time.Duration) {
 }
 
 func openBrowser(rawURL string) {
+	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		_ = exec.Command("open", rawURL).Start()
+		cmd = exec.Command("open", rawURL)
 	case "windows":
-		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL).Start()
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL)
 	default:
-		_ = exec.Command("xdg-open", rawURL).Start()
+		cmd = exec.Command("xdg-open", rawURL)
+	}
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: could not open browser: %v\n", err)
 	}
 }
 
 // StartInteractiveUI starts local web UI.
 func StartInteractiveUI(root, initialMarkdown string) error {
-	_ = ClearScopeHistory(ScopeWeb)
+	if clearErr := ClearScopeHistory(ScopeWeb); clearErr != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", clearErr)
+	}
 
 	token, err := GenerateSessionToken()
 	if err != nil {
 		return err
 	}
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", loopbackBindAddr)
 	if err != nil {
 		return fmt.Errorf("binding local server: %w", err)
 	}
@@ -179,7 +187,9 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	if status != http.StatusOK {
 		w.WriteHeader(status)
 	}
-	_ = json.NewEncoder(w).Encode(payload)
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: encoding JSON response: %v\n", err)
+	}
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -196,14 +206,14 @@ func handleStaticAsset(assetPath, contentType string) http.HandlerFunc {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		data, err := webFS.ReadFile(assetPath)
+		assetBytes, err := webFS.ReadFile(assetPath)
 		if err != nil {
 			http.Error(w, "Asset not found", http.StatusNotFound)
 			return
 		}
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(data)
+		_, _ = w.Write(assetBytes)
 	}
 }
 
@@ -216,14 +226,14 @@ func (s *serverState) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cancelPendingClose()
-	data, err := webFS.ReadFile("web/index.html")
+	htmlBytes, err := webFS.ReadFile("web/index.html")
 	if err != nil {
 		http.Error(w, "UI template missing", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(data)
+	_, _ = w.Write(htmlBytes)
 }
 
 func (s *serverState) handleAPIClipboard(w http.ResponseWriter, r *http.Request) {
@@ -280,7 +290,7 @@ func (s *serverState) handleAPIAnalyze(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rawOps := ParseMarkdown(s.Markdown)
-	res, err := AnalyzeWorkspaceForScope(s.Root, rawOps, scope)
+	analysis, err := AnalyzeWorkspaceForScope(s.Root, rawOps, scope)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -289,7 +299,7 @@ func (s *serverState) handleAPIAnalyze(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"markdown": s.Markdown,
-		"analysis": res,
+		"analysis": analysis,
 	})
 }
 
@@ -309,13 +319,18 @@ func (s *serverState) handleAPIApply(w http.ResponseWriter, r *http.Request) {
 	}
 	scope := resolveRequestScope(payload.Scope)
 
-	appliedIDs, err := ApplySelectedWithScope(s.Root, s.RawOps, payload.Selected, scope)
+	appliedIDs, err := ApplySelectedWithScope(ApplyRequest{
+		Root:        s.Root,
+		RawOps:      s.RawOps,
+		SelectedIDs: payload.Selected,
+		Scope:       scope,
+	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	res, analyzeErr := AnalyzeWorkspaceForScope(s.Root, s.RawOps, scope)
+	analysis, analyzeErr := AnalyzeWorkspaceForScope(s.Root, s.RawOps, scope)
 	if analyzeErr != nil {
 		http.Error(w, analyzeErr.Error(), http.StatusInternalServerError)
 		return
@@ -324,7 +339,7 @@ func (s *serverState) handleAPIApply(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"applied_count": len(appliedIDs),
 		"applied_ids":   appliedIDs,
-		"analysis":      res,
+		"analysis":      analysis,
 	})
 }
 
@@ -354,7 +369,7 @@ func (s *serverState) handleHistoryStep(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	res, analyzeErr := AnalyzeWorkspaceForScope(s.Root, s.RawOps, scope)
+	analysis, analyzeErr := AnalyzeWorkspaceForScope(s.Root, s.RawOps, scope)
 	if analyzeErr != nil {
 		http.Error(w, analyzeErr.Error(), http.StatusInternalServerError)
 		return
@@ -364,14 +379,14 @@ func (s *serverState) handleHistoryStep(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"restored_count": count,
 			"undone_ids":     stepIDs,
-			"analysis":       res,
+			"analysis":       analysis,
 		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"reapplied_count": count,
 		"redone_ids":      stepIDs,
-		"analysis":        res,
+		"analysis":        analysis,
 	})
 }
 
@@ -422,7 +437,7 @@ func (s *serverState) handleHUD(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeRequest(w, r, "") {
 		return
 	}
-	data, err := webFS.ReadFile("web/hud.html")
+	htmlBytes, err := webFS.ReadFile("web/hud.html")
 	if err != nil {
 		http.Error(w, "HUD template missing", http.StatusInternalServerError)
 		return
@@ -433,7 +448,7 @@ func (s *serverState) handleHUD(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(data)
+	_, _ = w.Write(htmlBytes)
 }
 
 func (s *serverState) handleAPIPing(w http.ResponseWriter, r *http.Request) {
@@ -461,7 +476,7 @@ func (s *serverState) handleAPIHUDState(w http.ResponseWriter, r *http.Request) 
 	timerGen := s.HUDTimerGen
 	s.Unlock()
 
-	res, err := AnalyzeWorkspaceForScope(root, rawOps, ScopeHUD)
+	analysis, err := AnalyzeWorkspaceForScope(root, rawOps, ScopeHUD)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -484,7 +499,7 @@ func (s *serverState) handleAPIHUDState(w http.ResponseWriter, r *http.Request) 
 		"open_projects": projItems,
 		"size_preset":   sizePreset,
 		"dimensions":    hudDimensionMap(),
-		"analysis":      res,
+		"analysis":      analysis,
 	})
 }
 
@@ -509,7 +524,7 @@ func (s *serverState) handleAPIHUDProject(w http.ResponseWriter, r *http.Request
 	rawOps := append([]ParsedOp(nil), s.RawOps...)
 	s.Unlock()
 
-	res, err := AnalyzeWorkspaceForScope(resolved, rawOps, ScopeHUD)
+	analysis, err := AnalyzeWorkspaceForScope(resolved, rawOps, ScopeHUD)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -517,7 +532,7 @@ func (s *serverState) handleAPIHUDProject(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{
 		"root":         resolved,
 		"project_name": filepath.Base(resolved),
-		"analysis":     res,
+		"analysis":     analysis,
 	})
 }
 
@@ -540,7 +555,10 @@ func (s *serverState) handleAPIHUDSize(w http.ResponseWriter, r *http.Request) {
 	s.Lock()
 	s.HUDSizePreset = payload.Size
 	s.Unlock()
-	saveHUDSizePref(payload.Size)
+	if saveErr := saveHUDSizePref(payload.Size); saveErr != nil {
+		http.Error(w, saveErr.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -549,7 +567,9 @@ func (s *serverState) handleAPIHUDOpenFull(w http.ResponseWriter, r *http.Reques
 	if !s.authorizeRequest(w, r, http.MethodPost) {
 		return
 	}
-	_ = ClearScopeHistory(ScopeWeb)
+	if clearErr := ClearScopeHistory(ScopeWeb); clearErr != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", clearErr)
+	}
 	host := r.Host
 	if host == "" && s.Port > 0 {
 		host = fmt.Sprintf("127.0.0.1:%d", s.Port)
@@ -571,7 +591,9 @@ func (s *serverState) handleAPIHUDDismiss(w http.ResponseWriter, r *http.Request
 		s.LastHUDActive = time.Time{}
 	}
 	s.Unlock()
-	_ = ClearScopeHistory(ScopeHUD)
+	if clearErr := ClearScopeHistory(ScopeHUD); clearErr != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", clearErr)
+	}
 
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

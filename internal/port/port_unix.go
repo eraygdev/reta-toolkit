@@ -64,7 +64,8 @@ func killPIDs(pids []string) int {
 			killed++
 		}
 	}
-	time.Sleep(1 * time.Second)
+	const killGraceDelay = 1 * time.Second
+	time.Sleep(killGraceDelay)
 	for _, pid := range parsed {
 		if err := syscall.Kill(pid, 0); err == nil {
 			ui.StatusWarn(os.Stdout, fmt.Sprintf("PID %d did not exit, sending SIGKILL...", pid))

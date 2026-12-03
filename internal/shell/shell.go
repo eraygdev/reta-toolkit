@@ -27,21 +27,20 @@ func detectShell() string {
 	return "bash"
 }
 
-// RunShellInit prints rcd hook.
-func RunShellInit(args []string) error {
+func parseTargetShell(args []string, usage, summary string) (string, bool, error) {
 	parser := cli.NewParser()
-	var showHelp bool
-	parser.Bool(&showHelp, "help", "h")
+	var shouldShowHelp bool
+	parser.Bool(&shouldShowHelp, "help", "h")
 
 	pos, err := parser.Parse(args)
 	if err != nil {
-		return err
+		return "", false, err
 	}
-	if showHelp {
-		fmt.Println("Usage: reta shell-init [bash|zsh|powershell]")
+	if shouldShowHelp {
+		fmt.Println(usage)
 		fmt.Println("")
-		fmt.Println("Print shell integration code for 'rcd' project jumping.")
-		return nil
+		fmt.Println(summary)
+		return "", true, nil
 	}
 
 	target := ""
@@ -50,14 +49,27 @@ func RunShellInit(args []string) error {
 		case "bash", "zsh", "powershell":
 			target = pos[0]
 		default:
-			return cli.Exit(2, "unsupported shell '%s' (choose bash, zsh, powershell).", pos[0])
+			return "", false, cli.Exit(2, "unsupported shell '%s' (choose bash, zsh, powershell).", pos[0])
 		}
 	} else if len(pos) > 1 {
-		return cli.Exit(2, "unexpected argument: %s", pos[1])
+		return "", false, cli.Exit(2, "unexpected argument: %s", pos[1])
 	}
 
 	if target == "" {
 		target = detectShell()
+	}
+	return target, false, nil
+}
+
+// RunShellInit prints rcd hook.
+func RunShellInit(args []string) error {
+	target, isHelpDone, err := parseTargetShell(
+		args,
+		"Usage: reta shell-init [bash|zsh|powershell]",
+		"Print shell integration code for 'rcd' project jumping.",
+	)
+	if err != nil || isHelpDone {
+		return err
 	}
 
 	switch target {
@@ -118,35 +130,13 @@ command -v reta >/dev/null 2>&1 && reta apply --watch-ensure >/dev/null 2>&1 || 
 
 // RunCompletion prints shell completions.
 func RunCompletion(args []string) error {
-	parser := cli.NewParser()
-	var showHelp bool
-	parser.Bool(&showHelp, "help", "h")
-
-	pos, err := parser.Parse(args)
-	if err != nil {
+	target, isHelpDone, err := parseTargetShell(
+		args,
+		"Usage: reta completion [bash|zsh|powershell]",
+		"Generate shell completion script.",
+	)
+	if err != nil || isHelpDone {
 		return err
-	}
-	if showHelp {
-		fmt.Println("Usage: reta completion [bash|zsh|powershell]")
-		fmt.Println("")
-		fmt.Println("Generate shell completion script.")
-		return nil
-	}
-
-	target := ""
-	if len(pos) == 1 {
-		switch pos[0] {
-		case "bash", "zsh", "powershell":
-			target = pos[0]
-		default:
-			return cli.Exit(2, "unsupported shell '%s' (choose bash, zsh, powershell).", pos[0])
-		}
-	} else if len(pos) > 1 {
-		return cli.Exit(2, "unexpected argument: %s", pos[1])
-	}
-
-	if target == "" {
-		target = detectShell()
 	}
 
 	cmdList := strings.Join(allCommands, " ")

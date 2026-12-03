@@ -101,9 +101,10 @@ Persistent settings are stored in `~/.config/reta/config` and managed via `reta 
 | --- | --- | --- |
 | `agents-file` | Agent prompt file created by `reta init` (`""` disables) | `AGENTS.md` |
 | `agents-template` | Local file copied into `agents-file` during `reta init` | `""` (empty) |
-| `editor` | Editor URI scheme for `reta apply` links (`code`, `cursor`, `zed`) | `code` |
+| `editor` | Editor CLI command for clickable `reta apply` links (`code`, `cursor`, `zed`) | `code` |
 | `hints` | Show or hide `Next steps` output (`on`/`off`) | `on` |
 | `hud` | Background clipboard HUD popup (`on`/`off`; auto-starts/stops watcher) | `off` |
+| `hud-browser` | HUD browser strategy (`auto`, `default`, `chrome`, `firefox`, `safari`) | `auto` |
 | `hud-monitor` | Target monitor offset for HUD (`-1` left, `0` primary, `1` right) | `0` |
 | `learn` | Print underlying commands inside `base.mk` targets (`on`/`off`) | `off` |
 | `search-depth` | Max directory depth for `reta search` / `rcd` (`>= 1`) | `4` |

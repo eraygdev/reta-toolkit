@@ -51,7 +51,24 @@ const (
 	watchReadyTimeout      = 2 * time.Second
 	watchReadyPollInterval = 50 * time.Millisecond
 	watchStopTimeout       = 1500 * time.Millisecond
+	scoreGreenWeight       = 100
+	scoreYellowWeight      = 60
+	scoreRedPenalty        = 5
+	scoreFileExistsBonus   = 10
+	scoreNewFileBonus      = 30
+	minActionableScore     = -1 << 30
+	watchLogPerm           = 0o600
+	loopbackHostPrefix     = "127.0.0.1"
 )
+
+type hudWindowConfig struct {
+	URL    string
+	Width  int
+	Height int
+	HasPos bool
+	WinX   int
+	WinY   int
+}
 
 type hudPrefs struct {
 	Size string `json:"size"`
@@ -214,21 +231,21 @@ func loadHUDSizePref() string {
 	}
 }
 
-func saveHUDSizePref(size string) {
+func saveHUDSizePref(size string) error {
 	switch size {
 	case hudSizeSmall, hudSizeMedium, hudSizeLarge:
 	default:
-		return
+		return fmt.Errorf("invalid HUD size preset: %s", size)
 	}
 	cacheDir, err := paths.CacheDir()
 	if err != nil {
-		return
+		return err
 	}
 	encoded, err := json.Marshal(hudPrefs{Size: size})
 	if err != nil {
-		return
+		return fmt.Errorf("encoding HUD preferences: %w", err)
 	}
-	_ = fsutil.WritePrivateFile(filepath.Join(cacheDir, hudPrefsFileName), encoded)
+	return fsutil.WritePrivateFile(filepath.Join(cacheDir, hudPrefsFileName), encoded)
 }
 
 func selectMonitorRect(monitors []monitorRect, pref int) (monitorRect, bool) {
@@ -285,24 +302,26 @@ func findOpenRetaProjects() []string {
 	return projects
 }
 
-func scoreWorkspaceAnalysis(res AnalyzeResult) int {
-	score := res.Summary.Green*100 + res.Summary.Yellow*60 - res.Summary.Red*5
-	for _, op := range res.Operations {
+func scoreWorkspaceAnalysis(analysis AnalyzeResult) int {
+	score := analysis.Summary.Green*scoreGreenWeight +
+		analysis.Summary.Yellow*scoreYellowWeight -
+		analysis.Summary.Red*scoreRedPenalty
+	for _, op := range analysis.Operations {
 		if op.FileExists {
-			score += 10
+			score += scoreFileExistsBonus
 		}
 		if op.Method == MethodNewFile && op.FilePath != "" {
-			score += 30
+			score += scoreNewFileBonus
 		}
 	}
 	return score
 }
 
-func hasActionableMatch(res AnalyzeResult) bool {
-	if res.Summary.Green > 0 || res.Summary.Yellow > 0 || res.Summary.Blue > 0 {
+func hasActionableMatch(analysis AnalyzeResult) bool {
+	if analysis.Summary.Green > 0 || analysis.Summary.Yellow > 0 || analysis.Summary.Blue > 0 {
 		return true
 	}
-	for _, op := range res.Operations {
+	for _, op := range analysis.Operations {
 		if (op.Kind == OpWriteFile || op.Kind == OpDeleteFile) && strings.TrimSpace(op.FilePath) != "" && !op.Blocked {
 			return true
 		}
@@ -315,27 +334,27 @@ func hasActionableMatch(res AnalyzeResult) bool {
 
 func selectBestProject(projects []string, rawOps []ParsedOp) (string, AnalyzeResult, bool) {
 	var bestRoot string
-	var bestRes AnalyzeResult
-	bestScore := -1 << 30
+	var bestAnalysis AnalyzeResult
+	bestScore := minActionableScore
 	hasBest := false
 
 	for _, root := range projects {
-		res, err := AnalyzeWorkspace(root, rawOps)
+		analysis, err := AnalyzeWorkspace(root, rawOps)
 		if err != nil {
 			continue
 		}
-		if !hasActionableMatch(res) {
+		if !hasActionableMatch(analysis) {
 			continue
 		}
-		sc := scoreWorkspaceAnalysis(res)
-		if !hasBest || sc > bestScore {
+		score := scoreWorkspaceAnalysis(analysis)
+		if !hasBest || score > bestScore {
 			bestRoot = root
-			bestRes = res
-			bestScore = sc
+			bestAnalysis = analysis
+			bestScore = score
 			hasBest = true
 		}
 	}
-	return bestRoot, bestRes, hasBest
+	return bestRoot, bestAnalysis, hasBest
 }
 
 func (wc *watchCoordinator) handleClipboardUpdate(isCopyEvent bool) {
@@ -350,11 +369,11 @@ func (wc *watchCoordinator) handleClipboardUpdate(isCopyEvent bool) {
 	if !LooksLikeEditMarkdown(text) {
 		hash := hashClipboardText(text)
 		wc.mu.Lock()
-		changed := hash != wc.lastNonMDHash
+		hasChanged := hash != wc.lastNonMDHash
 		wc.lastNonMDHash = hash
 		wc.lastEvalKey = ""
 		wc.mu.Unlock()
-		if changed {
+		if hasChanged {
 			wc.state.Lock()
 			wc.state.DismissedHash = ""
 			wc.state.Unlock()
@@ -424,9 +443,11 @@ func (wc *watchCoordinator) handleClipboardUpdate(isCopyEvent bool) {
 	sizePreset := wc.state.HUDSizePreset
 	wc.state.Unlock()
 
-	// Reset previous closed HUD session undo/redo.
-	_ = ClearScopeHistory(ScopeHUD)
-	hudURL := fmt.Sprintf("http://127.0.0.1:%d/hud?token=%s", wc.port, wc.state.Token)
+	// Clear closed HUD undo history.
+	if clearErr := ClearScopeHistory(ScopeHUD); clearErr != nil {
+		wc.logf("failed to clear HUD undo cache: %v", clearErr)
+	}
+	hudURL := fmt.Sprintf("http://%s:%d/hud?token=%s", loopbackHostPrefix, wc.port, wc.state.Token)
 	wc.logf("launching HUD for %s (%d op(s))", bestRoot, len(rawOps))
 	launchHUDWindow(hudURL, sizePreset)
 }
@@ -434,34 +455,41 @@ func (wc *watchCoordinator) handleClipboardUpdate(isCopyEvent bool) {
 func disableChromiumProfileTranslate(profileDir string) {
 	prefsPath := filepath.Join(profileDir, "Default", "Preferences")
 	prefs := make(map[string]any)
-	if raw, err := os.ReadFile(prefsPath); err == nil {
-		_ = json.Unmarshal(raw, &prefs)
+	if rawBytes, err := os.ReadFile(prefsPath); err == nil {
+		if unmarshalErr := json.Unmarshal(rawBytes, &prefs); unmarshalErr != nil {
+			prefs = make(map[string]any)
+		}
 	}
 	prefs["translate"] = map[string]any{"enabled": false}
 	prefs["translate_blocked_languages"] = []string{"en", "tr"}
-	if encoded, err := json.Marshal(prefs); err == nil {
-		_ = fsutil.WritePrivateFile(prefsPath, encoded)
+	encoded, err := json.Marshal(prefs)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: encoding Chromium preferences: %v\n", err)
+		return
+	}
+	if writeErr := fsutil.WritePrivateFile(prefsPath, encoded); writeErr != nil {
+		fmt.Fprintf(os.Stderr, "Warning: writing %s: %v\n", prefsPath, writeErr)
 	}
 }
 
-func launchChromiumHUD(hudURL string, width, height int, hasPos bool, winX, winY int) bool {
+func launchChromiumHUD(cfg hudWindowConfig) bool {
 	browserBin := findChromiumBrowser()
 	if browserBin == "" {
 		return false
 	}
 	args := []string{
-		"--app=" + hudURL,
-		fmt.Sprintf("--window-size=%d,%d", width, height),
+		"--app=" + cfg.URL,
+		fmt.Sprintf("--window-size=%d,%d", cfg.Width, cfg.Height),
 		"--lang=en",
 		"--disable-features=Translate,TranslateUI,LanguageDetection",
 	}
-	if hasPos {
-		args = append(args, fmt.Sprintf("--window-position=%d,%d", winX, winY))
+	if cfg.HasPos {
+		args = append(args, fmt.Sprintf("--window-position=%d,%d", cfg.WinX, cfg.WinY))
 	}
-	// Isolated profile forces Chromium to honor window-position and window-size.
+	// Isolated profile enforces Chromium bounds.
 	if cacheDir, err := paths.CacheDir(); err == nil {
 		profileDir := filepath.Join(cacheDir, hudProfileDirName)
-		if mkErr := os.MkdirAll(profileDir, 0o755); mkErr == nil {
+		if mkErr := os.MkdirAll(profileDir, defaultDirPerm); mkErr == nil {
 			disableChromiumProfileTranslate(profileDir)
 			args = append(args,
 				"--user-data-dir="+profileDir,
@@ -498,36 +526,35 @@ func launchFirefoxHUD(hudURL string) bool {
 func launchHUDWindow(hudURL, sizePreset string) {
 	width, height := hudDimensions(sizePreset)
 	monitors, canPosition := detectMonitorWorkAreas()
-	hasPos := false
-	var winX, winY int
+	cfg := hudWindowConfig{URL: hudURL, Width: width, Height: height}
 	if canPosition {
 		if targetMon, ok := selectMonitorRect(monitors, config.HUDMonitor()); ok {
-			winX, winY = computeHUDPosition(targetMon, width, height)
-			hasPos = true
+			cfg.WinX, cfg.WinY = computeHUDPosition(targetMon, width, height)
+			cfg.HasPos = true
 		}
 	}
 
 	switch config.HUDBrowser() {
-	case "default":
+	case config.HUDBrowserDefault:
 		openBrowser(hudURL)
 		return
-	case "chrome":
-		if launchChromiumHUD(hudURL, width, height, hasPos, winX, winY) {
+	case config.HUDBrowserChrome:
+		if launchChromiumHUD(cfg) {
 			return
 		}
-	case "safari":
-		if launchSafariHUD(hudURL, width, height, hasPos, winX, winY) {
+	case config.HUDBrowserSafari:
+		if launchSafariHUD(cfg) {
 			return
 		}
-	case "firefox":
+	case config.HUDBrowserFirefox:
 		if launchFirefoxHUD(hudURL) {
 			return
 		}
 	default:
-		if launchChromiumHUD(hudURL, width, height, hasPos, winX, winY) {
+		if launchChromiumHUD(cfg) {
 			return
 		}
-		if launchSafariHUD(hudURL, width, height, hasPos, winX, winY) {
+		if launchSafariHUD(cfg) {
 			return
 		}
 		if launchFirefoxHUD(hudURL) {
@@ -673,7 +700,7 @@ func writeWatchState(port int, token string) (string, error) {
 	return statePath, nil
 }
 
-// RunWatch watches clipboard for open projects.
+// RunWatch monitors clipboard for projects.
 func RunWatch() error {
 	if IsWatcherRunning() {
 		ui.StatusOK(os.Stdout, "Clipboard watcher is already running.")
@@ -684,7 +711,7 @@ func RunWatch() error {
 	if err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", loopbackBindAddr)
 	if err != nil {
 		return fmt.Errorf("binding local watcher server: %w", err)
 	}
@@ -746,14 +773,14 @@ func openWatchLogFile() (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(logPath), defaultDirPerm); err != nil {
 		return nil, fmt.Errorf("creating log dir: %w", err)
 	}
 	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
 	if info, statErr := os.Stat(logPath); statErr == nil && info.Size() > maxWatchLogBytes {
 		flags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 	}
-	f, err := os.OpenFile(logPath, flags, 0o600)
+	f, err := os.OpenFile(logPath, flags, watchLogPerm)
 	if err != nil {
 		return nil, fmt.Errorf("opening %s: %w", logPath, err)
 	}
@@ -761,7 +788,7 @@ func openWatchLogFile() (*os.File, error) {
 }
 
 // StartBackgroundWatch launches detached clipboard watcher.
-func StartBackgroundWatch(waitReady bool) (pid int, started bool, err error) {
+func StartBackgroundWatch(shouldWaitReady bool) (pid int, isStarted bool, err error) {
 	if st, _, ok := readWatchState(); ok && pingWatchState(st) {
 		return st.PID, false, nil
 	}
@@ -775,7 +802,7 @@ func StartBackgroundWatch(waitReady bool) (pid int, started bool, err error) {
 		return 0, false, err
 	}
 
-	cmd := exec.Command(exePath, "apply", "--watch-worker")
+	cmd := exec.Command(exePath, "apply", FlagWatchWorker)
 	cmd.Stdin = nil
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -789,7 +816,7 @@ func StartBackgroundWatch(waitReady bool) (pid int, started bool, err error) {
 	_ = logFile.Close()
 	_ = cmd.Process.Release()
 
-	if !waitReady {
+	if !shouldWaitReady {
 		return childPID, true, nil
 	}
 
@@ -800,12 +827,15 @@ func StartBackgroundWatch(waitReady bool) (pid int, started bool, err error) {
 		}
 		time.Sleep(watchReadyPollInterval)
 	}
-	logPath, _ := paths.WatchLogFile()
+	logPath, logErr := paths.WatchLogFile()
+	if logErr != nil {
+		return childPID, true, fmt.Errorf("background watcher did not become ready (%w)", logErr)
+	}
 	return childPID, true, fmt.Errorf("background watcher did not become ready (check %s)", logPath)
 }
 
 // StopBackgroundWatch stops running clipboard watcher.
-func StopBackgroundWatch() (stopped bool, pid int, err error) {
+func StopBackgroundWatch() (isStopped bool, pid int, err error) {
 	st, statePath, ok := readWatchState()
 	if !ok {
 		if statePath != "" {

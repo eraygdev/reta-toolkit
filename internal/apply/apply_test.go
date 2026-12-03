@@ -16,6 +16,7 @@ import (
 	"strconv"
 
 	"github.com/eraygdev/reta-toolkit/internal/config"
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
@@ -948,10 +949,10 @@ func TestScopeIsolationRedoAndMaxUndoPruning(t *testing.T) {
 	webOps := []ParsedOp{{Index: 1, FilePath: "web.txt", Kind: OpReplace, Find: "w0", Replace: "w1"}}
 	hudOps := []ParsedOp{{Index: 1, FilePath: "hud.txt", Kind: OpReplace, Find: "h0", Replace: "h1"}}
 
-	if _, err := ApplySelectedWithScope(root, webOps, map[string]int{"op-1": 0}, ScopeWeb); err != nil {
+	if _, err := ApplySelectedWithScope(ApplyRequest{Root: root, RawOps: webOps, SelectedIDs: map[string]int{"op-1": 0}, Scope: ScopeWeb}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ApplySelectedWithScope(root, hudOps, map[string]int{"op-1": 0}, ScopeHUD); err != nil {
+	if _, err := ApplySelectedWithScope(ApplyRequest{Root: root, RawOps: hudOps, SelectedIDs: map[string]int{"op-1": 0}, Scope: ScopeHUD}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -976,7 +977,7 @@ func TestScopeIsolationRedoAndMaxUndoPruning(t *testing.T) {
 		t.Fatal(err)
 	}
 	freshWebOps := []ParsedOp{{Index: 1, FilePath: "web.txt", Kind: OpReplace, Find: "w0", Replace: "w2"}}
-	if _, err := ApplySelectedWithScope(root, freshWebOps, map[string]int{"op-1": 0}, ScopeWeb); err != nil {
+	if _, err := ApplySelectedWithScope(ApplyRequest{Root: root, RawOps: freshWebOps, SelectedIDs: map[string]int{"op-1": 0}, Scope: ScopeWeb}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := RedoScope(ScopeWeb, root); err == nil {
@@ -995,7 +996,7 @@ func TestScopeIsolationRedoAndMaxUndoPruning(t *testing.T) {
 		prev := "step-" + strconv.Itoa(step-1)
 		next := "step-" + strconv.Itoa(step)
 		seqOps := []ParsedOp{{Index: 1, FilePath: "seq.txt", Kind: OpReplace, Find: prev, Replace: next}}
-		if _, err := ApplySelectedWithScope(root, seqOps, map[string]int{"op-1": 0}, ScopeWeb); err != nil {
+		if _, err := ApplySelectedWithScope(ApplyRequest{Root: root, RawOps: seqOps, SelectedIDs: map[string]int{"op-1": 0}, Scope: ScopeWeb}); err != nil {
 			t.Fatalf("step %d failed: %v", step, err)
 		}
 	}
@@ -1380,7 +1381,7 @@ func TestEngineBasenameShrinkOverlapAndFormatting(t *testing.T) {
 	}
 
 	crlfPath := filepath.Join(root, "script.sh")
-	crlfOrig := append([]byte(utf8BOM), []byte("#!/bin/sh\r\necho old\r\n")...)
+	crlfOrig := append([]byte(fsutil.UTF8BOM), []byte("#!/bin/sh\r\necho old\r\n")...)
 	if err := os.WriteFile(crlfPath, crlfOrig, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1392,7 +1393,7 @@ func TestEngineBasenameShrinkOverlapAndFormatting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantBytes := append([]byte(utf8BOM), []byte("#!/bin/sh\r\necho new\r\n")...)
+	wantBytes := append([]byte(fsutil.UTF8BOM), []byte("#!/bin/sh\r\necho new\r\n")...)
 	if !bytes.Equal(gotBytes, wantBytes) {
 		t.Fatalf("script.sh bytes = %q, want %q", gotBytes, wantBytes)
 	}
@@ -1518,7 +1519,7 @@ func TestMatcherOverlapLowFuzzyAndCandidateSelection(t *testing.T) {
 		t.Fatalf("expected overlapping prefix expansion to detect MethodAlreadyApplied, got %s", method)
 	}
 
-	lowFuzzyFile := testutil.WriteFile(t, filepath.Join(root, "fuzzy.go"), strings.Join([]string{
+	testutil.WriteFile(t, filepath.Join(root, "fuzzy.go"), strings.Join([]string{
 		"func calc() int {",
 		"\talpha := loadInputValue()",
 		"\tbeta := validateInputValue(alpha)",
@@ -1527,7 +1528,7 @@ func TestMatcherOverlapLowFuzzyAndCandidateSelection(t *testing.T) {
 		"\treturn delta",
 		"}",
 	}, "\n")+"\n")
-	sameFile := testutil.WriteFile(t, filepath.Join(root, "same.txt"), "exact\n")
+	testutil.WriteFile(t, filepath.Join(root, "same.txt"), "exact\n")
 	multiFile := testutil.WriteFile(t, filepath.Join(root, "multi.go"), strings.Join([]string{
 		"func a() { val := 1 }",
 		"func b() { val := 1 }",
@@ -1595,8 +1596,6 @@ func TestMatcherOverlapLowFuzzyAndCandidateSelection(t *testing.T) {
 		t.Fatalf("UndoLatest fallback root failed: %v", err)
 	}
 	testutil.AssertContains(t, testutil.ReadFile(t, multiFile), "func b() { val := 1 }")
-	_ = lowFuzzyFile
-	_ = sameFile
 }
 
 func TestServerWatchCloseAndHUDErrorBranches(t *testing.T) {

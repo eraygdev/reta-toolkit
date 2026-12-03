@@ -48,16 +48,25 @@ func detectMonitorWorkAreas() ([]monitorRect, bool) {
 	return monitors, len(monitors) > 0
 }
 
+const (
+	defaultSafariOriginX = 80
+	defaultSafariOriginY = 80
+	initialChangeCount   = -1
+)
+
 func findOpenTerminalDirs() []string {
 	lsofBin, err := exec.LookPath("lsof")
 	if err != nil {
 		return nil
 	}
 	uid := strconv.Itoa(os.Getuid())
-	out, _ := exec.Command(
+	out, lsofErr := exec.Command(
 		lsofBin, "-a", "-u", uid, "-d", "cwd", "-Fn",
 		"-c", "bash", "-c", "zsh", "-c", "fish", "-c", "sh", "-c", "pwsh", "-c", "nu",
 	).Output()
+	if lsofErr != nil && len(out) == 0 {
+		return nil
+	}
 
 	seen := make(map[string]bool)
 	var dirs []string
@@ -91,13 +100,14 @@ func darwinPasteboardChangeCount() (int, bool) {
 	return n, true
 }
 
-func launchSafariHUD(hudURL string, width, height int, hasPos bool, winX, winY int) bool {
+func launchSafariHUD(cfg hudWindowConfig) bool {
 	osaBin, err := exec.LookPath("osascript")
 	if err != nil {
 		return false
 	}
-	if !hasPos {
-		winX, winY = 80, 80
+	winX, winY := cfg.WinX, cfg.WinY
+	if !cfg.HasPos {
+		winX, winY = defaultSafariOriginX, defaultSafariOriginY
 	}
 	script := `on run argv
 	set targetURL to item 1 of argv
@@ -112,9 +122,9 @@ func launchSafariHUD(hudURL string, width, height int, hasPos bool, winX, winY i
 	end tell
 end run`
 	cmd := exec.Command(
-		osaBin, "-e", script, hudURL,
+		osaBin, "-e", script, cfg.URL,
 		strconv.Itoa(winX), strconv.Itoa(winY),
-		strconv.Itoa(winX+width), strconv.Itoa(winY+height),
+		strconv.Itoa(winX+cfg.Width), strconv.Itoa(winY+cfg.Height),
 	)
 	return cmd.Run() == nil
 }
@@ -122,7 +132,7 @@ end run`
 func watchClipboardEvents(ctx context.Context, onEvent func(isCopyEvent bool)) error {
 	ticker := time.NewTicker(clipboardPollInterval)
 	defer ticker.Stop()
-	lastCount := -1
+	lastCount := initialChangeCount
 	for {
 		select {
 		case <-ctx.Done():
@@ -133,7 +143,7 @@ func watchClipboardEvents(ctx context.Context, onEvent func(isCopyEvent bool)) e
 			}
 			count, ok := darwinPasteboardChangeCount()
 			if ok {
-				if lastCount == -1 {
+				if lastCount == initialChangeCount {
 					lastCount = count
 					onEvent(false)
 					continue

@@ -42,10 +42,63 @@ const (
 	latinExtGPTWeight    = 0.12
 	latinExtGeminiWeight = 0.08
 	latinExtClaudeWeight = 0.32
-	otherScriptGPTCost   = 0.85
-	otherScriptGemCost   = 0.75
-	otherScriptClaude    = 1.15
+	otherScriptGPTCost     = 0.85
+	otherScriptGemCost     = 0.75
+	otherScriptClaude      = 1.15
+	commaGroupSize         = 3
+	shebangPrefixLen       = 2
+	nonFirstGeminiScale    = 1.04
+	nonFirstClaudeScale    = 1.12
+	camelGeminiDelta       = 0.07
+	camelClaudeDelta       = 0.25
+	camelClaudeScale       = 1.10
+	subseqGeminiScale      = 1.05
+	subseqClaudeAdd        = 0.12
+	underscoreGPTCost      = 0.35
+	underscoreGeminiCost   = 0.70
+	underscoreClaudeCost   = 0.90
+	bareUnderGPTCost       = 0.90
+	bareUnderGeminiCost    = 0.95
+	bareUnderClaudeCost    = 1.00
+	leadingUnderGPTCost    = 0.45
+	leadingUnderGeminiCost = 0.75
+	leadingUnderClaudeCost = 0.90
+	punctSpaceGPTCost      = 0.25
+	punctSpaceGeminiCost   = 0.55
+	punctSpaceClaudeCost   = 0.85
+	newlineEvenWeight      = 1.0
+	newlineOddGPTWeight    = 0.35
+	extraSpaceDivGPT       = 4.0
+	extraSpaceDivOther     = 2.4
+	symbolBaseGPT          = 1.5
+	symbolBaseGemini       = 1.4
+	symbolBaseClaude       = 1.8
+	symbolModCost          = 0.5
+	punctSingleGPT         = 0.85
+	punctSingleGemini      = 0.95
+	punctSingleClaude      = 1.05
+	punctRunBaseGPT        = 0.45
+	punctRunStepGPT        = 0.35
+	punctRunBaseGemini     = 0.60
+	punctRunStepGemini     = 0.55
+	punctRunBaseClaude     = 0.75
+	punctRunStepClaude     = 0.85
 )
+
+type tokenCost struct {
+	gpt    float64
+	gemini float64
+	claude float64
+}
+
+type runeClassification struct {
+	isOK          bool
+	size          int
+	isUnderscore  bool
+	isUpper       bool
+	isLatinExt    bool
+	isOtherScript bool
+}
 
 var includeExt = map[string]bool{
 	".py": true, ".pyi": true, ".js": true, ".jsx": true, ".mjs": true, ".cjs": true,
@@ -391,14 +444,14 @@ func parseExportIgnore(raw string) ExportIgnoreRules {
 
 func loadExportignore(root string) (ExportIgnoreRules, error) {
 	ignorePath := filepath.Join(root, ".exportignore")
-	data, err := os.ReadFile(ignorePath)
+	ignoreBytes, err := os.ReadFile(ignorePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return ExportIgnoreRules{}, nil
 		}
 		return ExportIgnoreRules{}, fmt.Errorf("reading %s: %w", ignorePath, err)
 	}
-	return parseExportIgnore(string(data)), nil
+	return parseExportIgnore(string(ignoreBytes)), nil
 }
 
 // EnsureExportIgnoreSections adds missing .exportignore headings.
@@ -501,9 +554,9 @@ func shouldIncludeFile(path string) bool {
 			return false
 		}
 		defer f.Close()
-		buf := make([]byte, 2)
-		n, _ := f.Read(buf)
-		return n == 2 && buf[0] == '#' && buf[1] == '!'
+		buf := make([]byte, shebangPrefixLen)
+		n, readErr := f.Read(buf)
+		return readErr == nil && n == shebangPrefixLen && buf[0] == '#' && buf[1] == '!'
 	}
 	return false
 }
@@ -731,35 +784,31 @@ func dirFileStats(root string) (int, int64) {
 	return count, totalBytes
 }
 
-func cleanExportsDir(root, targetDir string) int {
+func cleanExportsDir(root, targetDir string) error {
 	targetResolved := paths.ResolveAbs(targetDir)
 	rootResolved := paths.ResolveAbs(root)
 
 	if isExportsDirName(filepath.Base(rootResolved)) {
-		ui.PrintError(os.Stderr, fmt.Sprintf("Refusing to bulk-delete: project root directory '%s' is named 'exports'.", rootResolved))
-		return 1
+		return cli.Exit(1, "Refusing to bulk-delete: project root directory '%s' is named 'exports'.", rootResolved)
 	}
 	if samePath(targetResolved, rootResolved) {
-		ui.PrintError(os.Stderr, "Refusing to bulk-delete project root directory. Use 'make clean-export' to remove only project_export.md.")
-		return 1
+		return cli.Exit(1, "Refusing to bulk-delete project root directory. Use 'make clean-export' to remove only project_export.md.")
 	}
 	if !isExportsDirName(filepath.Base(targetResolved)) {
-		ui.PrintError(os.Stderr, fmt.Sprintf("Refusing to bulk-delete '%s': only directories named 'exports' can be bulk-cleaned.", targetResolved))
-		return 1
+		return cli.Exit(1, "Refusing to bulk-delete '%s': only directories named 'exports' can be bulk-cleaned.", targetResolved)
 	}
 	if isDangerousPath(targetResolved) {
-		ui.PrintError(os.Stderr, fmt.Sprintf("Refusing to clean protected path: %s", targetResolved))
-		return 1
+		return cli.Exit(1, "Refusing to clean protected path: %s", targetResolved)
 	}
 	info, err := os.Stat(targetResolved)
 	if err != nil || !info.IsDir() {
 		fmt.Printf("Nothing to clean (%s does not exist).\n", targetResolved)
-		return 0
+		return nil
 	}
 	children, err := os.ReadDir(targetResolved)
 	if err != nil || len(children) == 0 {
 		fmt.Printf("Nothing to clean (%s is already empty).\n", targetResolved)
-		return 0
+		return nil
 	}
 
 	fileCount, totalBytes := dirFileStats(targetResolved)
@@ -777,18 +826,17 @@ func cleanExportsDir(root, targetDir string) int {
 	fmt.Printf("About to delete %s (%s) inside: %s/\n", detail, humanSize(float64(totalBytes)), targetResolved)
 	if !ui.ConfirmYes(os.Stdout, "Continue? [y/N] ") {
 		fmt.Println("Cancelled.")
-		return 0
+		return nil
 	}
 
 	for _, item := range children {
 		itemPath := filepath.Join(targetResolved, item.Name())
-		if err := os.RemoveAll(itemPath); err != nil {
-			ui.PrintError(os.Stderr, fmt.Sprintf("removing %s: %v", itemPath, err))
-			return 1
+		if rmErr := os.RemoveAll(itemPath); rmErr != nil {
+			return cli.Wrap(1, rmErr, "removing %s", itemPath)
 		}
 	}
 	fmt.Printf("Cleaned %s (%s) from %s/.\n", detail, humanSize(float64(totalBytes)), targetResolved)
-	return 0
+	return nil
 }
 
 func langFor(path string) string {
@@ -822,13 +870,13 @@ func isEmojiModifier(r rune) bool {
 		(r >= emojiSkinMin && r <= emojiSkinMax)
 }
 
-func classifyWordRune(s string, idx int) (ok bool, size int, isUnderscore, isUpper, isLatinExt, isOtherScript bool) {
+func classifyWordRune(s string, idx int) runeClassification {
 	b := s[idx]
 	if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
-		return true, 1, false, b >= 'A' && b <= 'Z', false, false
+		return runeClassification{isOK: true, size: 1, isUpper: b >= 'A' && b <= 'Z'}
 	}
 	if b == '_' {
-		return true, 1, true, false, false, false
+		return runeClassification{isOK: true, size: 1, isUnderscore: true}
 	}
 	if b >= 0x80 {
 		r, sz := utf8.DecodeRuneInString(s[idx:])
@@ -837,18 +885,19 @@ func classifyWordRune(s string, idx int) (ok bool, size int, isUnderscore, isUpp
 		}
 		if unicode.IsLetter(r) {
 			if r <= maxLatinExtRune {
-				return true, sz, false, unicode.IsUpper(r), true, false
+				return runeClassification{isOK: true, size: sz, isUpper: unicode.IsUpper(r), isLatinExt: true}
 			}
-			return true, sz, false, unicode.IsUpper(r), false, true
+			return runeClassification{isOK: true, size: sz, isUpper: unicode.IsUpper(r), isOtherScript: true}
 		}
 	}
-	return false, 0, false, false, false, false
+	return runeClassification{}
 }
 
-func segmentCost(in segmentInput) (dg, dm, dc float64) {
+func segmentCost(in segmentInput) tokenCost {
 	if in.length == 0 {
-		return 0, 0, 0
+		return tokenCost{}
 	}
+	var cost tokenCost
 	latinLen := in.length - in.otherScript
 	if latinLen > 0 {
 		base := 1.0
@@ -858,27 +907,28 @@ func segmentCost(in segmentInput) (dg, dm, dc float64) {
 		if latinLen > gptSubwordBaseLen {
 			base += float64(latinLen-gptSubwordBaseLen) / gptSubwordCharStep
 		}
-		dg += base + float64(in.latinExt)*latinExtGPTWeight
-		if in.isFirst {
-			dm += base*1.04 + float64(in.latinExt)*latinExtGeminiWeight
-			dc += base*1.12 + float64(in.latinExt)*latinExtClaudeWeight
-		} else if in.isAfterCamel {
-			dm += (base+0.07)*1.04 + float64(in.latinExt)*latinExtGeminiWeight
-			dc += (base+0.25)*1.10 + float64(in.latinExt)*latinExtClaudeWeight
-		} else {
-			dm += base*1.05 + float64(in.latinExt)*latinExtGeminiWeight
-			dc += (base+0.12)*1.12 + float64(in.latinExt)*latinExtClaudeWeight
+		cost.gpt += base + float64(in.latinExt)*latinExtGPTWeight
+		switch {
+		case in.isFirst:
+			cost.gemini += base*nonFirstGeminiScale + float64(in.latinExt)*latinExtGeminiWeight
+			cost.claude += base*nonFirstClaudeScale + float64(in.latinExt)*latinExtClaudeWeight
+		case in.isAfterCamel:
+			cost.gemini += (base+camelGeminiDelta)*nonFirstGeminiScale + float64(in.latinExt)*latinExtGeminiWeight
+			cost.claude += (base+camelClaudeDelta)*camelClaudeScale + float64(in.latinExt)*latinExtClaudeWeight
+		default:
+			cost.gemini += base*subseqGeminiScale + float64(in.latinExt)*latinExtGeminiWeight
+			cost.claude += (base+subseqClaudeAdd)*nonFirstClaudeScale + float64(in.latinExt)*latinExtClaudeWeight
 		}
 	}
 	if in.otherScript > 0 {
-		dg += float64(in.otherScript) * otherScriptGPTCost
-		dm += float64(in.otherScript) * otherScriptGemCost
-		dc += float64(in.otherScript) * otherScriptClaude
+		cost.gpt += float64(in.otherScript) * otherScriptGPTCost
+		cost.gemini += float64(in.otherScript) * otherScriptGemCost
+		cost.claude += float64(in.otherScript) * otherScriptClaude
 	}
-	return dg, dm, dc
+	return cost
 }
 
-func scanWhitespaceCost(text string, idx int) (nextIdx int, dg, dm, dc float64) {
+func scanWhitespaceCost(text string, idx int) (int, tokenCost) {
 	n := len(text)
 	firstByte := text[idx]
 	start := idx
@@ -892,111 +942,117 @@ func scanWhitespaceCost(text string, idx int) (nextIdx int, dg, dm, dc float64) 
 	wsLen := idx - start
 	if newlines == 0 && wsLen == 1 && firstByte == ' ' {
 		if idx >= n {
-			return idx, 1.0, 1.0, 1.0
+			return idx, tokenCost{gpt: 1.0, gemini: 1.0, claude: 1.0}
 		}
-		if ok, _, isUnder, _, _, _ := classifyWordRune(text, idx); ok && !isUnder {
-			return idx, 0, 0, 0
+		if rc := classifyWordRune(text, idx); rc.isOK && !rc.isUnderscore {
+			return idx, tokenCost{}
 		}
 		if text[idx] >= '0' && text[idx] <= '9' {
-			return idx, 1.0, 1.0, 1.0
+			return idx, tokenCost{gpt: 1.0, gemini: 1.0, claude: 1.0}
 		}
-		return idx, 0.25, 0.55, 0.85
+		return idx, tokenCost{gpt: punctSpaceGPTCost, gemini: punctSpaceGeminiCost, claude: punctSpaceClaudeCost}
 	}
-	extraWS := wsLen - newlines
-	dg = float64(newlines/2)*1.0 + float64(newlines%2)*0.35 + float64(extraWS)/4.0
-	dm = float64(newlines)*1.0 + float64(extraWS)/2.4
-	dc = float64(newlines)*1.0 + float64(extraWS)/2.4
-	return idx, dg, dm, dc
+	extraWS := float64(wsLen - newlines)
+	return idx, tokenCost{
+		gpt:    float64(newlines/2)*newlineEvenWeight + float64(newlines%2)*newlineOddGPTWeight + extraWS/extraSpaceDivGPT,
+		gemini: float64(newlines)*newlineEvenWeight + extraWS/extraSpaceDivOther,
+		claude: float64(newlines)*newlineEvenWeight + extraWS/extraSpaceDivOther,
+	}
 }
 
-func scanIdentifierCost(text string, idx int) (nextIdx int, dg, dm, dc float64) {
-	ok, sz, isFirstUnder, isFirstUpper, isFirstLatinExt, isFirstOther := classifyWordRune(text, idx)
-	if !ok {
-		return idx, 0, 0, 0
+func scanIdentifierCost(text string, idx int) (int, tokenCost) {
+	first := classifyWordRune(text, idx)
+	if !first.isOK {
+		return idx, tokenCost{}
 	}
 	segLen, segLatinExt, segOther, letterSegs, underscores := 0, 0, 0, 0, 0
 	isAfterCamel, isPrevLower := false, false
+	var cost tokenCost
 
-	if isFirstUnder {
+	if first.isUnderscore {
 		underscores++
 	} else {
 		segLen = 1
-		if isFirstLatinExt {
+		if first.isLatinExt {
 			segLatinExt = 1
 		}
-		if isFirstOther {
+		if first.isOtherScript {
 			segOther = 1
 		}
-		isPrevLower = !isFirstUpper
+		isPrevLower = !first.isUpper
 	}
-	idx += sz
+	idx += first.size
 
 	n := len(text)
 	for idx < n {
-		okNext, nextSz, isNextUnder, isNextUpper, isNextLatinExt, isNextOther := classifyWordRune(text, idx)
-		if !okNext {
+		next := classifyWordRune(text, idx)
+		if !next.isOK {
 			break
 		}
-		if isNextUnder {
+		if next.isUnderscore {
 			if segLen > 0 {
-				g, m, c := segmentCost(segmentInput{length: segLen, latinExt: segLatinExt, otherScript: segOther, isFirst: letterSegs == 0, isAfterCamel: isAfterCamel})
-				dg, dm, dc = dg+g, dm+m, dc+c
+				segCost := segmentCost(segmentInput{length: segLen, latinExt: segLatinExt, otherScript: segOther, isFirst: letterSegs == 0, isAfterCamel: isAfterCamel})
+				cost.gpt, cost.gemini, cost.claude = cost.gpt+segCost.gpt, cost.gemini+segCost.gemini, cost.claude+segCost.claude
 				letterSegs++
 				segLen, segLatinExt, segOther = 0, 0, 0
 				isAfterCamel = false
 			}
 			underscores++
-			dg, dm, dc = dg+0.35, dm+0.70, dc+0.90
+			cost.gpt += underscoreGPTCost
+			cost.gemini += underscoreGeminiCost
+			cost.claude += underscoreClaudeCost
 			isPrevLower = false
-			idx += nextSz
+			idx += next.size
 			continue
 		}
-		if isPrevLower && isNextUpper && segLen > 0 {
-			g, m, c := segmentCost(segmentInput{length: segLen, latinExt: segLatinExt, otherScript: segOther, isFirst: letterSegs == 0, isAfterCamel: isAfterCamel})
-			dg, dm, dc = dg+g, dm+m, dc+c
+		if isPrevLower && next.isUpper && segLen > 0 {
+			segCost := segmentCost(segmentInput{length: segLen, latinExt: segLatinExt, otherScript: segOther, isFirst: letterSegs == 0, isAfterCamel: isAfterCamel})
+			cost.gpt, cost.gemini, cost.claude = cost.gpt+segCost.gpt, cost.gemini+segCost.gemini, cost.claude+segCost.claude
 			letterSegs++
 			segLen, segLatinExt, segOther = 0, 0, 0
 			isAfterCamel = true
 		}
 		segLen++
-		if isNextLatinExt {
+		if next.isLatinExt {
 			segLatinExt++
 		}
-		if isNextOther {
+		if next.isOtherScript {
 			segOther++
 		}
-		isPrevLower = !isNextUpper
-		idx += nextSz
+		isPrevLower = !next.isUpper
+		idx += next.size
 	}
 
 	if segLen > 0 {
-		g, m, c := segmentCost(segmentInput{length: segLen, latinExt: segLatinExt, otherScript: segOther, isFirst: letterSegs == 0, isAfterCamel: isAfterCamel})
-		dg, dm, dc = dg+g, dm+m, dc+c
+		segCost := segmentCost(segmentInput{length: segLen, latinExt: segLatinExt, otherScript: segOther, isFirst: letterSegs == 0, isAfterCamel: isAfterCamel})
+		cost.gpt, cost.gemini, cost.claude = cost.gpt+segCost.gpt, cost.gemini+segCost.gemini, cost.claude+segCost.claude
 		letterSegs++
 	}
 	if letterSegs == 0 && underscores > 0 {
-		dg += float64(underscores) * 0.90
-		dm += float64(underscores) * 0.95
-		dc += float64(underscores) * 1.00
-	} else if isFirstUnder && letterSegs > 0 {
-		dg, dm, dc = dg+0.45, dm+0.75, dc+0.90
+		cost.gpt += float64(underscores) * bareUnderGPTCost
+		cost.gemini += float64(underscores) * bareUnderGeminiCost
+		cost.claude += float64(underscores) * bareUnderClaudeCost
+	} else if first.isUnderscore && letterSegs > 0 {
+		cost.gpt += leadingUnderGPTCost
+		cost.gemini += leadingUnderGeminiCost
+		cost.claude += leadingUnderClaudeCost
 	}
-	return idx, dg, dm, dc
+	return idx, cost
 }
 
-func scanSymbolCost(text string, idx int) (nextIdx int, dg, dm, dc float64) {
+func scanSymbolCost(text string, idx int) (int, tokenCost) {
 	r, size := utf8.DecodeRuneInString(text[idx:])
 	if size <= 0 {
 		size = 1
 	}
 	idx += size
 	if isEmojiModifier(r) {
-		return idx, 0.5, 0.5, 0.5
+		return idx, tokenCost{gpt: symbolModCost, gemini: symbolModCost, claude: symbolModCost}
 	}
 	if r <= maxLatinExtRune {
-		return idx, 1.0, 1.0, 1.15
+		return idx, tokenCost{gpt: 1.0, gemini: 1.0, claude: nonFirstClaudeScale}
 	}
-	dg, dm, dc = 1.5, 1.4, 1.8
+	cost := tokenCost{gpt: symbolBaseGPT, gemini: symbolBaseGemini, claude: symbolBaseClaude}
 	n := len(text)
 	for idx < n {
 		nr, nsz := utf8.DecodeRuneInString(text[idx:])
@@ -1004,16 +1060,16 @@ func scanSymbolCost(text string, idx int) (nextIdx int, dg, dm, dc float64) {
 			break
 		}
 		idx += nsz
-		dg, dm, dc = dg+0.5, dm+0.5, dc+0.5
+		cost.gpt, cost.gemini, cost.claude = cost.gpt+symbolModCost, cost.gemini+symbolModCost, cost.claude+symbolModCost
 		if nr == emojiZWJ && idx < n {
 			jr, jsz := utf8.DecodeRuneInString(text[idx:])
 			if jsz > 0 && jr >= 0x80 && !unicode.IsSpace(jr) {
 				idx += jsz
-				dg, dm, dc = dg+0.5, dm+0.5, dc+0.5
+				cost.gpt, cost.gemini, cost.claude = cost.gpt+symbolModCost, cost.gemini+symbolModCost, cost.claude+symbolModCost
 			}
 		}
 	}
-	return idx, dg, dm, dc
+	return idx, cost
 }
 
 func estimateTokens(text string) tokenEstimate {
@@ -1021,14 +1077,14 @@ func estimateTokens(text string) tokenEstimate {
 		return tokenEstimate{}
 	}
 
-	var gpt, claude, gemini float64
+	var total tokenCost
 	n := len(text)
 	for i := 0; i < n; {
 		b := text[i]
 		if b == '\n' || b == '\r' || b == ' ' || b == '\t' {
-			var dg, dm, dc float64
-			i, dg, dm, dc = scanWhitespaceCost(text, i)
-			gpt, gemini, claude = gpt+dg, gemini+dm, claude+dc
+			var step tokenCost
+			i, step = scanWhitespaceCost(text, i)
+			total.gpt, total.gemini, total.claude = total.gpt+step.gpt, total.gemini+step.gemini, total.claude+step.claude
 			continue
 		}
 		// Digits: OpenAI=3/token, Gemini/Claude=1/token.
@@ -1038,21 +1094,21 @@ func estimateTokens(text string) tokenEstimate {
 				i++
 			}
 			dLen := i - start
-			gpt += float64((dLen + gptSingleDigitGap) / gptDigitChunkSize)
-			gemini += float64(dLen)
-			claude += float64(dLen)
+			total.gpt += float64((dLen + gptSingleDigitGap) / gptDigitChunkSize)
+			total.gemini += float64(dLen)
+			total.claude += float64(dLen)
 			continue
 		}
-		if ok, _, _, _, _, _ := classifyWordRune(text, i); ok {
-			var dg, dm, dc float64
-			i, dg, dm, dc = scanIdentifierCost(text, i)
-			gpt, gemini, claude = gpt+dg, gemini+dm, claude+dc
+		if rc := classifyWordRune(text, i); rc.isOK {
+			var step tokenCost
+			i, step = scanIdentifierCost(text, i)
+			total.gpt, total.gemini, total.claude = total.gpt+step.gpt, total.gemini+step.gemini, total.claude+step.claude
 			continue
 		}
 		if b >= 0x80 {
-			var dg, dm, dc float64
-			i, dg, dm, dc = scanSymbolCost(text, i)
-			gpt, gemini, claude = gpt+dg, gemini+dm, claude+dc
+			var step tokenCost
+			i, step = scanSymbolCost(text, i)
+			total.gpt, total.gemini, total.claude = total.gpt+step.gpt, total.gemini+step.gemini, total.claude+step.claude
 			continue
 		}
 
@@ -1067,18 +1123,20 @@ func estimateTokens(text string) tokenEstimate {
 		}
 		pLen := i - start
 		if pLen == 1 {
-			gpt, gemini, claude = gpt+0.85, gemini+0.95, claude+1.05
+			total.gpt += punctSingleGPT
+			total.gemini += punctSingleGemini
+			total.claude += punctSingleClaude
 		} else {
-			gpt += 0.45 + float64(pLen)*0.35
-			gemini += 0.60 + float64(pLen)*0.55
-			claude += 0.75 + float64(pLen)*0.85
+			total.gpt += punctRunBaseGPT + float64(pLen)*punctRunStepGPT
+			total.gemini += punctRunBaseGemini + float64(pLen)*punctRunStepGemini
+			total.claude += punctRunBaseClaude + float64(pLen)*punctRunStepClaude
 		}
 	}
 
 	return tokenEstimate{
-		ChatGPT: int64(gpt + 0.5),
-		Claude:  int64(claude + 0.5),
-		Gemini:  int64(gemini + 0.5),
+		ChatGPT: int64(total.gpt + 0.5),
+		Claude:  int64(total.claude + 0.5),
+		Gemini:  int64(total.gemini + 0.5),
 	}
 }
 
@@ -1229,10 +1287,7 @@ func Run(args []string) error {
 	}
 
 	if shouldCleanExports {
-		if code := cleanExportsDir(root, filepath.Dir(output)); code != 0 {
-			return cli.Exit(code, "")
-		}
-		return nil
+		return cleanExportsDir(root, filepath.Dir(output))
 	}
 
 	if shouldClean {
@@ -1246,7 +1301,7 @@ func Run(args []string) error {
 
 	exportignore, err := loadExportignore(root)
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "loading .exportignore from %s", root)
 	}
 	fmt.Printf("Scanning: %s\n", root)
 	fmt.Printf("Output:   %s\n", output)

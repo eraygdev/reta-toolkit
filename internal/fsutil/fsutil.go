@@ -9,8 +9,11 @@ import (
 )
 
 const (
-	utf8BOM          = "\xef\xbb\xbf"
+	// UTF8BOM marks UTF-8 byte order.
+	UTF8BOM          = "\xef\xbb\xbf"
 	binaryProbeLimit = 4096
+	defaultDirPerm   = 0o755
+	privateFilePerm  = 0o600
 )
 
 var gitignoreEnvRules = map[string]bool{
@@ -64,7 +67,7 @@ func IsBinaryBytes(rawBytes []byte) bool {
 
 // NormalizeText strips BOM and CRLF.
 func NormalizeText(raw string) string {
-	cleaned := strings.TrimPrefix(raw, utf8BOM)
+	cleaned := strings.TrimPrefix(raw, UTF8BOM)
 	return strings.ReplaceAll(cleaned, "\r\n", "\n")
 }
 
@@ -73,12 +76,12 @@ var testDirs = map[string]bool{
 	"testdata": true, "testutil": true, "testutils": true,
 }
 
-// IsTestDir checks if directory name represents a test directory.
+// IsTestDir checks test directory name.
 func IsTestDir(name string) bool {
 	return testDirs[strings.ToLower(name)]
 }
 
-// IsTestFilename checks if filename matches test naming conventions.
+// IsTestFilename checks test filename pattern.
 func IsTestFilename(name string) bool {
 	low := strings.ToLower(name)
 	return strings.HasPrefix(low, "test_") ||
@@ -92,7 +95,7 @@ func IsTestFilename(name string) bool {
 		low == "conftest.py"
 }
 
-// IsTestPath checks if path belongs to a test directory or is a test file.
+// IsTestPath checks test file path.
 func IsTestPath(relPosix string) bool {
 	clean := strings.Trim(filepath.ToSlash(relPosix), "/")
 	parts := strings.Split(clean, "/")
@@ -106,11 +109,11 @@ func IsTestPath(relPosix string) bool {
 
 // IsEnvGitignored checks .env ignore rule.
 func IsEnvGitignored(root string) bool {
-	data, err := os.ReadFile(filepath.Join(root, ".gitignore"))
+	gitignoreBytes, err := os.ReadFile(filepath.Join(root, ".gitignore"))
 	if err != nil {
 		return false
 	}
-	for _, raw := range strings.Split(NormalizeText(string(data)), "\n") {
+	for _, raw := range strings.Split(NormalizeText(string(gitignoreBytes)), "\n") {
 		pat := strings.TrimSpace(raw)
 		if pat == "" || strings.HasPrefix(pat, "#") {
 			continue
@@ -140,25 +143,25 @@ func ParseKeyValueFile(path string) (map[string]string, error) {
 	return values, nil
 }
 
-// WriteFileWithDir creates parent dirs and writes file.
-func WriteFileWithDir(path string, data []byte, perm os.FileMode) error {
+// WriteFileWithDir creates parent and writes.
+func WriteFileWithDir(path string, content []byte, perm os.FileMode) error {
 	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, defaultDirPerm); err != nil {
 			return fmt.Errorf("creating directory for %s: %w", path, err)
 		}
 	}
-	if err := os.WriteFile(path, data, perm); err != nil {
+	if err := os.WriteFile(path, content, perm); err != nil {
 		return fmt.Errorf("writing %s: %w", path, err)
 	}
 	return nil
 }
 
-// WritePrivateFile writes a 0600 file creating parent dirs.
-func WritePrivateFile(path string, data []byte) error {
-	if err := WriteFileWithDir(path, data, 0o600); err != nil {
+// WritePrivateFile writes owner-only file.
+func WritePrivateFile(path string, content []byte) error {
+	if err := WriteFileWithDir(path, content, privateFilePerm); err != nil {
 		return err
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
+	if err := os.Chmod(path, privateFilePerm); err != nil {
 		return fmt.Errorf("setting permissions on %s: %w", path, err)
 	}
 	return nil

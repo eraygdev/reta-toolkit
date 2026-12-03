@@ -13,11 +13,14 @@ import (
 )
 
 const (
-	cfUnicodeText       = 13
-	cfHDrop             = 15
-	gmemMoveable        = 0x0002
-	maxClipboardRetries = 5
-	clipboardRetryDelay = 20 * time.Millisecond
+	cfUnicodeText           = 13
+	cfHDrop                 = 15
+	gmemMoveable            = 0x0002
+	maxClipboardRetries     = 5
+	clipboardRetryDelay     = 20 * time.Millisecond
+	dropFilesHeaderSize     = 20
+	dropFilesWideFlagOffset = 16
+	estimatedPathBytes      = 64
 )
 
 var (
@@ -40,25 +43,26 @@ func ClipboardTool() (string, bool) {
 	return "Windows clipboard API", true
 }
 
+func openClipboardWithRetry() error {
+	var openErr error
+	for attempt := 0; attempt < maxClipboardRetries; attempt++ {
+		ret, _, callErr := procOpenClip.Call(0)
+		if ret != 0 {
+			return nil
+		}
+		openErr = callErr
+		time.Sleep(clipboardRetryDelay)
+	}
+	return fmt.Errorf("OpenClipboard failed: %w", openErr)
+}
+
 func writeClipboardBytes(format uintptr, payload []byte) error {
 	if len(payload) == 0 {
 		return fmt.Errorf("clipboard payload is empty")
 	}
 	byteLen := uintptr(len(payload))
-
-	opened := false
-	var openErr error
-	for attempt := 0; attempt < maxClipboardRetries; attempt++ {
-		ret, _, callErr := procOpenClip.Call(0)
-		if ret != 0 {
-			opened = true
-			break
-		}
-		openErr = callErr
-		time.Sleep(clipboardRetryDelay)
-	}
-	if !opened {
-		return fmt.Errorf("OpenClipboard failed: %w", openErr)
+	if err := openClipboardWithRetry(); err != nil {
+		return err
 	}
 	defer procCloseClip.Call()
 
@@ -90,19 +94,8 @@ func writeClipboardBytes(format uintptr, payload []byte) error {
 }
 
 func readSystemClipboard() (string, error) {
-	opened := false
-	var openErr error
-	for attempt := 0; attempt < maxClipboardRetries; attempt++ {
-		ret, _, callErr := procOpenClip.Call(0)
-		if ret != 0 {
-			opened = true
-			break
-		}
-		openErr = callErr
-		time.Sleep(clipboardRetryDelay)
-	}
-	if !opened {
-		return "", fmt.Errorf("OpenClipboard failed: %w", openErr)
+	if err := openClipboardWithRetry(); err != nil {
+		return "", err
 	}
 	defer procCloseClip.Call()
 
@@ -140,10 +133,10 @@ func writeSystemClipboard(text string) error {
 }
 
 func buildDropFilesPayload(absPaths []string) ([]byte, error) {
-	var hdr [20]byte
-	binary.LittleEndian.PutUint32(hdr[0:4], 20)
-	binary.LittleEndian.PutUint32(hdr[16:20], 1)
-	buf := make([]byte, 0, len(hdr)+len(absPaths)*64)
+	var hdr [dropFilesHeaderSize]byte
+	binary.LittleEndian.PutUint32(hdr[0:4], dropFilesHeaderSize)
+	binary.LittleEndian.PutUint32(hdr[dropFilesWideFlagOffset:dropFilesHeaderSize], 1)
+	buf := make([]byte, 0, len(hdr)+len(absPaths)*estimatedPathBytes)
 	buf = append(buf, hdr[:]...)
 
 	for _, p := range absPaths {

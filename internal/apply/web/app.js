@@ -2,7 +2,9 @@ var ANALYZE_DEBOUNCE_MS = 200;
 var COLLAPSE_THRESHOLD_LINES = 10;
 var COLLAPSED_HEAD_LINES = 8;
 var SELECTION_SCROLL_EDGE_PX = 28;
+var SELECTION_SCROLL_MIN_STEP_PX = 2;
 var SELECTION_SCROLL_MAX_STEP_PX = 24;
+var SELECTION_SCROLL_DIVISOR = 4;
 var WHEEL_LINE_HEIGHT_PX = 20;
 var DRAG_THRESHOLD_PX = 4;
 
@@ -36,12 +38,10 @@ var dragScrollState = {
 };
 
 function showToast(msg, variant) {
-  var el = document.getElementById("toast");
   var cls = variant;
   if (variant === true) cls = "err";
   if (!variant) cls = "ok";
-  el.textContent = msg;
-  el.className = "toast " + cls;
+  window.RetaApplyCommon.showToastElement("toast", msg, "toast " + cls);
 }
 
 var escapeHtml = window.RetaApplyCommon.escapeHtml;
@@ -812,14 +812,7 @@ function toggleApplyTier(tier) {
 }
 
 function syncTierCheckUI(btnId, isChecked) {
-  var btn = document.getElementById(btnId);
-  if (!btn) return;
-  btn.classList.toggle("checked", isChecked);
-  btn.setAttribute("aria-pressed", isChecked ? "true" : "false");
-  var mark = btn.querySelector(".tier-check-mark");
-  if (mark) {
-    mark.textContent = isChecked ? "✓" : "";
-  }
+  window.RetaApplyCommon.syncTierButton(btnId, isChecked);
 }
 
 function updateApplyButtons() {
@@ -895,11 +888,11 @@ function handleOpenClick(btn) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path: absPath, line: line }),
   })
-    .then(function (res) {
-      if (res.ok) {
-        showToast(res.message || "Opened in editor.", "ok");
+    .then(function (response) {
+      if (response.ok) {
+        showToast(response.message || "Opened in editor.", "ok");
       } else {
-        showToast(res.warning || "Could not open in editor.", "warn");
+        showToast(response.warning || "Could not open in editor.", "warn");
       }
     })
     .catch(function (err) {
@@ -1293,14 +1286,14 @@ function sendApply(selected, triggerBtn, busyLabel) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ selected: selected, scope: "web" }),
   })
-    .then(function (res) {
-      (res.applied_ids || []).forEach(function (id) {
+    .then(function (response) {
+      (response.applied_ids || []).forEach(function (id) {
         appliedMap[id] = true;
         delete checkedMap[id];
       });
-      analysisData = res.analysis;
+      analysisData = response.analysis;
       setBusy(false);
-      showToast("Applied " + res.applied_count + " change(s).", "ok");
+      showToast("Applied " + response.applied_count + " change(s).", "ok");
     })
     .catch(function (err) {
       setBusy(false);
@@ -1317,8 +1310,8 @@ function undo() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ scope: "web" }),
   })
-    .then(function (res) {
-      var undone = res.undone_ids || [];
+    .then(function (response) {
+      var undone = response.undone_ids || [];
       if (undone.length > 0) {
         undone.forEach(function (id) {
           delete appliedMap[id];
@@ -1326,10 +1319,10 @@ function undo() {
       } else {
         appliedMap = {};
       }
-      analysisData = res.analysis;
+      analysisData = response.analysis;
       setBusy(false);
       showToast(
-        "Restored " + res.restored_count + " file(s) from backup.",
+        "Restored " + response.restored_count + " file(s) from backup.",
         "ok",
       );
     })
@@ -1348,15 +1341,15 @@ function redo() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ scope: "web" }),
   })
-    .then(function (res) {
-      (res.redone_ids || []).forEach(function (id) {
+    .then(function (response) {
+      (response.redone_ids || []).forEach(function (id) {
         appliedMap[id] = true;
         delete checkedMap[id];
       });
-      analysisData = res.analysis;
+      analysisData = response.analysis;
       setBusy(false);
       showToast(
-        "Re-applied " + res.reapplied_count + " file(s) from redo history.",
+        "Re-applied " + response.reapplied_count + " file(s) from redo history.",
         "ok",
       );
     })
@@ -1495,13 +1488,19 @@ document.addEventListener("mousemove", function (e) {
     var overRight = e.clientX - (rect.right - SELECTION_SCROLL_EDGE_PX);
     speed = Math.min(
       SELECTION_SCROLL_MAX_STEP_PX,
-      Math.max(2, Math.round(overRight / 4)),
+      Math.max(
+        SELECTION_SCROLL_MIN_STEP_PX,
+        Math.round(overRight / SELECTION_SCROLL_DIVISOR),
+      ),
     );
   } else if (e.clientX < rect.left + SELECTION_SCROLL_EDGE_PX) {
     var overLeft = rect.left + SELECTION_SCROLL_EDGE_PX - e.clientX;
     speed = -Math.min(
       SELECTION_SCROLL_MAX_STEP_PX,
-      Math.max(2, Math.round(overLeft / 4)),
+      Math.max(
+        SELECTION_SCROLL_MIN_STEP_PX,
+        Math.round(overLeft / SELECTION_SCROLL_DIVISOR),
+      ),
     );
   }
 

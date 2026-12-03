@@ -95,13 +95,13 @@ func LearnEnabled() bool {
 	return readConfigValue("learn") == "on"
 }
 
-// PrintDim writes an indented dimmed message using the color capability of w.
+// PrintDim prints dimmed line.
 func PrintDim(w io.Writer, text string) {
 	c := paletteFor(w)
 	fmt.Fprintf(w, "  %s%s%s\n", c.Dim, text, c.Reset)
 }
 
-// PrintDim prints dimmed line.
+// StatusOK prints OK status.
 func StatusOK(w io.Writer, msg string) {
 	c := paletteFor(w)
 	fmt.Fprintf(w, "  %s%-5s%s %s\n", c.Green, "OK", c.Reset, msg)

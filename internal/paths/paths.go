@@ -163,6 +163,7 @@ func WindowsBinDir() string {
 	return filepath.Join(os.Getenv("LOCALAPPDATA"), AppDirName, "bin")
 }
 
+// ExpandTilde expands leading home tilde.
 func ExpandTilde(rawPath string) string {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
@@ -192,8 +193,8 @@ func ResolveAbs(rawPath string) string {
 	return abs
 }
 
-// IsWithinDir checks whether child stays inside parent.
-func IsWithinDir(parent, child string, allowEqual bool) bool {
+// IsWithinDir checks child containment.
+func IsWithinDir(parent, child string, shouldAllowEqual bool) bool {
 	if parent == "" || child == "" {
 		return false
 	}
@@ -204,12 +205,12 @@ func IsWithinDir(parent, child string, allowEqual bool) bool {
 		return false
 	}
 	if rel == "." {
-		return allowEqual
+		return shouldAllowEqual
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// ResolveExistingAncestor resolves symlinks on nearest existing ancestor.
+// ResolveExistingAncestor resolves nearest existing ancestor.
 func ResolveExistingAncestor(absPath string) (string, error) {
 	cur := absPath
 	var tail []string

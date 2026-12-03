@@ -36,13 +36,14 @@ func detectMonitorWorkAreas() ([]monitorRect, bool) {
 		return nil, false
 	}
 
+	const xrandrMatchCount = 5
 	var monitors []monitorRect
 	for _, line := range strings.Split(string(out), "\n") {
 		if !strings.Contains(line, " connected") {
 			continue
 		}
 		m := xrandrGeomRE.FindStringSubmatch(line)
-		if len(m) != 5 {
+		if len(m) != xrandrMatchCount {
 			continue
 		}
 		w, errW := strconv.Atoi(m[1])
@@ -101,7 +102,7 @@ func findOpenTerminalDirs() []string {
 	return dirs
 }
 
-func launchSafariHUD(string, int, int, bool, int, int) bool {
+func launchSafariHUD(hudWindowConfig) bool {
 	return false
 }
 
@@ -121,7 +122,7 @@ func watchClipboardEvents(ctx context.Context, onEvent func(isCopyEvent bool)) e
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			// Skip spawning xclip/xsel when no reta project terminal is open.
+			// Skip polling without open projects.
 			if len(findOpenRetaProjects()) == 0 {
 				continue
 			}

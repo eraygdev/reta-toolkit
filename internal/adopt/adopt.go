@@ -31,7 +31,24 @@ const (
 	maxTitleCaseWords     = 3
 	maxConsecutiveBlanks  = 2
 	summaryPreviewLimit   = 5
+	templateMakefilePath  = "templates/Makefile"
+	baseMatrixPlaceholder = "# === BASE_MATRIX ==="
+	includeBaseLine       = "include $(RETA_BASE)"
+	headingStartPrefix    = "# === "
+	headingEndSuffix      = " ==="
+	backupExt             = ".bak"
+	defaultFilePerm       = 0o644
 )
+
+// AdoptResult summarizes file conversion outcome.
+type AdoptResult struct {
+	Changed          bool
+	Report           Report
+	Preview          string
+	TargetPath       string
+	HasBackup        bool
+	CreatedSignature bool
+}
 
 const fallbackHeader = `# ===RETA*===
 # DO NOT EDIT THIS BLOCK — managed by reta (update with: reta init --update).
@@ -190,17 +207,17 @@ func GenerateBaseMatrix(baseMK string) string {
 }
 
 // LoadTemplateHeader builds Makefile template header.
-func LoadTemplateHeader(forAdopt, includeHI bool) string {
+func LoadTemplateHeader(isForAdopt, shouldIncludeHI bool) string {
 	matrix := GenerateBaseMatrix(reta.BaseMK)
-	wantHI := forAdopt && includeHI
+	shouldAddHI := isForAdopt && shouldIncludeHI
 
-	tplBytes, err := fs.ReadFile(reta.TemplatesFS, "templates/Makefile")
+	tplBytes, err := fs.ReadFile(reta.TemplatesFS, templateMakefilePath)
 	if err != nil {
 		base := fallbackHeader
 		if matrix != "" {
 			base = strings.Replace(base, ManagedEndMarker, strings.TrimSpace(matrix)+"\n"+ManagedEndMarker, 1)
 		}
-		if wantHI {
+		if shouldAddHI {
 			return strings.TrimRight(base, "\n") + "\n\n" + HIBlock
 		}
 		return base
@@ -211,13 +228,13 @@ func LoadTemplateHeader(forAdopt, includeHI bool) string {
 		content = strings.Replace(content, HIBlock, "", 1)
 	}
 
-	if strings.Contains(content, "# === BASE_MATRIX ===") {
-		content = strings.ReplaceAll(content, "# === BASE_MATRIX ===", strings.TrimSpace(matrix))
-	} else if matrix != "" && strings.Contains(content, "include $(RETA_BASE)") {
-		content = strings.ReplaceAll(content, "include $(RETA_BASE)", "include $(RETA_BASE)\n\n"+strings.TrimSpace(matrix))
+	if strings.Contains(content, baseMatrixPlaceholder) {
+		content = strings.ReplaceAll(content, baseMatrixPlaceholder, strings.TrimSpace(matrix))
+	} else if matrix != "" && strings.Contains(content, includeBaseLine) {
+		content = strings.ReplaceAll(content, includeBaseLine, includeBaseLine+"\n\n"+strings.TrimSpace(matrix))
 	}
 
-	if forAdopt {
+	if isForAdopt {
 		lines := strings.Split(content, "\n")
 		for i, ln := range lines {
 			if strings.TrimSpace(ln) == ManagedEndMarker {
@@ -225,7 +242,7 @@ func LoadTemplateHeader(forAdopt, includeHI bool) string {
 				break
 			}
 		}
-		if wantHI {
+		if shouldAddHI {
 			content = strings.TrimRight(content, "\n \t") + "\n\n" + HIBlock
 		}
 	}
@@ -631,12 +648,12 @@ func classifyHeading(blocks []block, idx int) (status, title string) {
 		return "normal", ""
 	}
 
-	prevIsBanner := idx > 0 && blocks[idx-1].Kind == "comment" && bannerLineRE.MatchString(strings.TrimSpace(blocks[idx-1].Lines[0]))
-	prevIsBlankOrBanner := idx == 0 || blocks[idx-1].Kind == "blank" || prevIsBanner
-	nextIsBanner := idx+1 < len(blocks) && blocks[idx+1].Kind == "comment" && bannerLineRE.MatchString(strings.TrimSpace(blocks[idx+1].Lines[0]))
+	isPrevBanner := idx > 0 && blocks[idx-1].Kind == "comment" && bannerLineRE.MatchString(strings.TrimSpace(blocks[idx-1].Lines[0]))
+	isPrevBlankOrBanner := idx == 0 || blocks[idx-1].Kind == "blank" || isPrevBanner
+	isNextBanner := idx+1 < len(blocks) && blocks[idx+1].Kind == "comment" && bannerLineRE.MatchString(strings.TrimSpace(blocks[idx+1].Lines[0]))
 
 	runeLen := utf8.RuneCountInString(text)
-	if prevIsBanner && nextIsBanner && runeLen <= maxBannerHeadingRunes {
+	if isPrevBanner && isNextBanner && runeLen <= maxBannerHeadingRunes {
 		return "heading", text
 	}
 	if runeLen > maxPlainHeadingRunes {
@@ -646,12 +663,12 @@ func classifyHeading(blocks []block, idx int) (status, title string) {
 	nxt := nextNonBlankKind(blocks, idx)
 	words := strings.Fields(text)
 	hasLetter := strings.IndexFunc(text, unicode.IsLetter) >= 0
-	looksUpper := text == strings.ToUpper(text) && hasLetter && len(words) <= maxHeadingWords && !strings.Contains(text, "=") && !strings.Contains(text, ":")
+	isAllUpper := text == strings.ToUpper(text) && hasLetter && len(words) <= maxHeadingWords && !strings.Contains(text, "=") && !strings.Contains(text, ":")
 
-	if looksUpper && prevIsBlankOrBanner && nxt == "target" {
+	if isAllUpper && isPrevBlankOrBanner && nxt == "target" {
 		return "heading", text
 	}
-	if looksUpper && prevIsBlankOrBanner {
+	if isAllUpper && isPrevBlankOrBanner {
 		return "uncertain", text
 	}
 
@@ -662,17 +679,17 @@ func classifyHeading(blocks []block, idx int) (status, title string) {
 		}
 	}
 
-	allTitleCase := len(words) >= 1 && len(words) <= maxTitleCaseWords
-	if allTitleCase {
+	isAllTitleCase := len(words) >= 1 && len(words) <= maxTitleCaseWords
+	if isAllTitleCase {
 		for _, w := range words {
 			r, _ := utf8.DecodeRuneInString(w)
 			if r == utf8.RuneError || !unicode.IsLetter(r) || !unicode.IsUpper(r) {
-				allTitleCase = false
+				isAllTitleCase = false
 				break
 			}
 		}
 	}
-	if allTitleCase && !strings.HasSuffix(text, ".") && !strings.Contains(text, "=") && !strings.Contains(text, ":") && prevIsBlankOrBanner && nxt == "target" {
+	if isAllTitleCase && !strings.HasSuffix(text, ".") && !strings.Contains(text, "=") && !strings.Contains(text, ":") && isPrevBlankOrBanner && nxt == "target" {
 		return "uncertain", text
 	}
 	return "normal", ""
@@ -874,10 +891,10 @@ func demoteEmptyHeadings(bodyLines []string, report *Report) {
 	}
 	for pos, hIdx := range boundaryIndices {
 		lnHead := bodyLines[hIdx]
-		if !strings.HasPrefix(lnHead, "# === ") || !strings.HasSuffix(lnHead, " ===") {
+		if !strings.HasPrefix(lnHead, headingStartPrefix) || !strings.HasSuffix(lnHead, headingEndSuffix) {
 			continue
 		}
-		title := strings.TrimSpace(lnHead[6 : len(lnHead)-4])
+		title := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(lnHead, headingStartPrefix), headingEndSuffix))
 		endIdx := len(bodyLines)
 		if pos+1 < len(boundaryIndices) {
 			endIdx = boundaryIndices[pos+1]
@@ -942,18 +959,14 @@ func fmtList(items []string, limit int) string {
 }
 
 // AdoptFile converts a Makefile file.
-func AdoptFile(targetPath string, opts Options) (bool, Report, error) {
-	c := ui.Colors()
-	data, err := os.ReadFile(targetPath)
+func AdoptFile(targetPath string, opts Options) (AdoptResult, error) {
+	rawBytes, err := os.ReadFile(targetPath)
 	if err != nil {
-		return false, Report{}, err
+		return AdoptResult{}, fmt.Errorf("reading %s: %w", targetPath, err)
 	}
-	original := string(data)
+	original := string(rawBytes)
 	if AlreadyUsesReta(original) {
-		if !opts.SummaryOnly {
-			ui.StatusSkip(os.Stdout, fmt.Sprintf("%s (already uses base.mk)", filepath.Base(targetPath)))
-		}
-		return false, Report{}, nil
+		return AdoptResult{Changed: false, TargetPath: targetPath}, nil
 	}
 
 	baseTargets := LoadBaseTargets(reta.BaseMK)
@@ -963,69 +976,91 @@ func AdoptFile(targetPath string, opts Options) (bool, Report, error) {
 	headerBlock := LoadTemplateHeader(true, !hasCustomHI)
 
 	converted, report := ConvertMakefile(original, baseTargets, headerBlock)
-	name := filepath.Base(targetPath)
+	result := AdoptResult{
+		Changed:    true,
+		Report:     report,
+		TargetPath: targetPath,
+	}
+	if opts.DryRun {
+		result.Preview = converted
+		return result, nil
+	}
+
+	backupPath := targetPath + backupExt
+	if !opts.NoBackup {
+		if bErr := os.WriteFile(backupPath, rawBytes, defaultFilePerm); bErr != nil {
+			return AdoptResult{}, fmt.Errorf("writing backup %s: %w", backupPath, bErr)
+		}
+		result.HasBackup = true
+	}
+	if wErr := os.WriteFile(targetPath, []byte(converted), defaultFilePerm); wErr != nil {
+		return AdoptResult{}, fmt.Errorf("writing %s: %w", targetPath, wErr)
+	}
+
+	projectDir := filepath.Dir(targetPath)
+	if !opts.SkipSignature && retasign.ReadSignatureID(projectDir) == "" {
+		if _, sigErr := retasign.WriteSignature(projectDir); sigErr != nil {
+			return AdoptResult{}, fmt.Errorf("writing %s: %w", retasign.SignFilename, sigErr)
+		}
+		result.CreatedSignature = true
+	}
+	return result, nil
+}
+
+func printAdoptResult(result AdoptResult, opts Options) {
+	palette := ui.Colors()
+	name := filepath.Base(result.TargetPath)
+	if !result.Changed {
+		if !opts.SummaryOnly {
+			ui.StatusSkip(os.Stdout, fmt.Sprintf("%s (already uses base.mk)", name))
+		}
+		return
+	}
 
 	if opts.DryRun {
-		fmt.Printf("%s--- dry run: %s ---%s\n", c.Dim, targetPath, c.Reset)
-		fmt.Print(converted)
-		fmt.Printf("%s--- end ---%s\n", c.Dim, c.Reset)
-	} else {
-		backupPath := targetPath + ".bak"
-		if !opts.NoBackup {
-			if err := os.WriteFile(backupPath, data, 0o644); err != nil {
-				return false, report, err
-			}
+		fmt.Printf("%s--- dry run: %s ---%s\n", palette.Dim, result.TargetPath, palette.Reset)
+		fmt.Print(result.Preview)
+		fmt.Printf("%s--- end ---%s\n", palette.Dim, palette.Reset)
+	} else if !opts.SummaryOnly {
+		ui.StatusOK(os.Stdout, fmt.Sprintf("converted %s", name))
+		if result.HasBackup {
+			ui.PrintDim(os.Stdout, fmt.Sprintf("backup: %s", name+backupExt))
 		}
-		if err := os.WriteFile(targetPath, []byte(converted), 0o644); err != nil {
-			return false, report, err
-		}
-		if !opts.SummaryOnly {
-			ui.StatusOK(os.Stdout, fmt.Sprintf("converted %s", name))
-			if !opts.NoBackup {
-				ui.PrintDim(os.Stdout, fmt.Sprintf("backup: %s", filepath.Base(backupPath)))
-			}
-		}
-		projectDir := filepath.Dir(targetPath)
-		if !opts.SkipSignature && retasign.ReadSignatureID(projectDir) == "" {
-			if _, sigErr := retasign.WriteSignature(projectDir); sigErr != nil {
-				return false, report, sigErr
-			}
-			if !opts.SummaryOnly {
-				ui.StatusOK(os.Stdout, fmt.Sprintf("created %s", retasign.SignFilename))
-			}
+		if result.CreatedSignature {
+			ui.StatusOK(os.Stdout, fmt.Sprintf("created %s", retasign.SignFilename))
 		}
 	}
 
 	if !opts.SummaryOnly {
 		fmt.Println("")
 	}
-	if len(report.Headings) > 0 {
-		fmt.Printf("  %sHeadings:%s          %s\n", c.Cyan, c.Reset, fmtList(report.Headings, summaryPreviewLimit))
+	rep := result.Report
+	if len(rep.Headings) > 0 {
+		fmt.Printf("  %sHeadings:%s          %s\n", palette.Cyan, palette.Reset, fmtList(rep.Headings, summaryPreviewLimit))
 	}
-	if len(report.AnnotatedTargets) > 0 {
-		fmt.Printf("  %sAdded '##': %s       %s\n", c.Cyan, c.Reset, fmtList(report.AnnotatedTargets, summaryPreviewLimit))
+	if len(rep.AnnotatedTargets) > 0 {
+		fmt.Printf("  %sAdded '##': %s       %s\n", palette.Cyan, palette.Reset, fmtList(rep.AnnotatedTargets, summaryPreviewLimit))
 	}
-	if len(report.HiddenTargets) > 0 {
-		fmt.Printf("  %sNeeds description:%s %s %s(marked with EDIT_HERE)%s\n", c.Yellow, c.Reset, fmtList(report.HiddenTargets, summaryPreviewLimit), c.Dim, c.Reset)
+	if len(rep.HiddenTargets) > 0 {
+		fmt.Printf("  %sNeeds description:%s %s %s(marked with EDIT_HERE)%s\n", palette.Yellow, palette.Reset, fmtList(rep.HiddenTargets, summaryPreviewLimit), palette.Dim, palette.Reset)
 	}
-	if len(report.CommentedTargets) > 0 {
-		fmt.Printf("  %sCommented out:%s     %s %s(already in base.mk; uncomment to override)%s\n", c.Yellow, c.Reset, fmtList(report.CommentedTargets, summaryPreviewLimit), c.Dim, c.Reset)
+	if len(rep.CommentedTargets) > 0 {
+		fmt.Printf("  %sCommented out:%s     %s %s(already in base.mk; uncomment to override)%s\n", palette.Yellow, palette.Reset, fmtList(rep.CommentedTargets, summaryPreviewLimit), palette.Dim, palette.Reset)
 	}
-	if len(report.EditHere) > 0 {
-		fmt.Printf("  %sReview EDIT_HERE:%s  %d item(s) marked in %s\n", c.Yellow, c.Reset, len(report.EditHere), name)
+	if len(rep.EditHere) > 0 {
+		fmt.Printf("  %sReview EDIT_HERE:%s  %d item(s) marked in %s\n", palette.Yellow, palette.Reset, len(rep.EditHere), name)
 	}
 
 	if !opts.NoHints {
 		steps := []string{"make help          Verify converted targets and headings"}
-		if len(report.EditHere) > 0 {
+		if len(rep.EditHere) > 0 {
 			steps = append(steps, fmt.Sprintf("grep EDIT_HERE %s   Review marked items", name))
 		}
-		if !opts.DryRun && !opts.NoBackup {
-			steps = append(steps, fmt.Sprintf("rm %s.bak     Remove backup once verified", name))
+		if !opts.DryRun && result.HasBackup {
+			steps = append(steps, fmt.Sprintf("rm %s%s     Remove backup once verified", name, backupExt))
 		}
 		ui.NextSteps(steps)
 	}
-	return true, report, nil
 }
 
 func printHelp() {
@@ -1044,10 +1079,10 @@ func printHelp() {
 // Run executes adopt-makefile.
 func Run(args []string) error {
 	parser := cli.NewParser()
-	var showHelp bool
+	var shouldShowHelp bool
 	var opts Options
 
-	parser.Bool(&showHelp, "help", "h")
+	parser.Bool(&shouldShowHelp, "help", "h")
 	parser.Bool(&opts.DryRun, "dry-run", "n")
 	parser.Bool(&opts.NoBackup, "no-backup", "")
 	parser.Bool(&opts.NoHints, "no-hints", "")
@@ -1057,7 +1092,7 @@ func Run(args []string) error {
 	if err != nil {
 		return err
 	}
-	if showHelp {
+	if shouldShowHelp {
 		printHelp()
 		return nil
 	}
@@ -1074,8 +1109,10 @@ func Run(args []string) error {
 		return cli.Exit(1, "%s not found.", target)
 	}
 
-	if _, _, err := AdoptFile(target, opts); err != nil {
-		return cli.Wrap(1, err, "")
+	result, adoptErr := AdoptFile(target, opts)
+	if adoptErr != nil {
+		return cli.Wrap(1, adoptErr, "adopting %s", target)
 	}
+	printAdoptResult(result, opts)
 	return nil
 }

@@ -8,7 +8,6 @@
 TESTS_RUN=0
 TESTS_PASSED=0
 TESTS_FAILED=0
-CURRENT_TEST=""
 TEST_TMP=""
 
 if [ -z "${NO_COLOR:-}" ] && { [ -t 1 ] || [ -n "${FORCE_COLOR:-}" ] || [ -n "${CLICOLOR_FORCE:-}" ]; }; then
@@ -105,8 +104,6 @@ run_test() {
     local fn="$2"
 
     TESTS_RUN=$((TESTS_RUN + 1))
-    CURRENT_TEST="$name"
-
     TEST_TMP=$(mktemp -d)
 
     local output rc

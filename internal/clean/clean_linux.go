@@ -12,9 +12,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
+
+const minSnapListFields = 6
 
 type linuxSnapshot struct {
 	rootUsedGB  float64
@@ -41,12 +44,12 @@ func sameDevice(a, b string) bool {
 }
 
 func linuxMemStats() (usedMB, freeMB, availMB, swapUsedMB int64) {
-	data, err := os.ReadFile("/proc/meminfo")
+	memBytes, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
 		return
 	}
 	vals := make(map[string]int64)
-	for _, line := range strings.Split(string(data), "\n") {
+	for _, line := range strings.Split(string(memBytes), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) >= 2 {
 			key := strings.TrimSuffix(fields[0], ":")
@@ -178,7 +181,7 @@ func cleanDisabledSnaps(hasSudo bool) {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) < 6 {
+		if len(fields) < minSnapListFields {
 			continue
 		}
 		notes := fields[len(fields)-1]
@@ -263,7 +266,10 @@ func cleanLinuxChromeCache(home string) {
 	}
 	warnCleanupErr(removeDirContents(filepath.Join(home, ".cache", "google-chrome")))
 	chromeCfg := filepath.Join(home, ".config", "google-chrome")
-	profiles, _ := filepath.Glob(filepath.Join(chromeCfg, "Profile *"))
+	profiles, globErr := filepath.Glob(filepath.Join(chromeCfg, "Profile *"))
+	if globErr != nil {
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("listing Chrome profiles: %v", globErr))
+	}
 	profiles = append([]string{filepath.Join(chromeCfg, "Default")}, profiles...)
 	for _, prof := range profiles {
 		info, err := os.Stat(prof)
@@ -296,12 +302,14 @@ func printTopMemoryProcesses() {
 	fmt.Println("")
 }
 
-func runPlatformClean() int {
+func runPlatformClean() error {
 	c := ui.Colors()
 	home, err := paths.HomeDir()
-	if err != nil || home == "" {
-		ui.StatusErr(os.Stderr, err.Error())
-		return 1
+	if err != nil {
+		return cli.Wrap(1, err, "resolving home directory")
+	}
+	if home == "" {
+		return cli.Exit(1, "home directory path is empty")
 	}
 	fmt.Println("reta clean")
 	fmt.Println("")
@@ -365,7 +373,7 @@ func runPlatformClean() int {
 	printSummaryBox(freedKB, totalKB, ramFreedMB)
 	ui.StatusOK(os.Stdout, "System cleanup completed.")
 	ui.NextSteps([]string{"reta doctor      Verify system health"})
-	return 0
+	return nil
 }
 
 func printSummaryBox(freedKB, totalKB, ramFreedMB int64) {
@@ -385,7 +393,7 @@ func printSummaryBox(freedKB, totalKB, ramFreedMB int64) {
 		}
 		pct := 0.0
 		if totalKB > 0 {
-			pct = (float64(freedKB) / float64(totalKB)) * 100
+			pct = (float64(freedKB) / float64(totalKB)) * percentMultiplier
 		}
 		fmt.Printf("    • Disk Space Freed : %s%s%s (%.2f%% of monitored partition(s))\n", c.Green, freedStr, c.Reset, pct)
 	} else {

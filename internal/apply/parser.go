@@ -9,12 +9,15 @@ import (
 )
 
 const (
-	minFenceLength       = 3
-	maxCommentProbeLines = 3
-	minPathExtLength     = 2
-	maxPathExtLength     = 12
-	maxDirectiveLineLen  = 140
-	maxHeaderTrailWords  = 3
+	minFenceLength          = 3
+	maxCommentProbeLines    = 3
+	minPathExtLength        = 2
+	maxPathExtLength        = 12
+	maxDirectiveLineLen     = 140
+	maxHeaderTrailWords     = 3
+	maxMarkdownHeadingLevel = 6
+	sectionResetLevel       = 2
+	minHorizontalRuleChars  = 3
 
 	segKindText          = "text"
 	segKindFence         = "fence"
@@ -131,6 +134,28 @@ var commentFilePrefixes = []string{
 	"dosya:", "dosya yolu:", "datei:", "fichier:", "archivo:", "arquivo:", "файл:",
 }
 
+type pendingFindSpec struct {
+	fence      fencedBlock
+	filePath   string
+	candFiles  []string
+	kind       OpKind
+	isExplicit bool
+	labelRaw   string
+}
+
+type fenceStart struct {
+	openChar  byte
+	openCount int
+	info      string
+}
+
+type diffParseInput struct {
+	body           string
+	fallbackFile   string
+	candidateFiles []string
+	startIdx       int
+}
+
 type markdownParser struct {
 	ops                     []ParsedOp
 	currentFile             string
@@ -149,9 +174,9 @@ type markdownParser struct {
 	pendingFileRaw          string
 	pendingLang             string
 	hasPendingFind          bool
-	pendingExplicit         bool
-	proseAfterFind          bool
-	proseAfterEmitted       bool
+	isPendingExplicit       bool
+	hasProseAfterFind       bool
+	hasProseAfterEmitted    bool
 	emittedFiles            map[string]bool
 }
 
@@ -200,7 +225,20 @@ func (p *markdownParser) recordOp(op ParsedOp) {
 	if op.FilePath != "" {
 		p.emittedFiles[op.FilePath] = true
 	}
-	p.proseAfterEmitted = false
+	p.hasProseAfterEmitted = false
+}
+
+func (p *markdownParser) resetSectionContext() {
+	p.flushPendingFind()
+	p.currentFile = ""
+	p.currentFiles = nil
+	p.currentFileRaw = ""
+	p.currentFileHeadingLevel = 0
+	p.pendingLabel = ""
+	p.pendingLabelRaw = ""
+	p.pendingScope = ""
+	p.hasProseAfterFind = false
+	p.hasProseAfterEmitted = false
 }
 
 func (p *markdownParser) processText(text string) {
@@ -248,57 +286,37 @@ func (p *markdownParser) processText(text string) {
 				p.pendingLabel = labelWriteFile
 				p.pendingLabelRaw = trimmed
 			}
-			if sc := extractScopeMention(rawLine, filePaths); sc != "" {
-				p.pendingScope = sc
+			if scope := extractScopeMention(rawLine, filePaths); scope != "" {
+				p.pendingScope = scope
 			}
-			p.proseAfterFind = false
-			p.proseAfterEmitted = false
+			p.hasProseAfterFind = false
+			p.hasProseAfterEmitted = false
 			continue
 		}
 		if label := classifyLabel(rawLine); label != "" {
 			p.pendingLabel = label
 			p.pendingLabelRaw = trimmed
-			p.proseAfterFind = false
-			p.proseAfterEmitted = false
+			p.hasProseAfterFind = false
+			p.hasProseAfterEmitted = false
 			continue
 		}
-		if lvl := headingLevel(trimmed); lvl > 0 {
-			shouldReset := isSectionResetLine(trimmed, p.currentFileHeadingLevel)
+		lvl := headingLevel(trimmed)
+		shouldReset := isSectionResetLine(trimmed, p.currentFileHeadingLevel)
+		if lvl > 0 {
 			p.activeHeadingLevel = lvl
-			if shouldReset {
-				p.flushPendingFind()
-				p.currentFile = ""
-				p.currentFiles = nil
-				p.currentFileRaw = ""
-				p.currentFileHeadingLevel = 0
-				p.pendingLabel = ""
-				p.pendingLabelRaw = ""
-				p.pendingScope = ""
-				p.proseAfterFind = false
-				p.proseAfterEmitted = false
-				continue
-			}
-		} else if isSectionResetLine(trimmed, p.currentFileHeadingLevel) {
-			p.flushPendingFind()
-			p.currentFile = ""
-			p.currentFiles = nil
-			p.currentFileRaw = ""
-			p.currentFileHeadingLevel = 0
-			p.pendingLabel = ""
-			p.pendingLabelRaw = ""
-			p.pendingScope = ""
-			p.proseAfterFind = false
-			p.proseAfterEmitted = false
+		}
+		if shouldReset {
+			p.resetSectionContext()
 			continue
 		}
-		if sc := extractScopeMention(rawLine, p.currentFiles); sc != "" {
-			p.pendingScope = sc
+		if scope := extractScopeMention(rawLine, p.currentFiles); scope != "" {
+			p.pendingScope = scope
 		}
 		if p.hasPendingFind {
-			p.proseAfterFind = true
+			p.hasProseAfterFind = true
 		}
 		if p.currentFile != "" && p.emittedFiles[p.currentFile] {
-			p.proseAfterEmitted = true
+			p.hasProseAfterEmitted = true
 		}
 	}
 }
@@ -384,7 +402,9 @@ func (p *markdownParser) processFence(fence fencedBlock) {
 	}
 	if strings.EqualFold(fence.Lang, langDiff) {
 		p.flushPendingFind()
-		diffOps := parseUnifiedDiff(fence.Body, filePath, candFiles, len(p.ops)+1)
+		diffOps := parseUnifiedDiff(diffParseInput{
+			body: fence.Body, fallbackFile: filePath, candidateFiles: candFiles, startIdx: len(p.ops) + 1,
+		})
 		for _, op := range diffOps {
 			if fence.FileHint == "" && !strings.Contains(op.RawMarkdown, diffOldFilePrefix) {
 				op.RawMarkdown = withFileHeaderRaw(p.currentFileRaw, op.RawMarkdown)
@@ -399,7 +419,10 @@ func (p *markdownParser) processFence(fence fencedBlock) {
 
 	switch p.pendingLabel {
 	case labelFind, labelReplaceAll, labelInsertBefore, labelInsertAfter:
-		p.setPendingFind(fence, filePath, candFiles, kindForLabel(p.pendingLabel), true, p.pendingLabelRaw)
+		p.setPendingFind(pendingFindSpec{
+			fence: fence, filePath: filePath, candFiles: candFiles,
+			kind: kindForLabel(p.pendingLabel), isExplicit: true, labelRaw: p.pendingLabelRaw,
+		})
 		p.pendingLabel = ""
 		p.pendingLabelRaw = ""
 	case labelReplace:
@@ -442,7 +465,7 @@ func (p *markdownParser) processFence(fence fencedBlock) {
 			if filePath != "" && len(candFiles) == 0 && isNonTargetFenceForFile(filePath, fence.Lang) {
 				return
 			}
-			if !p.hasPendingFind && filePath != "" && fence.Lang == "" && p.emittedFiles[filePath] && p.proseAfterEmitted {
+			if !p.hasPendingFind && filePath != "" && fence.Lang == "" && p.emittedFiles[filePath] && p.hasProseAfterEmitted {
 				return
 			}
 		}
@@ -466,23 +489,23 @@ func (p *markdownParser) resolveFenceFilePath(fence fencedBlock) (string, []stri
 		p.currentFiles = []string{filePath}
 		p.currentFileRaw = ""
 		p.currentFileHeadingLevel = 0
-		p.proseAfterEmitted = false
+		p.hasProseAfterEmitted = false
 	}
 	return filePath, nil, true
 }
 
-func (p *markdownParser) setPendingFind(fence fencedBlock, filePath string, candFiles []string, kind OpKind, isExplicit bool, labelRaw string) {
+func (p *markdownParser) setPendingFind(spec pendingFindSpec) {
 	p.flushPendingFind()
 	p.hasPendingFind = true
-	p.pendingExplicit = isExplicit
-	p.proseAfterFind = false
-	p.pendingKind = kind
-	p.pendingFind = fence.Body
-	p.pendingFindRaw = joinLabeledBlock(labelRaw, fence.Raw)
-	p.pendingFile = filePath
-	p.pendingFiles = cloneMultiCandidates(candFiles)
+	p.isPendingExplicit = spec.isExplicit
+	p.hasProseAfterFind = false
+	p.pendingKind = spec.kind
+	p.pendingFind = spec.fence.Body
+	p.pendingFindRaw = joinLabeledBlock(spec.labelRaw, spec.fence.Raw)
+	p.pendingFile = spec.filePath
+	p.pendingFiles = cloneMultiCandidates(spec.candFiles)
 	p.pendingFileRaw = p.currentFileRaw
-	p.pendingLang = fence.Lang
+	p.pendingLang = spec.fence.Lang
 }
 
 func (p *markdownParser) applyReplaceLabel(fence fencedBlock, filePath, replaceLabelRaw string) {
@@ -529,14 +552,14 @@ func (p *markdownParser) applyReplaceLabel(fence fencedBlock, filePath, replaceL
 
 func (p *markdownParser) handleUnlabeledFence(fence fencedBlock, filePath string, candFiles []string) {
 	if !p.hasPendingFind {
-		p.setPendingFind(fence, filePath, candFiles, OpReplace, false, "")
+		p.setPendingFind(pendingFindSpec{fence: fence, filePath: filePath, candFiles: candFiles, kind: OpReplace})
 		return
 	}
 	if filePath != p.pendingFile {
-		p.setPendingFind(fence, filePath, candFiles, OpReplace, false, "")
+		p.setPendingFind(pendingFindSpec{fence: fence, filePath: filePath, candFiles: candFiles, kind: OpReplace})
 		return
 	}
-	if !p.pendingExplicit && shouldRejectUnlabeledPair(p.pendingLang, fence.Lang, p.proseAfterFind) {
+	if !p.isPendingExplicit && shouldRejectUnlabeledPair(p.pendingLang, fence.Lang, p.hasProseAfterFind) {
 		p.flushPendingFind()
 		return
 	}
@@ -563,7 +586,7 @@ func (p *markdownParser) flushPendingFind() {
 		return
 	}
 	rawWithHeader := withFileHeaderRaw(p.pendingFileRaw, p.pendingFindRaw)
-	if p.pendingExplicit {
+	if p.isPendingExplicit {
 		if p.pendingKind == OpDelete {
 			p.recordOp(ParsedOp{
 				Index:          len(p.ops) + 1,
@@ -613,8 +636,8 @@ func (p *markdownParser) clearPendingFind() {
 	p.pendingFileRaw = ""
 	p.pendingFiles = nil
 	p.pendingKind = ""
-	p.pendingExplicit = false
-	p.proseAfterFind = false
+	p.isPendingExplicit = false
+	p.hasProseAfterFind = false
 }
 
 func withFileHeaderRaw(fileHeaderRaw, bodyRaw string) string {
@@ -760,7 +783,7 @@ func looksLikePath(tok string) bool {
 	if knownExtensionlessFiles[base] {
 		return true
 	}
-	// Reject bare extensions like ".go" or ".sh".
+	// Reject bare file extensions.
 	if strings.HasPrefix(base, ".") && strings.Count(base, ".") == 1 {
 		return knownDotfiles[base]
 	}
@@ -853,14 +876,14 @@ func isNonTargetFenceForFile(filePath, fenceLang string) bool {
 	return !langsCompatible(expected, normFence)
 }
 
-func shouldRejectUnlabeledPair(pendingLang, curLang string, proseBetween bool) bool {
+func shouldRejectUnlabeledPair(pendingLang, curLang string, hasProseBetween bool) bool {
 	if pendingLang != "" && curLang == "" {
 		return true
 	}
 	if pendingLang != "" && curLang != "" && !langsCompatible(pendingLang, curLang) {
 		return true
 	}
-	return proseBetween && curLang == ""
+	return hasProseBetween && curLang == ""
 }
 
 func headingLevel(trimmed string) int {
@@ -868,7 +891,7 @@ func headingLevel(trimmed string) int {
 	for level < len(trimmed) && trimmed[level] == '#' {
 		level++
 	}
-	if level >= 1 && level <= 6 && level < len(trimmed) && (trimmed[level] == ' ' || trimmed[level] == '\t') {
+	if level >= 1 && level <= maxMarkdownHeadingLevel && level < len(trimmed) && (trimmed[level] == ' ' || trimmed[level] == '\t') {
 		return level
 	}
 	return 0
@@ -876,12 +899,12 @@ func headingLevel(trimmed string) int {
 
 func isSectionResetLine(trimmed string, currentHeadingLevel int) bool {
 	if level := headingLevel(trimmed); level > 0 {
-		if level <= 2 {
+		if level <= sectionResetLevel {
 			return true
 		}
 		return currentHeadingLevel > 0 && level <= currentHeadingLevel
 	}
-	if len(trimmed) < 3 {
+	if len(trimmed) < minHorizontalRuleChars {
 		return false
 	}
 	ruleChars := 0
@@ -901,12 +924,12 @@ func isSectionResetLine(trimmed string, currentHeadingLevel int) bool {
 		}
 		ruleChars++
 	}
-	return ruleChars >= 3
+	return ruleChars >= minHorizontalRuleChars
 }
 
 func normalizeLabelText(s string) string {
 	lower := strings.ToLower(s)
-	// Strip combining dot from Turkish uppercase İ.
+	// Strip Turkish uppercase combining dot.
 	lower = strings.ReplaceAll(lower, "\u0307", "")
 	lower = strings.ReplaceAll(lower, "ı", "i")
 	return strings.Join(strings.Fields(lower), " ")
@@ -1074,7 +1097,7 @@ func resolveShortHintAgainstCandidates(hint string, candidates []string) string 
 	return hint
 }
 
-func pickPathCandidates(fragment string, allowWeak bool) []string {
+func pickPathCandidates(fragment string, shouldAllowWeak bool) []string {
 	var strong []string
 	var weak []string
 	seenStrong := make(map[string]bool)
@@ -1106,7 +1129,7 @@ func pickPathCandidates(fragment string, allowWeak bool) []string {
 		}
 		if isStrongFilePath(m[1]) {
 			addStrong(m[1])
-		} else if allowWeak && looksLikePath(m[1]) {
+		} else if shouldAllowWeak && looksLikePath(m[1]) {
 			addWeak(m[1])
 		}
 	}
@@ -1118,7 +1141,7 @@ func pickPathCandidates(fragment string, allowWeak bool) []string {
 				cleaned := cleanCandidatePath(strings.Trim(part, "*_"))
 				if isStrongFilePath(cleaned) {
 					addStrong(cleaned)
-				} else if allowWeak && looksLikePath(cleaned) {
+				} else if shouldAllowWeak && looksLikePath(cleaned) {
 					addWeak(cleaned)
 				}
 			}
@@ -1128,7 +1151,7 @@ func pickPathCandidates(fragment string, allowWeak bool) []string {
 	if len(strong) > 0 {
 		return strong
 	}
-	if allowWeak {
+	if shouldAllowWeak {
 		return weak
 	}
 	return nil
@@ -1318,7 +1341,7 @@ func tokenizeSegments(markdown string) []rawSegment {
 		trimmed := strings.TrimSpace(lines[i])
 		if openChar, openCount, info, isOpen := isFenceOpen(trimmed); isOpen {
 			flushText()
-			seg, nextIdx := collectFenceSegment(lines, i, openChar, openCount, info)
+			seg, nextIdx := collectFenceSegment(lines, i, fenceStart{openChar: openChar, openCount: openCount, info: info})
 			segments = append(segments, seg)
 			i = nextIdx
 			continue
@@ -1337,14 +1360,14 @@ func tokenizeSegments(markdown string) []rawSegment {
 	return segments
 }
 
-func collectFenceSegment(lines []string, startIdx int, openChar byte, openCount int, info string) (rawSegment, int) {
-	lang, fileHint := parseFenceInfo(info)
+func collectFenceSegment(lines []string, startIdx int, hdr fenceStart) (rawSegment, int) {
+	lang, fileHint := parseFenceInfo(hdr.info)
 	var bodyLines []string
-	closed := false
+	isClosed := false
 	idx := startIdx + 1
 	for idx < len(lines) {
-		if isFenceClose(strings.TrimSpace(lines[idx]), openChar, openCount) {
-			closed = true
+		if isFenceClose(strings.TrimSpace(lines[idx]), hdr.openChar, hdr.openCount) {
+			isClosed = true
 			idx++
 			break
 		}
@@ -1353,7 +1376,7 @@ func collectFenceSegment(lines []string, startIdx int, openChar byte, openCount 
 	}
 	body := strings.Join(bodyLines, "\n")
 	rawBlock := strings.Join(lines[startIdx:idx], "\n")
-	if closed {
+	if isClosed {
 		if srPairs, srFileHint, isSR := parseSearchReplaceBlocks(body); isSR {
 			if fileHint == "" {
 				fileHint = srFileHint
@@ -1374,7 +1397,7 @@ func collectFenceSegment(lines []string, startIdx int, openChar byte, openCount 
 			FileHint: fileHint,
 			Body:     body,
 			Raw:      rawBlock,
-			Unclosed: !closed,
+			Unclosed: !isClosed,
 		},
 	}, idx
 }
@@ -1477,16 +1500,16 @@ func parseDiffHeaderPath(raw string) string {
 	return cleanCandidatePath(trimmed)
 }
 
-func parseUnifiedDiff(body, fallbackFile string, candidateFiles []string, startIdx int) []ParsedOp {
+func parseUnifiedDiff(in diffParseInput) []ParsedOp {
 	var ops []ParsedOp
-	lines := strings.Split(body, "\n")
-	currentFile := fallbackFile
-	activeCandidates := cloneMultiCandidates(candidateFiles)
+	lines := strings.Split(in.body, "\n")
+	currentFile := in.fallbackFile
+	activeCandidates := cloneMultiCandidates(in.candidateFiles)
 	oldPath := ""
 	newPath := ""
 	oldHeaderLine := ""
 	newHeaderLine := ""
-	opIndex := startIdx
+	opIndex := in.startIdx
 
 	for i := 0; i < len(lines); {
 		line := lines[i]

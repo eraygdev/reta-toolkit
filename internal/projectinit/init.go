@@ -244,7 +244,7 @@ func runUpdate(opts updateOptions) error {
 
 	mkUpdated, hasBackup, err := updateProjectMakefile(opts)
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "updating Makefile")
 	}
 
 	curVer := retasign.CurrentTemplateVersion()
@@ -272,12 +272,12 @@ func runUpdate(opts updateOptions) error {
 
 	exportIgnoreUpdated, err := updateExportIgnore(opts)
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "updating .exportignore")
 	}
 
 	agentsUpdated, err := updateAgentsFile(opts)
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "updating agents file")
 	}
 
 	if !opts.dryRun {
@@ -323,11 +323,11 @@ func initExistingMakefile(dst string, shouldConvert, isTTY bool) (converted bool
 		ui.StatusSkip(os.Stdout, "Makefile (exists)")
 		return false, nil
 	}
-	did, _, adoptErr := adopt.AdoptFile(dst, adopt.Options{SummaryOnly: true, NoHints: true, SkipSignature: true})
+	adoptRes, adoptErr := adopt.AdoptFile(dst, adopt.Options{SummaryOnly: true, NoHints: true, SkipSignature: true})
 	if adoptErr != nil {
 		return false, cli.Wrap(1, adoptErr, "converting Makefile")
 	}
-	if !did {
+	if !adoptRes.Changed {
 		return false, nil
 	}
 	ui.StatusOK(os.Stdout, "converted Makefile (backup: Makefile.bak)")

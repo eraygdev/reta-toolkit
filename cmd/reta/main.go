@@ -155,8 +155,19 @@ var commands = []command{
 	},
 }
 
+const (
+	internalEnvVar     = "RETA_INTERNAL"
+	internalEnvEnabled = "1"
+)
+
 func runTemplateCheck(args []string) error {
-	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
+	parser := cli.NewParser()
+	var shouldShowHelp bool
+	parser.Bool(&shouldShowHelp, "help", "h")
+	if _, err := parser.Parse(args); err != nil {
+		return err
+	}
+	if shouldShowHelp {
 		fmt.Println("Usage: reta template-check")
 		fmt.Println("")
 		fmt.Println("Print a notice to stderr if the current directory's .retasign template version is outdated.")
@@ -172,7 +183,7 @@ func shouldWarnOutdatedTemplate(cmdName string, args []string) bool {
 		return false
 	}
 	for _, arg := range args {
-		if arg == "--help" || arg == "-h" || arg == "--watch-worker" || arg == "--watch-ensure" {
+		if arg == "--help" || arg == "-h" || arg == apply.FlagWatchWorker || arg == apply.FlagWatchEnsure {
 			return false
 		}
 	}
@@ -181,26 +192,33 @@ func shouldWarnOutdatedTemplate(cmdName string, args []string) bool {
 
 func handleConfigHUDChange(val string) {
 	switch val {
-	case "on":
-		pid, started, err := apply.StartBackgroundWatch(true)
+	case config.SettingOn:
+		pid, isStarted, err := apply.StartBackgroundWatch(true)
 		if err != nil {
 			ui.StatusWarn(os.Stderr, fmt.Sprintf("could not start background HUD watcher: %v", err))
 			return
 		}
-		if started {
+		if isStarted {
 			ui.StatusOK(os.Stdout, fmt.Sprintf("Clipboard HUD watcher started in background (PID %d)", pid))
 		} else {
 			ui.StatusOK(os.Stdout, fmt.Sprintf("Clipboard HUD watcher is running (PID %d)", pid))
 		}
-	case "off":
-		stopped, pid, err := apply.StopBackgroundWatch()
+	case config.SettingOff:
+		isStopped, pid, err := apply.StopBackgroundWatch()
 		if err != nil {
 			ui.StatusWarn(os.Stderr, fmt.Sprintf("could not stop HUD watcher: %v", err))
 			return
 		}
-		if stopped {
+		if isStopped {
 			ui.StatusOK(os.Stdout, fmt.Sprintf("Stopped clipboard HUD watcher (PID %d)", pid))
 		}
+	}
+}
+
+func requireInternalEnv(msg string) {
+	if os.Getenv(internalEnvVar) != internalEnvEnabled {
+		ui.PrintError(os.Stderr, msg)
+		os.Exit(1)
 	}
 }
 
@@ -314,28 +332,16 @@ func main() {
 
 	switch cmdName {
 	case "export", "export-context":
-		if os.Getenv("RETA_INTERNAL") != "1" {
-			ui.PrintError(os.Stderr, "'reta export' cannot be run directly. Use 'make export' in a reta project instead.")
-			os.Exit(1)
-		}
+		requireInternalEnv("'reta export' cannot be run directly. Use 'make export' in a reta project instead.")
 		handleExit(exporter.Run(rest))
 	case "check-secrets":
-		if os.Getenv("RETA_INTERNAL") != "1" {
-			ui.PrintError(os.Stderr, "'reta check-secrets' cannot be run directly. Use 'make check-secrets' (or 'reta hook install') instead.")
-			os.Exit(1)
-		}
+		requireInternalEnv("'reta check-secrets' cannot be run directly. Use 'make check-secrets' (or 'reta hook install') instead.")
 		handleExit(secrets.Run(rest))
 	case "hint":
-		if os.Getenv("RETA_INTERNAL") != "1" {
-			ui.PrintError(os.Stderr, "'reta hint' is an internal command managed by Makefile.")
-			os.Exit(1)
-		}
+		requireInternalEnv("'reta hint' is an internal command managed by Makefile.")
 		handleExit(hint.Run(rest))
 	case "template-check":
-		if os.Getenv("RETA_INTERNAL") != "1" {
-			ui.PrintError(os.Stderr, "'reta template-check' is an internal command managed by Makefile.")
-			os.Exit(1)
-		}
+		requireInternalEnv("'reta template-check' is an internal command managed by Makefile.")
 		handleExit(runTemplateCheck(rest))
 	}
 
@@ -349,7 +355,7 @@ func main() {
 			if len(rest) >= 2 && rest[0] == "hud" {
 				handleConfigHUDChange(rest[1])
 			} else if len(rest) == 1 && rest[0] == "--reset" {
-				handleConfigHUDChange("off")
+				handleConfigHUDChange(config.SettingOff)
 			}
 		}
 		handleExit(err)

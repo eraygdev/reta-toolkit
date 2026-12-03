@@ -21,11 +21,11 @@ import (
 )
 
 const (
-	// ScopeWeb isolates Web UI undo/redo history.
+	// ScopeWeb isolates Web UI undo.
 	ScopeWeb = "web"
-	// ScopeHUD isolates HUD undo/redo history.
+	// ScopeHUD isolates HUD undo.
 	ScopeHUD = "hud"
-	// ScopeGlobal tracks global CLI undo/redo history.
+	// ScopeGlobal tracks CLI undo history.
 	ScopeGlobal = "global"
 
 	undoSubDir             = "undo"
@@ -37,13 +37,52 @@ const (
 	maxUndoSteps           = 20
 	tokenByteLength        = 16
 	stepTokenBytes         = 4
-	utf8BOM                = "\xef\xbb\xbf"
 	minShrinkWarnBytes     = 500
 	maxWorkspaceScanFiles  = 5000
 	maxBasenameSuggestions = 3
 	maxPathlessProbeBytes  = 512 * 1024
 	minPathlessTokens      = 5
+	defaultFilePerm        = 0o644
+	defaultDirPerm         = 0o755
 )
+
+// ApplyRequest configures scoped edit application.
+type ApplyRequest struct {
+	Root        string
+	RawOps      []ParsedOp
+	SelectedIDs map[string]int
+	Scope       string
+}
+
+type matchOutcomeSpec struct {
+	op                ParsedOp
+	candidates        []MatchCandidate
+	bestScore         int
+	method            MatchMethod
+	reason            string
+	shouldForceYellow bool
+}
+
+type patchAnalysisInput struct {
+	op       ParsedOp
+	target   resolvedTarget
+	analyzed *AnalyzedOp
+}
+
+type stepRecordInput struct {
+	scope      string
+	root       string
+	stepID     string
+	appliedIDs []string
+	snapshots  []*undoFileSnapshot
+}
+
+type restoreStepInput struct {
+	stepDir    string
+	targetRoot string
+	files      []undoFileRecord
+	isUndo     bool
+}
 
 var indexSkipDirs = map[string]bool{
 	".git": true, "node_modules": true, "vendor": true, ".venv": true,
@@ -106,10 +145,12 @@ func GenerateSessionToken() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func generateStepID() string {
+func generateStepID() (string, error) {
 	b := make([]byte, stepTokenBytes)
-	_, _ = rand.Read(b)
-	return fmt.Sprintf("%d-%s", time.Now().UnixNano(), hex.EncodeToString(b))
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generating undo step id: %w", err)
+	}
+	return fmt.Sprintf("%d-%s", time.Now().UnixNano(), hex.EncodeToString(b)), nil
 }
 
 func normalizeScope(scope string) string {
@@ -167,14 +208,23 @@ func scopeDirPath(scope string) (string, error) {
 	return filepath.Join(cacheDir, undoSubDir, normalizeScope(scope)), nil
 }
 
-func loadScopeIndex(scopeDir string) undoScopeIndex {
+func loadScopeIndex(scopeDir string) (undoScopeIndex, error) {
 	var idx undoScopeIndex
-	raw, err := os.ReadFile(filepath.Join(scopeDir, undoStateFile))
+	statePath := filepath.Join(scopeDir, undoStateFile)
+	rawBytes, err := os.ReadFile(statePath)
 	if err != nil {
-		return idx
+		if os.IsNotExist(err) {
+			return idx, nil
+		}
+		return idx, fmt.Errorf("reading %s: %w", statePath, err)
 	}
-	_ = json.Unmarshal(raw, &idx)
-	return idx
+	if len(bytes.TrimSpace(rawBytes)) == 0 {
+		return idx, nil
+	}
+	if err := json.Unmarshal(rawBytes, &idx); err != nil {
+		return idx, fmt.Errorf("parsing %s: %w", statePath, err)
+	}
+	return idx, nil
 }
 
 func saveScopeIndex(scopeDir string, idx undoScopeIndex) error {
@@ -185,7 +235,7 @@ func saveScopeIndex(scopeDir string, idx undoScopeIndex) error {
 	return fsutil.WritePrivateFile(filepath.Join(scopeDir, undoStateFile), encoded)
 }
 
-// ClearScopeHistory removes undo/redo history for a scope.
+// ClearScopeHistory deletes scope history.
 func ClearScopeHistory(scope string) error {
 	scopeDir, err := scopeDirPath(scope)
 	if err != nil {
@@ -202,11 +252,14 @@ func scopeUndoRedoFlags(scope string) (hasUndo, hasRedo bool) {
 	if err != nil {
 		return false, false
 	}
-	idx := loadScopeIndex(scopeDir)
+	idx, loadErr := loadScopeIndex(scopeDir)
+	if loadErr != nil {
+		return false, false
+	}
 	return len(idx.Undo) > 0, len(idx.Redo) > 0
 }
 
-// AnalyzeWorkspace analyzes parsed edits using global undo state.
+// AnalyzeWorkspace inspects edits globally.
 func AnalyzeWorkspace(root string, rawOps []ParsedOp) (AnalyzeResult, error) {
 	return AnalyzeWorkspaceForScope(root, rawOps, ScopeGlobal)
 }
@@ -250,60 +303,67 @@ func newWorkspaceTracker(root string) *workspaceTracker {
 	}
 }
 
-func (wt *workspaceTracker) ensureIndex() *workspaceIndex {
+func (wt *workspaceTracker) ensureIndex() (*workspaceIndex, error) {
 	if wt.index == nil {
-		wt.index = buildWorkspaceIndex(wt.root)
+		idx, err := buildWorkspaceIndex(wt.root)
+		if err != nil {
+			return nil, err
+		}
+		wt.index = idx
 	}
-	return wt.index
+	return wt.index, nil
 }
 
-func (wt *workspaceTracker) loadDisk(abs string) (diskFileState, error) {
-	if st, ok := wt.diskFiles[abs]; ok {
-		return st, nil
+func (wt *workspaceTracker) loadDisk(absPath string) (diskFileState, error) {
+	if fileState, ok := wt.diskFiles[absPath]; ok {
+		return fileState, nil
 	}
-	raw, err := os.ReadFile(abs)
+	rawBytes, err := os.ReadFile(absPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			st := diskFileState{Exists: false}
-			wt.diskFiles[abs] = st
-			if _, exists := wt.virtualFiles[abs]; !exists {
-				wt.virtualFiles[abs] = st
+			fileState := diskFileState{Exists: false}
+			wt.diskFiles[absPath] = fileState
+			if _, exists := wt.virtualFiles[absPath]; !exists {
+				wt.virtualFiles[absPath] = fileState
 			}
-			return st, nil
+			return fileState, nil
 		}
-		return diskFileState{}, err
+		return diskFileState{}, fmt.Errorf("reading %s: %w", absPath, err)
 	}
-	st := diskFileState{Text: fsutil.NormalizeText(string(raw)), Exists: true}
-	wt.diskFiles[abs] = st
-	if _, exists := wt.virtualFiles[abs]; !exists {
-		wt.virtualFiles[abs] = st
+	fileState := diskFileState{Text: fsutil.NormalizeText(string(rawBytes)), Exists: true}
+	wt.diskFiles[absPath] = fileState
+	if _, exists := wt.virtualFiles[absPath]; !exists {
+		wt.virtualFiles[absPath] = fileState
 	}
-	return st, nil
+	return fileState, nil
 }
 
-func (wt *workspaceTracker) currentVirtual(abs string) (diskFileState, error) {
-	if st, ok := wt.virtualFiles[abs]; ok {
-		return st, nil
+func (wt *workspaceTracker) currentVirtual(absPath string) (diskFileState, error) {
+	if fileState, ok := wt.virtualFiles[absPath]; ok {
+		return fileState, nil
 	}
-	return wt.loadDisk(abs)
+	return wt.loadDisk(absPath)
 }
 
-func (wt *workspaceTracker) resolveSinglePath(rawPath string, allowBasename bool) (resolvedTarget, error) {
+func (wt *workspaceTracker) resolveSinglePath(rawPath string, shouldAllowBasename bool) (resolvedTarget, error) {
 	absPath, relPath, err := resolveSafeProjectPath(wt.root, rawPath)
 	if err != nil {
 		return resolvedTarget{}, err
 	}
 	diskState, readErr := wt.loadDisk(absPath)
 	if readErr != nil {
-		return resolvedTarget{}, fmt.Errorf("Reading file: %w", readErr)
+		return resolvedTarget{}, readErr
 	}
 	target := resolvedTarget{
 		absPath:   absPath,
 		relPath:   relPath,
 		diskState: diskState,
 	}
-	if !diskState.Exists && allowBasename && !strings.Contains(relPath, "/") {
-		idx := wt.ensureIndex()
+	if !diskState.Exists && shouldAllowBasename && !strings.Contains(relPath, "/") {
+		idx, idxErr := wt.ensureIndex()
+		if idxErr != nil {
+			return resolvedTarget{}, idxErr
+		}
 		matches := idx.byBasename[filepath.Base(relPath)]
 		if len(matches) == 1 {
 			candAbs, candRel, candErr := resolveSafeProjectPath(wt.root, matches[0])
@@ -367,8 +427,8 @@ func (wt *workspaceTracker) resolveMultiCandidateTarget(op ParsedOp, primary res
 			}
 			candTarget = t
 		}
-		vState, _ := wt.currentVirtual(candTarget.absPath)
-		if !candTarget.diskState.Exists && !vState.Exists {
+		vState, vErr := wt.currentVirtual(candTarget.absPath)
+		if vErr != nil || (!candTarget.diskState.Exists && !vState.Exists) {
 			continue
 		}
 		score, method := wt.probeTargetMatches(candTarget, op)
@@ -422,7 +482,10 @@ func (wt *workspaceTracker) resolvePathlessTarget(op ParsedOp) (resolvedTarget, 
 		return resolvedTarget{}, false
 	}
 
-	idx := wt.ensureIndex()
+	idx, idxErr := wt.ensureIndex()
+	if idxErr != nil {
+		return resolvedTarget{}, false
+	}
 	var preferred, fallback []string
 	lang := strings.ToLower(strings.TrimSpace(op.Language))
 	hasLangFilter := lang != "" && lang != langPlaintext
@@ -457,7 +520,10 @@ func (wt *workspaceTracker) resolvePathlessTarget(op ParsedOp) (resolvedTarget, 
 			}
 			cands, score, method, _ := LocateMatches(probeText, op)
 			if method == MethodAlreadyApplied || (len(cands) > 0 && score >= tokenFormatScore) {
-				diskState, _ := wt.loadDisk(absPath)
+				diskState, diskErr := wt.loadDisk(absPath)
+				if diskErr != nil {
+					continue
+				}
 				matched = append(matched, resolvedTarget{
 					absPath:          absPath,
 					relPath:          cleanRel,
@@ -583,52 +649,54 @@ func patchTextWithOp(text string, op AnalyzedOp) string {
 	return out
 }
 
-func applyMatchResults(analyzed *AnalyzedOp, op ParsedOp, cands []MatchCandidate, bestScore int, method MatchMethod, reason string, forceYellow bool) {
-	analyzed.Score = bestScore
-	analyzed.Method = method
-	analyzed.Reason = reason
-	analyzed.Candidates = cands
+func applyMatchResults(analyzed *AnalyzedOp, spec matchOutcomeSpec) {
+	analyzed.Score = spec.bestScore
+	analyzed.Method = spec.method
+	analyzed.Reason = spec.reason
+	analyzed.Candidates = spec.candidates
 
 	switch {
-	case method == MethodAlreadyApplied:
+	case spec.method == MethodAlreadyApplied:
 		analyzed.Tier = TierBlue
 		analyzed.CanApply = false
-	case len(cands) == 0:
+	case len(spec.candidates) == 0:
 		analyzed.Tier = TierRed
 		analyzed.Blocked = true
-	case len(cands) == 1:
-		if bestScore >= exactMatchScore && !forceYellow {
+	case len(spec.candidates) == 1:
+		if spec.bestScore >= exactMatchScore && !spec.shouldForceYellow {
 			analyzed.Tier = TierGreen
-		} else if bestScore >= minYellowScore || (bestScore >= exactMatchScore && forceYellow) {
+		} else if spec.bestScore >= minYellowScore || (spec.bestScore >= exactMatchScore && spec.shouldForceYellow) {
 			analyzed.Tier = TierYellow
 		} else {
 			analyzed.Tier = TierRed
 		}
 		analyzed.CanApply = true
 	default:
-		if bestScore < minYellowScore {
+		if spec.bestScore < minYellowScore {
 			analyzed.Tier = TierRed
 		} else {
 			analyzed.Tier = TierYellow
 		}
 		analyzed.CanApply = true
-		if op.Kind == OpReplaceAll {
-			analyzed.Reason = fmt.Sprintf("%d occurrences will be replaced.", len(cands))
-		} else if method == MethodFuzzy {
-			analyzed.Reason = fmt.Sprintf("%d fuzzy matches found — pick target line.", len(cands))
+		if spec.op.Kind == OpReplaceAll {
+			analyzed.Reason = fmt.Sprintf("%d occurrences will be replaced.", len(spec.candidates))
+		} else if spec.method == MethodFuzzy {
+			analyzed.Reason = fmt.Sprintf("%d fuzzy matches found — pick target line.", len(spec.candidates))
 		} else {
-			analyzed.Reason = fmt.Sprintf("%d occurrences found — pick target line.", len(cands))
+			analyzed.Reason = fmt.Sprintf("%d occurrences found — pick target line.", len(spec.candidates))
 		}
 	}
 }
 
-func analyzePatchOp(wt *workspaceTracker, op ParsedOp, target resolvedTarget, analyzed *AnalyzedOp) {
-	hasVirtual := wt.virtualModified[target.absPath]
-	vState, _ := wt.currentVirtual(target.absPath)
-	if !target.diskState.Exists && (!hasVirtual || !vState.Exists) {
-		analyzed.Tier = TierRed
-		analyzed.Blocked = true
-		analyzed.Reason = missingFileReason(target.relPath, target.ambiguousMatches)
+func analyzePatchOp(tracker *workspaceTracker, in patchAnalysisInput) {
+	hasVirtual := tracker.virtualModified[in.target.absPath]
+	vState, vErr := tracker.currentVirtual(in.target.absPath)
+	isVirtualValid := vErr == nil && vState.Exists
+
+	if !in.target.diskState.Exists && (!hasVirtual || !isVirtualValid) {
+		in.analyzed.Tier = TierRed
+		in.analyzed.Blocked = true
+		in.analyzed.Reason = missingFileReason(in.target.relPath, in.target.ambiguousMatches)
 		return
 	}
 
@@ -636,54 +704,201 @@ func analyzePatchOp(wt *workspaceTracker, op ParsedOp, target resolvedTarget, an
 	diskScore := 0
 	diskMethod := MethodNone
 	diskReason := ""
-	if target.diskState.Exists {
-		diskCands, diskScore, diskMethod, diskReason = LocateMatches(target.diskState.Text, op)
+	if in.target.diskState.Exists {
+		diskCands, diskScore, diskMethod, diskReason = LocateMatches(in.target.diskState.Text, in.op)
 	}
 
-	needVirtualFallback := hasVirtual && vState.Exists && (!target.diskState.Exists ||
+	needsVirtualFallback := hasVirtual && isVirtualValid && (!in.target.diskState.Exists ||
 		(diskMethod != MethodAlreadyApplied && (len(diskCands) == 0 || diskScore < minYellowScore)))
 
-	if needVirtualFallback {
-		vCands, vScore, vMethod, vReason := LocateMatches(vState.Text, op)
-		if vMethod == MethodAlreadyApplied || (len(vCands) > 0 && vScore >= minYellowScore) || (!target.diskState.Exists && len(vCands) > 0) {
-			authors := wt.virtualAuthors[target.absPath]
-			analyzed.DependsOn = append([]string(nil), authors...)
+	if needsVirtualFallback {
+		vCands, vScore, vMethod, vReason := LocateMatches(vState.Text, in.op)
+		if vMethod == MethodAlreadyApplied || (len(vCands) > 0 && vScore >= minYellowScore) || (!in.target.diskState.Exists && len(vCands) > 0) {
+			authors := tracker.virtualAuthors[in.target.absPath]
+			in.analyzed.DependsOn = append([]string(nil), authors...)
 			if vMethod == MethodAlreadyApplied {
-				applyMatchResults(analyzed, op, vCands, vScore, vMethod, "Already applied after earlier edit in this message.", true)
+				applyMatchResults(in.analyzed, matchOutcomeSpec{
+					op:                in.op,
+					candidates:        vCands,
+					bestScore:         vScore,
+					method:            vMethod,
+					reason:            "Already applied after earlier edit in this message.",
+					shouldForceYellow: true,
+				})
 				return
 			}
 			depLabel := strings.Join(authors, ", ")
-			analyzed.Warnings = appendUniqueWarning(analyzed.Warnings,
+			in.analyzed.Warnings = appendUniqueWarning(in.analyzed.Warnings,
 				fmt.Sprintf("Depends on earlier edit (%s) in this file; apply together or apply %s first.", depLabel, authors[0]))
-			applyMatchResults(analyzed, op, vCands, vScore, vMethod, vReason, true)
+			applyMatchResults(in.analyzed, matchOutcomeSpec{
+				op:                in.op,
+				candidates:        vCands,
+				bestScore:         vScore,
+				method:            vMethod,
+				reason:            vReason,
+				shouldForceYellow: true,
+			})
 			return
 		}
 	}
 
-	if !target.diskState.Exists {
-		analyzed.Tier = TierRed
-		analyzed.Blocked = true
-		analyzed.Reason = missingFileReason(target.relPath, target.ambiguousMatches)
+	if !in.target.diskState.Exists {
+		in.analyzed.Tier = TierRed
+		in.analyzed.Blocked = true
+		in.analyzed.Reason = missingFileReason(in.target.relPath, in.target.ambiguousMatches)
 		return
 	}
 
-	forceYellow := target.resolvedByBasename || target.inferredPathless
-	applyMatchResults(analyzed, op, diskCands, diskScore, diskMethod, diskReason, forceYellow)
+	applyMatchResults(in.analyzed, matchOutcomeSpec{
+		op:                in.op,
+		candidates:        diskCands,
+		bestScore:         diskScore,
+		method:            diskMethod,
+		reason:            diskReason,
+		shouldForceYellow: in.target.resolvedByBasename || in.target.inferredPathless,
+	})
 
-	if hasVirtual && vState.Exists && analyzed.CanApply {
-		_, vScore, vMethod, _ := LocateMatches(vState.Text, op)
+	if hasVirtual && isVirtualValid && in.analyzed.CanApply {
+		_, vScore, vMethod, _ := LocateMatches(vState.Text, in.op)
 		if vMethod == MethodAlreadyApplied {
-			analyzed.Warnings = appendUniqueWarning(analyzed.Warnings, "Note: this change already appears in an earlier edit to this file.")
+			in.analyzed.Warnings = appendUniqueWarning(in.analyzed.Warnings, "Note: this change already appears in an earlier edit to this file.")
 		} else if vScore < diskScore && vScore < minYellowScore {
-			analyzed.Warnings = appendUniqueWarning(analyzed.Warnings, "Note: target code is changed or removed by an earlier edit in this file.")
+			in.analyzed.Warnings = appendUniqueWarning(in.analyzed.Warnings, "Note: target code is changed or removed by an earlier edit in this file.")
 		}
 	}
 }
 
-// AnalyzeWorkspaceForScope analyzes parsed edits for a specific undo/redo scope.
+func analyzeWriteFileOp(target resolvedTarget, op ParsedOp, analyzed *AnalyzedOp) {
+	fileText := target.diskState.Text
+	normReplace := fsutil.NormalizeText(op.Replace)
+	diffReplace := op.Replace
+	switch {
+	case !target.diskState.Exists:
+		analyzed.Method = MethodNewFile
+		analyzed.Tier = TierGreen
+		analyzed.Score = exactMatchScore
+		analyzed.CanApply = true
+		analyzed.Reason = "Create new file."
+	case textMatchesIgnoringSingleEOFNewline(fileText, normReplace):
+		analyzed.Method = MethodAlreadyApplied
+		analyzed.Tier = TierBlue
+		analyzed.Score = exactMatchScore
+		analyzed.CanApply = false
+		analyzed.Reason = "File already matches target content."
+		diffReplace = fileText
+	default:
+		analyzed.Method = MethodFullFile
+		analyzed.Tier = TierYellow
+		analyzed.Score = exactMatchScore
+		analyzed.CanApply = true
+		analyzed.Reason = "Overwrite entire existing file."
+		if len(fileText) >= minShrinkWarnBytes && len(normReplace) < len(fileText)/2 {
+			analyzed.Warnings = append(analyzed.Warnings,
+				fmt.Sprintf("Full-file overwrite reduces file from %d to %d bytes; verify no code was truncated.", len(fileText), len(normReplace)))
+		}
+	}
+	analyzed.Candidates = []MatchCandidate{{
+		StartByte:   0,
+		EndByte:     len(fileText),
+		StartLine:   1,
+		EndLine:     maxInt(1, strings.Count(fileText, "\n")+1),
+		Score:       exactMatchScore,
+		Method:      analyzed.Method,
+		MatchedText: fileText,
+		ReplaceText: diffReplace,
+		Diff:        BuildUnifiedDiff(fileText, diffReplace, 1),
+	}}
+}
+
+func analyzeSingleOp(tracker *workspaceTracker, index int, op ParsedOp) (AnalyzedOp, string) {
+	analyzed := AnalyzedOp{
+		ID:          fmt.Sprintf("op-%d", index+1),
+		Index:       index + 1,
+		Language:    op.Language,
+		Kind:        op.Kind,
+		Find:        op.Find,
+		Replace:     op.Replace,
+		RawMarkdown: op.RawMarkdown,
+		HasElision:  op.HasElision,
+		Warnings:    append([]string(nil), op.Warnings...),
+	}
+	if op.ParseError != "" {
+		analyzed.FilePath = op.FilePath
+		analyzed.Tier = TierRed
+		analyzed.Blocked = true
+		analyzed.Reason = op.ParseError
+		return analyzed, ""
+	}
+	if op.HasElision {
+		analyzed.FilePath = op.FilePath
+		analyzed.Tier = TierRed
+		analyzed.Blocked = true
+		analyzed.Reason = "AI code contains truncation placeholder (... existing code ...)."
+		return analyzed, ""
+	}
+
+	var target resolvedTarget
+	if strings.TrimSpace(op.FilePath) == "" {
+		inferred, ok := tracker.resolvePathlessTarget(op)
+		if !ok {
+			analyzed.FilePath = op.FilePath
+			analyzed.Tier = TierRed
+			analyzed.Blocked = true
+			if len(inferred.ambiguousMatches) > 1 {
+				limit := minInt(len(inferred.ambiguousMatches), maxBasenameSuggestions)
+				analyzed.Reason = fmt.Sprintf("No file header found; snippet matches %d files: %s.",
+					len(inferred.ambiguousMatches), strings.Join(inferred.ambiguousMatches[:limit], ", "))
+			} else {
+				analyzed.Reason = "target file path is empty"
+			}
+			return analyzed, ""
+		}
+		target = inferred
+	} else {
+		var err error
+		target, err = tracker.resolveSinglePath(op.FilePath, op.Kind != OpWriteFile)
+		if err != nil {
+			analyzed.FilePath = op.FilePath
+			analyzed.Tier = TierRed
+			analyzed.Blocked = true
+			analyzed.Reason = err.Error()
+			return analyzed, ""
+		}
+		target = tracker.resolveMultiCandidateTarget(op, target)
+	}
+
+	analyzed.FilePath = target.relPath
+	analyzed.AbsPath = target.absPath
+	analyzed.FileExists = target.diskState.Exists
+	for _, w := range target.warnings {
+		analyzed.Warnings = appendUniqueWarning(analyzed.Warnings, w)
+	}
+
+	switch op.Kind {
+	case OpDeleteFile:
+		analyzed.Method = MethodDeleteFile
+		if !target.diskState.Exists {
+			analyzed.Tier = TierRed
+			analyzed.Blocked = true
+			analyzed.Reason = missingFileReason(target.relPath, target.ambiguousMatches)
+		} else {
+			analyzed.Tier = TierYellow
+			analyzed.Score = exactMatchScore
+			analyzed.CanApply = true
+			analyzed.Reason = "File will be deleted."
+		}
+	case OpWriteFile:
+		analyzeWriteFileOp(target, op, &analyzed)
+	default:
+		analyzePatchOp(tracker, patchAnalysisInput{op: op, target: target, analyzed: &analyzed})
+	}
+	return analyzed, target.absPath
+}
+
+// AnalyzeWorkspaceForScope inspects scoped edits.
 func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (AnalyzeResult, error) {
 	hasUndo, hasRedo := scopeUndoRedoFlags(scope)
-	res := AnalyzeResult{
+	result := AnalyzeResult{
 		Root:    root,
 		Editor:  config.Editor(),
 		HasUndo: hasUndo,
@@ -691,168 +906,45 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 	}
 
 	tracker := newWorkspaceTracker(root)
-
 	for i, op := range rawOps {
-		id := fmt.Sprintf("op-%d", i+1)
-		analyzed := AnalyzedOp{
-			ID:          id,
-			Index:       i + 1,
-			Language:    op.Language,
-			Kind:        op.Kind,
-			Find:        op.Find,
-			Replace:     op.Replace,
-			RawMarkdown: op.RawMarkdown,
-			HasElision:  op.HasElision,
-			Warnings:    append([]string(nil), op.Warnings...),
+		analyzed, absPath := analyzeSingleOp(tracker, i, op)
+		if absPath != "" {
+			tracker.advanceVirtual(absPath, analyzed)
 		}
-
-		if op.ParseError != "" {
-			analyzed.FilePath = op.FilePath
-			analyzed.Tier = TierRed
-			analyzed.Blocked = true
-			analyzed.Reason = op.ParseError
-			res.Operations = append(res.Operations, analyzed)
-			continue
-		}
-
-		if op.HasElision {
-			analyzed.FilePath = op.FilePath
-			analyzed.Tier = TierRed
-			analyzed.Blocked = true
-			analyzed.Reason = "AI code contains truncation placeholder (... existing code ...)."
-			res.Operations = append(res.Operations, analyzed)
-			continue
-		}
-
-		var target resolvedTarget
-		if strings.TrimSpace(op.FilePath) == "" {
-			inferred, ok := tracker.resolvePathlessTarget(op)
-			if !ok {
-				analyzed.FilePath = op.FilePath
-				analyzed.Tier = TierRed
-				analyzed.Blocked = true
-				if len(inferred.ambiguousMatches) > 1 {
-					limit := minInt(len(inferred.ambiguousMatches), maxBasenameSuggestions)
-					analyzed.Reason = fmt.Sprintf("No file header found; snippet matches %d files: %s.",
-						len(inferred.ambiguousMatches), strings.Join(inferred.ambiguousMatches[:limit], ", "))
-				} else {
-					analyzed.Reason = "target file path is empty"
-				}
-				res.Operations = append(res.Operations, analyzed)
-				continue
-			}
-			target = inferred
-		} else {
-			var err error
-			target, err = tracker.resolveSinglePath(op.FilePath, op.Kind != OpWriteFile)
-			if err != nil {
-				analyzed.FilePath = op.FilePath
-				analyzed.Tier = TierRed
-				analyzed.Blocked = true
-				analyzed.Reason = err.Error()
-				res.Operations = append(res.Operations, analyzed)
-				continue
-			}
-			target = tracker.resolveMultiCandidateTarget(op, target)
-		}
-
-		analyzed.FilePath = target.relPath
-		analyzed.AbsPath = target.absPath
-		analyzed.FileExists = target.diskState.Exists
-		for _, w := range target.warnings {
-			analyzed.Warnings = appendUniqueWarning(analyzed.Warnings, w)
-		}
-
-		switch op.Kind {
-		case OpDeleteFile:
-			analyzed.Method = MethodDeleteFile
-			if !target.diskState.Exists {
-				analyzed.Tier = TierRed
-				analyzed.Blocked = true
-				analyzed.Reason = missingFileReason(target.relPath, target.ambiguousMatches)
-			} else {
-				analyzed.Tier = TierYellow
-				analyzed.Score = exactMatchScore
-				analyzed.CanApply = true
-				analyzed.Reason = "File will be deleted."
-			}
-
-		case OpWriteFile:
-			fileText := target.diskState.Text
-			normReplace := fsutil.NormalizeText(op.Replace)
-			diffReplace := op.Replace
-			if !target.diskState.Exists {
-				analyzed.Method = MethodNewFile
-				analyzed.Tier = TierGreen
-				analyzed.Score = exactMatchScore
-				analyzed.CanApply = true
-				analyzed.Reason = "Create new file."
-			} else if textMatchesIgnoringSingleEOFNewline(fileText, normReplace) {
-				analyzed.Method = MethodAlreadyApplied
-				analyzed.Tier = TierBlue
-				analyzed.Score = exactMatchScore
-				analyzed.CanApply = false
-				analyzed.Reason = "File already matches target content."
-				diffReplace = fileText
-			} else {
-				analyzed.Method = MethodFullFile
-				analyzed.Tier = TierYellow
-				analyzed.Score = exactMatchScore
-				analyzed.CanApply = true
-				analyzed.Reason = "Overwrite entire existing file."
-				normReplace := fsutil.NormalizeText(op.Replace)
-				if len(fileText) >= minShrinkWarnBytes && len(normReplace) < len(fileText)/2 {
-					analyzed.Warnings = append(analyzed.Warnings,
-						fmt.Sprintf("Full-file overwrite reduces file from %d to %d bytes; verify no code was truncated.", len(fileText), len(normReplace)))
-				}
-			}
-			analyzed.Candidates = []MatchCandidate{{
-				StartByte:   0,
-				EndByte:     len(fileText),
-				StartLine:   1,
-				EndLine:     maxInt(1, strings.Count(fileText, "\n")+1),
-				Score:       exactMatchScore,
-				Method:      analyzed.Method,
-				MatchedText: fileText,
-				ReplaceText: diffReplace,
-				Diff:        BuildUnifiedDiff(fileText, diffReplace, 1),
-			}}
-
-		default:
-			analyzePatchOp(tracker, op, target, &analyzed)
-		}
-
-		tracker.advanceVirtual(target.absPath, analyzed)
-		res.Operations = append(res.Operations, analyzed)
+		result.Operations = append(result.Operations, analyzed)
 	}
 
-	detectBatchOverlaps(res.Operations)
-
-	for _, op := range res.Operations {
-		res.Summary.Total++
+	detectBatchOverlaps(result.Operations)
+	for _, op := range result.Operations {
+		result.Summary.Total++
 		switch op.Tier {
 		case TierGreen:
-			res.Summary.Green++
+			result.Summary.Green++
 		case TierYellow:
-			res.Summary.Yellow++
+			result.Summary.Yellow++
 		case TierBlue:
-			res.Summary.Blue++
+			result.Summary.Blue++
 		case TierRed:
-			res.Summary.Red++
+			result.Summary.Red++
 		}
 	}
-	return res, nil
+	return result, nil
 }
 
-// ApplySelected applies confirmed edits under web and global undo scopes.
+// ApplySelected applies confirmed web edits.
 func ApplySelected(root string, rawOps []ParsedOp, selectedIDs map[string]int) (appliedIDs []string, err error) {
-	return ApplySelectedWithScope(root, rawOps, selectedIDs, ScopeWeb)
+	return ApplySelectedWithScope(ApplyRequest{
+		Root:        root,
+		RawOps:      rawOps,
+		SelectedIDs: selectedIDs,
+		Scope:       ScopeWeb,
+	})
 }
 
-// ApplySelectedWithScope applies confirmed edits and records undo history in scope and global.
-func ApplySelectedWithScope(root string, rawOps []ParsedOp, selectedIDs map[string]int, scope string) (appliedIDs []string, err error) {
-	normScope := normalizeScope(scope)
-	analysis, err := AnalyzeWorkspaceForScope(root, rawOps, normScope)
+// ApplySelectedWithScope applies scoped edits.
+func ApplySelectedWithScope(req ApplyRequest) (appliedIDs []string, err error) {
+	normScope := normalizeScope(req.Scope)
+	analysis, err := AnalyzeWorkspaceForScope(req.Root, req.RawOps, normScope)
 	if err != nil {
 		return nil, fmt.Errorf("analyzing workspace: %w", err)
 	}
@@ -861,7 +953,7 @@ func ApplySelectedWithScope(root string, rawOps []ParsedOp, selectedIDs map[stri
 	affectedPaths := make(map[string]bool)
 
 	for _, op := range analysis.Operations {
-		candIdx, isSelected := selectedIDs[op.ID]
+		candIdx, isSelected := req.SelectedIDs[op.ID]
 		if !isSelected || op.Blocked || !op.CanApply {
 			continue
 		}
@@ -898,7 +990,7 @@ func ApplySelectedWithScope(root string, rawOps []ParsedOp, selectedIDs map[stri
 		fileGroups[op.AbsPath] = append(fileGroups[op.AbsPath], op)
 	}
 
-	// Validate and compute all file mutations in memory before writing to disk.
+	// Compute mutations before disk write.
 	mutations := make([]fileMutation, 0, len(groupOrder))
 	for _, absPath := range groupOrder {
 		mut, prepErr := prepareFileMutation(absPath, fileGroups[absPath])
@@ -908,13 +1000,15 @@ func ApplySelectedWithScope(root string, rawOps []ParsedOp, selectedIDs map[stri
 		mutations = append(mutations, mut)
 	}
 
-	snapshots, err := captureBeforeSnapshots(root, affectedPaths)
+	snapshots, err := captureBeforeSnapshots(req.Root, affectedPaths)
 	if err != nil {
 		return nil, fmt.Errorf("capturing undo snapshot: %w", err)
 	}
 
 	if writeErr := commitFileMutations(mutations); writeErr != nil {
-		rollbackBeforeSnapshots(snapshots)
+		if rbErr := rollbackBeforeSnapshots(snapshots); rbErr != nil {
+			return nil, errors.Join(writeErr, fmt.Errorf("rollback failed: %w", rbErr))
+		}
 		return nil, writeErr
 	}
 	for _, mut := range mutations {
@@ -925,26 +1019,33 @@ func ApplySelectedWithScope(root string, rawOps []ParsedOp, selectedIDs map[stri
 		return appliedIDs, fmt.Errorf("capturing redo snapshot: %w", capErr)
 	}
 
-	stepID := generateStepID()
+	stepID, stepErr := generateStepID()
+	if stepErr != nil {
+		return appliedIDs, stepErr
+	}
 	if normScope != ScopeGlobal {
-		if err := recordStepInScope(normScope, root, stepID, appliedIDs, snapshots); err != nil {
+		if err := recordStepInScope(stepRecordInput{
+			scope: normScope, root: req.Root, stepID: stepID, appliedIDs: appliedIDs, snapshots: snapshots,
+		}); err != nil {
 			return appliedIDs, fmt.Errorf("saving %s undo history: %w", normScope, err)
 		}
 	}
-	if err := recordStepInScope(ScopeGlobal, root, stepID, appliedIDs, snapshots); err != nil {
+	if err := recordStepInScope(stepRecordInput{
+		scope: ScopeGlobal, root: req.Root, stepID: stepID, appliedIDs: appliedIDs, snapshots: snapshots,
+	}); err != nil {
 		return appliedIDs, fmt.Errorf("saving global undo history: %w", err)
 	}
 
 	return appliedIDs, nil
 }
 
-func buildWorkspaceIndex(root string) *workspaceIndex {
+func buildWorkspaceIndex(root string) (*workspaceIndex, error) {
 	resolvedRoot := paths.ResolveAbs(root)
 	idx := &workspaceIndex{
 		byBasename: make(map[string][]string),
 	}
 	count := 0
-	_ = filepath.WalkDir(resolvedRoot, func(p string, d fs.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(resolvedRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -974,7 +1075,10 @@ func buildWorkspaceIndex(root string) *workspaceIndex {
 		}
 		return nil
 	})
-	return idx
+	if walkErr != nil {
+		return nil, fmt.Errorf("scanning workspace %s: %w", resolvedRoot, walkErr)
+	}
+	return idx, nil
 }
 
 func missingFileReason(relPath string, ambiguous []string) string {
@@ -1042,9 +1146,9 @@ func appendUniqueWarning(warnings []string, msg string) []string {
 	return append(warnings, msg)
 }
 
-func detectFileFormatting(data []byte) (hasBOM bool, isCRLF bool) {
-	hasBOM = bytes.HasPrefix(data, []byte(utf8BOM))
-	raw := strings.TrimPrefix(string(data), utf8BOM)
+func detectFileFormatting(fileBytes []byte) (hasBOM bool, isCRLF bool) {
+	hasBOM = bytes.HasPrefix(fileBytes, []byte(fsutil.UTF8BOM))
+	raw := strings.TrimPrefix(string(fileBytes), fsutil.UTF8BOM)
 	if strings.Contains(raw, "\r\n") && !strings.Contains(strings.ReplaceAll(raw, "\r\n", ""), "\n") {
 		isCRLF = true
 	}
@@ -1057,7 +1161,7 @@ func restoreFileFormatting(content string, hasBOM, isCRLF bool) string {
 		out = strings.ReplaceAll(out, "\n", "\r\n")
 	}
 	if hasBOM {
-		out = utf8BOM + out
+		out = fsutil.UTF8BOM + out
 	}
 	return out
 }
@@ -1135,7 +1239,7 @@ func prepareSequentialFileMutation(absPath string, ops []AnalyzedOp, fileMode os
 }
 
 func prepareFileMutation(absPath string, ops []AnalyzedOp) (fileMutation, error) {
-	fileMode := os.FileMode(0o644)
+	fileMode := os.FileMode(defaultFilePerm)
 	if info, statErr := os.Stat(absPath); statErr == nil {
 		fileMode = info.Mode().Perm()
 	}
@@ -1146,12 +1250,12 @@ func prepareFileMutation(absPath string, ops []AnalyzedOp) (fileMutation, error)
 		}
 	}
 
-	data, err := os.ReadFile(absPath)
+	fileBytes, err := os.ReadFile(absPath)
 	if err != nil {
 		return fileMutation{}, err
 	}
-	hasBOM, isCRLF := detectFileFormatting(data)
-	content := fsutil.NormalizeText(string(data))
+	hasBOM, isCRLF := detectFileFormatting(fileBytes)
+	content := fsutil.NormalizeText(string(fileBytes))
 
 	type replacement struct {
 		start int
@@ -1221,39 +1325,48 @@ func commitFileMutations(mutations []fileMutation) error {
 	return nil
 }
 
-func rollbackBeforeSnapshots(snaps []*undoFileSnapshot) {
+func rollbackBeforeSnapshots(snaps []*undoFileSnapshot) error {
+	var errs []error
 	for _, snap := range snaps {
 		if !snap.BeforeExist {
-			_ = os.Remove(snap.AbsPath)
+			if rmErr := os.Remove(snap.AbsPath); rmErr != nil && !os.IsNotExist(rmErr) {
+				errs = append(errs, fmt.Errorf("removing %s: %w", snap.RelPosix, rmErr))
+			}
 			continue
 		}
 		mode := snap.BeforeMode
 		if mode == 0 {
-			mode = 0o644
+			mode = defaultFilePerm
 		}
-		_ = fsutil.WriteFileWithDir(snap.AbsPath, snap.BeforeBytes, mode)
-		_ = os.Chmod(snap.AbsPath, mode)
+		if wErr := fsutil.WriteFileWithDir(snap.AbsPath, snap.BeforeBytes, mode); wErr != nil {
+			errs = append(errs, wErr)
+			continue
+		}
+		if chErr := os.Chmod(snap.AbsPath, mode); chErr != nil {
+			errs = append(errs, fmt.Errorf("restoring permissions on %s: %w", snap.RelPosix, chErr))
+		}
 	}
+	return errors.Join(errs...)
 }
 
 func captureBeforeSnapshots(root string, affected map[string]bool) ([]*undoFileSnapshot, error) {
 	resolvedRoot := paths.ResolveAbs(root)
 	var snaps []*undoFileSnapshot
-	for abs := range affected {
-		rel, err := filepath.Rel(resolvedRoot, abs)
+	for absPath := range affected {
+		relPath, err := filepath.Rel(resolvedRoot, absPath)
 		if err != nil {
 			continue
 		}
-		relPosix := filepath.ToSlash(rel)
+		relPosix := filepath.ToSlash(relPath)
 		snap := &undoFileSnapshot{
-			AbsPath:  abs,
+			AbsPath:  absPath,
 			RelPosix: relPosix,
 		}
-		data, err := os.ReadFile(abs)
+		fileBytes, err := os.ReadFile(absPath)
 		if err == nil {
 			snap.BeforeExist = true
-			snap.BeforeBytes = data
-			if info, statErr := os.Stat(abs); statErr == nil {
+			snap.BeforeBytes = fileBytes
+			if info, statErr := os.Stat(absPath); statErr == nil {
 				snap.BeforeMode = info.Mode().Perm()
 			}
 		} else if !os.IsNotExist(err) {
@@ -1269,10 +1382,10 @@ func captureBeforeSnapshots(root string, affected map[string]bool) ([]*undoFileS
 
 func captureAfterSnapshots(snaps []*undoFileSnapshot) error {
 	for _, snap := range snaps {
-		data, err := os.ReadFile(snap.AbsPath)
+		fileBytes, err := os.ReadFile(snap.AbsPath)
 		if err == nil {
 			snap.AfterExist = true
-			snap.AfterBytes = data
+			snap.AfterBytes = fileBytes
 			if info, statErr := os.Stat(snap.AbsPath); statErr == nil {
 				snap.AfterMode = info.Mode().Perm()
 			}
@@ -1287,29 +1400,34 @@ func captureAfterSnapshots(snaps []*undoFileSnapshot) error {
 	return nil
 }
 
-func writeSnapshotFile(baseDir, relPosix string, data []byte) error {
-	return fsutil.WriteFileWithDir(filepath.Join(baseDir, filepath.FromSlash(relPosix)), data, 0o644)
+func writeSnapshotFile(baseDir, relPosix string, content []byte) error {
+	return fsutil.WriteFileWithDir(filepath.Join(baseDir, filepath.FromSlash(relPosix)), content, defaultFilePerm)
 }
 
-func recordStepInScope(scope, root, stepID string, appliedIDs []string, snaps []*undoFileSnapshot) error {
-	scopeDir, err := scopeDirPath(scope)
+func recordStepInScope(in stepRecordInput) error {
+	scopeDir, err := scopeDirPath(in.scope)
 	if err != nil {
 		return err
 	}
-	idx := loadScopeIndex(scopeDir)
+	idx, loadErr := loadScopeIndex(scopeDir)
+	if loadErr != nil {
+		return loadErr
+	}
 
 	// New apply invalidates redo branch.
 	for _, redoID := range idx.Redo {
-		_ = os.RemoveAll(filepath.Join(scopeDir, undoStepsDir, redoID))
+		if rmErr := os.RemoveAll(filepath.Join(scopeDir, undoStepsDir, redoID)); rmErr != nil {
+			return fmt.Errorf("pruning redo step %s: %w", redoID, rmErr)
+		}
 	}
 	idx.Redo = nil
 
-	stepDir := filepath.Join(scopeDir, undoStepsDir, stepID)
+	stepDir := filepath.Join(scopeDir, undoStepsDir, in.stepID)
 	beforeRoot := filepath.Join(stepDir, undoBeforeDir)
 	afterRoot := filepath.Join(stepDir, undoAfterDir)
 
-	records := make([]undoFileRecord, 0, len(snaps))
-	for _, snap := range snaps {
+	records := make([]undoFileRecord, 0, len(in.snapshots))
+	for _, snap := range in.snapshots {
 		if snap.BeforeExist {
 			if err := writeSnapshotFile(beforeRoot, snap.RelPosix, snap.BeforeBytes); err != nil {
 				return err
@@ -1330,9 +1448,9 @@ func recordStepInScope(scope, root, stepID string, appliedIDs []string, snaps []
 	}
 
 	meta := undoStepMeta{
-		ID:         stepID,
-		Root:       paths.ResolveAbs(root),
-		AppliedIDs: append([]string(nil), appliedIDs...),
+		ID:         in.stepID,
+		Root:       paths.ResolveAbs(in.root),
+		AppliedIDs: append([]string(nil), in.appliedIDs...),
 		Files:      records,
 	}
 	metaBytes, err := json.Marshal(meta)
@@ -1343,11 +1461,13 @@ func recordStepInScope(scope, root, stepID string, appliedIDs []string, snaps []
 		return err
 	}
 
-	idx.Undo = append(idx.Undo, stepID)
+	idx.Undo = append(idx.Undo, in.stepID)
 	for len(idx.Undo) > maxUndoSteps {
 		oldest := idx.Undo[0]
 		idx.Undo = idx.Undo[1:]
-		_ = os.RemoveAll(filepath.Join(scopeDir, undoStepsDir, oldest))
+		if rmErr := os.RemoveAll(filepath.Join(scopeDir, undoStepsDir, oldest)); rmErr != nil {
+			return fmt.Errorf("pruning old undo step %s: %w", oldest, rmErr)
+		}
 	}
 
 	return saveScopeIndex(scopeDir, idx)
@@ -1360,11 +1480,11 @@ func resolveRestoreRoot(metaRoot, fallbackRoot string) string {
 	return fallbackRoot
 }
 
-func restoreStepSnapshots(stepDir, targetRoot string, files []undoFileRecord, isUndo bool) (int, error) {
+func restoreStepSnapshots(in restoreStepInput) (int, error) {
 	var errs []error
 	restoredCount := 0
-	for _, rec := range files {
-		targetAbs, _, pathErr := resolveSafeProjectPath(targetRoot, rec.RelPosix)
+	for _, rec := range in.files {
+		targetAbs, _, pathErr := resolveSafeProjectPath(in.targetRoot, rec.RelPosix)
 		if pathErr != nil {
 			errs = append(errs, pathErr)
 			continue
@@ -1372,7 +1492,7 @@ func restoreStepSnapshots(stepDir, targetRoot string, files []undoFileRecord, is
 
 		shouldExist := rec.AfterExist
 		subDir := undoAfterDir
-		if isUndo {
+		if in.isUndo {
 			shouldExist = rec.BeforeExist
 			subDir = undoBeforeDir
 		}
@@ -1386,28 +1506,31 @@ func restoreStepSnapshots(stepDir, targetRoot string, files []undoFileRecord, is
 			continue
 		}
 
-		srcPath := filepath.Join(stepDir, subDir, filepath.FromSlash(rec.RelPosix))
-		data, readErr := os.ReadFile(srcPath)
+		srcPath := filepath.Join(in.stepDir, subDir, filepath.FromSlash(rec.RelPosix))
+		snapBytes, readErr := os.ReadFile(srcPath)
 		if readErr != nil {
 			errs = append(errs, fmt.Errorf("reading snapshot %s: %w", rec.RelPosix, readErr))
 			continue
 		}
-		if mkErr := os.MkdirAll(filepath.Dir(targetAbs), 0o755); mkErr != nil {
+		if mkErr := os.MkdirAll(filepath.Dir(targetAbs), defaultDirPerm); mkErr != nil {
 			errs = append(errs, fmt.Errorf("creating dir for %s: %w", rec.RelPosix, mkErr))
 			continue
 		}
 		mode := rec.AfterMode
-		if isUndo {
+		if in.isUndo {
 			mode = rec.BeforeMode
 		}
 		if mode == 0 {
-			mode = 0o644
+			mode = defaultFilePerm
 		}
-		if wErr := os.WriteFile(targetAbs, data, mode); wErr != nil {
+		if wErr := os.WriteFile(targetAbs, snapBytes, mode); wErr != nil {
 			errs = append(errs, fmt.Errorf("writing %s: %w", rec.RelPosix, wErr))
 			continue
 		}
-		_ = os.Chmod(targetAbs, mode)
+		if chErr := os.Chmod(targetAbs, mode); chErr != nil {
+			errs = append(errs, fmt.Errorf("setting permissions on %s: %w", rec.RelPosix, chErr))
+			continue
+		}
 		restoredCount++
 	}
 	if len(errs) > 0 {
@@ -1416,25 +1539,29 @@ func restoreStepSnapshots(stepDir, targetRoot string, files []undoFileRecord, is
 	return restoredCount, nil
 }
 
-func moveTopStepInScope(scope, stepID string, toRedo bool) {
+func moveTopStepInScope(scope, stepID string, shouldMoveToRedo bool) error {
 	scopeDir, err := scopeDirPath(scope)
 	if err != nil {
-		return
+		return err
 	}
-	idx := loadScopeIndex(scopeDir)
-	if toRedo {
+	idx, loadErr := loadScopeIndex(scopeDir)
+	if loadErr != nil {
+		return loadErr
+	}
+	if shouldMoveToRedo {
 		if len(idx.Undo) > 0 && idx.Undo[len(idx.Undo)-1] == stepID {
 			idx.Undo = idx.Undo[:len(idx.Undo)-1]
 			idx.Redo = append(idx.Redo, stepID)
-			_ = saveScopeIndex(scopeDir, idx)
+			return saveScopeIndex(scopeDir, idx)
 		}
-		return
+		return nil
 	}
 	if len(idx.Redo) > 0 && idx.Redo[len(idx.Redo)-1] == stepID {
 		idx.Redo = idx.Redo[:len(idx.Redo)-1]
 		idx.Undo = append(idx.Undo, stepID)
-		_ = saveScopeIndex(scopeDir, idx)
+		return saveScopeIndex(scopeDir, idx)
 	}
+	return nil
 }
 
 func transitionScopeStep(scope, fallbackRoot string, isUndo bool) (count int, stepIDs []string, err error) {
@@ -1443,7 +1570,10 @@ func transitionScopeStep(scope, fallbackRoot string, isUndo bool) (count int, st
 	if err != nil {
 		return 0, nil, err
 	}
-	idx := loadScopeIndex(scopeDir)
+	idx, loadErr := loadScopeIndex(scopeDir)
+	if loadErr != nil {
+		return 0, nil, loadErr
+	}
 
 	var targetID string
 	if isUndo {
@@ -1469,7 +1599,12 @@ func transitionScopeStep(scope, fallbackRoot string, isUndo bool) (count int, st
 	}
 
 	targetRoot := resolveRestoreRoot(meta.Root, fallbackRoot)
-	count, restoreErr := restoreStepSnapshots(stepDir, targetRoot, meta.Files, isUndo)
+	count, restoreErr := restoreStepSnapshots(restoreStepInput{
+		stepDir:    stepDir,
+		targetRoot: targetRoot,
+		files:      meta.Files,
+		isUndo:     isUndo,
+	})
 	if restoreErr != nil {
 		return count, nil, restoreErr
 	}
@@ -1486,31 +1621,35 @@ func transitionScopeStep(scope, fallbackRoot string, isUndo bool) (count int, st
 	}
 
 	if normScope == ScopeGlobal {
-		moveTopStepInScope(ScopeWeb, targetID, isUndo)
-		moveTopStepInScope(ScopeHUD, targetID, isUndo)
-	} else {
-		moveTopStepInScope(ScopeGlobal, targetID, isUndo)
+		if err := errors.Join(
+			moveTopStepInScope(ScopeWeb, targetID, isUndo),
+			moveTopStepInScope(ScopeHUD, targetID, isUndo),
+		); err != nil {
+			return count, meta.AppliedIDs, err
+		}
+	} else if err := moveTopStepInScope(ScopeGlobal, targetID, isUndo); err != nil {
+		return count, meta.AppliedIDs, err
 	}
 	return count, meta.AppliedIDs, nil
 }
 
-// UndoScope reverts latest step in the given scope.
+// UndoScope reverts latest scoped step.
 func UndoScope(scope, fallbackRoot string) (restoredCount int, undoneIDs []string, err error) {
 	return transitionScopeStep(scope, fallbackRoot, true)
 }
 
-// RedoScope reapplies latest undone step in the given scope.
+// RedoScope reapplies latest scoped step.
 func RedoScope(scope, fallbackRoot string) (reappliedCount int, redoneIDs []string, err error) {
 	return transitionScopeStep(scope, fallbackRoot, false)
 }
 
-// UndoLatest reverts latest global apply step.
+// UndoLatest reverts latest global step.
 func UndoLatest(root string) (restoredCount int, err error) {
 	count, _, err := UndoScope(ScopeGlobal, root)
 	return count, err
 }
 
-// RedoLatest reapplies latest globally undone step.
+// RedoLatest reapplies latest global step.
 func RedoLatest(root string) (reappliedCount int, err error) {
 	count, _, err := RedoScope(ScopeGlobal, root)
 	return count, err

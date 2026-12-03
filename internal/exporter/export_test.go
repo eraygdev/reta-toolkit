@@ -425,8 +425,8 @@ func TestExportCLIFlagsFenceEscapingAndCleanExports(t *testing.T) {
 		if _, err := retasign.WriteSignature(upperRoot); err != nil {
 			t.Fatal(err)
 		}
-		if code := cleanExportsDir(upperRoot, filepath.Join(upperRoot, "exports")); code != 1 {
-			t.Fatalf("expected cleanExportsDir to refuse root named Exports, got %d", code)
+		if cleanErr := cleanExportsDir(upperRoot, filepath.Join(upperRoot, "exports")); cleanErr == nil {
+			t.Fatal("expected cleanExportsDir to refuse root named Exports")
 		}
 	}
 }
@@ -478,8 +478,8 @@ func TestExporterEdgeCases(t *testing.T) {
 	}
 	testutil.FeedStdin(t, "y\n")
 	cleanOut := testutil.CaptureStdout(t, func() {
-		if code := cleanExportsDir(proj, filepath.Join(proj, "exports")); code != 0 {
-			t.Fatalf("cleanExportsDir(empty-sub) = %d, want 0", code)
+		if cleanErr := cleanExportsDir(proj, filepath.Join(proj, "exports")); cleanErr != nil {
+			t.Fatalf("cleanExportsDir(empty-sub) failed: %v", cleanErr)
 		}
 	})
 	testutil.AssertContains(t, cleanOut, "empty folder(s)")

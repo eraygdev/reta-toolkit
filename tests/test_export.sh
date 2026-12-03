@@ -122,22 +122,25 @@ EOF
     assert_not_contains "$content" "ignored.py"
 }
 
+setup_fake_xclip() {
+    mkdir -p fakebin
+    cat > fakebin/xclip <<'EOF'
+#!/usr/bin/env bash
+cat > "$CLIP_CAPTURE"
+EOF
+    chmod +x fakebin/xclip
+}
+
 test_make_export_c_generates_and_invokes_clip() {
     command -v make >/dev/null 2>&1 || return 0
     setup_fake_home
-    mkdir -p fakebin
+    setup_fake_xclip
     write_retasign
     echo "print('hello')" > app.py
     cat > Makefile <<'EOF'
 RETA_BASE := $(HOME)/.reta/lib/base.mk
 include $(RETA_BASE)
 EOF
-
-    cat > fakebin/xclip <<'EOF'
-#!/usr/bin/env bash
-cat > "$CLIP_CAPTURE"
-EOF
-    chmod +x fakebin/xclip
 
     local clip_out
     clip_out="$PWD/clip_uri.txt"
@@ -177,7 +180,7 @@ EOF
 test_make_export_code_c_exports_and_copies() {
     command -v make >/dev/null 2>&1 || return 0
     setup_fake_home
-    mkdir -p fakebin
+    setup_fake_xclip
     write_retasign
     echo "print('app')" > app.py
     echo "print('test')" > test_app.py
@@ -186,12 +189,6 @@ test_make_export_code_c_exports_and_copies() {
 RETA_BASE := $(HOME)/.reta/lib/base.mk
 include $(RETA_BASE)
 EOF
-
-    cat > fakebin/xclip <<'EOF'
-#!/usr/bin/env bash
-cat > "$CLIP_CAPTURE"
-EOF
-    chmod +x fakebin/xclip
 
     local clip_out="$PWD/clip_code_uri.txt"
     DISPLAY=":0" CLIP_CAPTURE="$clip_out" PATH="$PWD/fakebin:$PATH" HOME="$PWD/fakehome" \

@@ -98,10 +98,37 @@
     );
   }
 
+  function syncTierButton(btnId, isChecked, countId, count) {
+    var btn = document.getElementById(btnId);
+    if (btn) {
+      btn.classList.toggle("checked", isChecked);
+      btn.setAttribute("aria-pressed", isChecked ? "true" : "false");
+      var mark = btn.querySelector(".tier-check-mark");
+      if (mark) {
+        mark.textContent = isChecked ? "✓" : "";
+      }
+    }
+    if (countId) {
+      var countEl = document.getElementById(countId);
+      if (countEl) {
+        countEl.textContent = String(count);
+      }
+    }
+  }
+
+  function showToastElement(elId, msg, cls) {
+    var el = document.getElementById(elId);
+    if (!el) return;
+    el.textContent = msg;
+    el.className = cls;
+  }
+
   global.RetaApplyCommon = {
     escapeHtml: escapeHtml,
     fetchJSON: fetchJSON,
     collectTierApplyPlan: collectTierApplyPlan,
     buildForceModalHTML: buildForceModalHTML,
+    syncTierButton: syncTierButton,
+    showToastElement: showToastElement,
   };
 })(window);

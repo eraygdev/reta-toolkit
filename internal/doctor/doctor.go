@@ -59,27 +59,37 @@ func isOnPath(dir string) bool {
 	return false
 }
 
+const (
+	defaultDirPerm  = 0o755
+	defaultFilePerm = 0o644
+	defaultExecPerm = 0o755
+)
+
 // EnsureBaseMK writes embedded assets.
 func EnsureBaseMK(retaRoot string) error {
-	baseMKPath := filepath.Join(retaRoot, "lib", "base.mk")
-	testSHPath := filepath.Join(retaRoot, "lib", "test.sh")
-	checkSHPath := filepath.Join(retaRoot, "lib", "check.sh")
 	gitDir := filepath.Join(retaRoot, ".git")
 	if _, err := os.Stat(gitDir); err == nil {
 		// Keep git working copy intact.
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(baseMKPath), 0o755); err != nil {
-		return fmt.Errorf("creating %s: %w", filepath.Dir(baseMKPath), err)
+	libDir := filepath.Join(retaRoot, "lib")
+	if err := os.MkdirAll(libDir, defaultDirPerm); err != nil {
+		return fmt.Errorf("creating %s: %w", libDir, err)
 	}
-	if err := os.WriteFile(baseMKPath, []byte(reta.BaseMK), 0o644); err != nil {
-		return fmt.Errorf("writing %s: %w", baseMKPath, err)
+	assets := []struct {
+		name    string
+		content string
+		perm    os.FileMode
+	}{
+		{"base.mk", reta.BaseMK, defaultFilePerm},
+		{"test.sh", reta.TestSH, defaultExecPerm},
+		{"check.sh", reta.CheckSH, defaultExecPerm},
 	}
-	if err := os.WriteFile(testSHPath, []byte(reta.TestSH), 0o755); err != nil {
-		return fmt.Errorf("writing %s: %w", testSHPath, err)
-	}
-	if err := os.WriteFile(checkSHPath, []byte(reta.CheckSH), 0o755); err != nil {
-		return fmt.Errorf("writing %s: %w", checkSHPath, err)
+	for _, asset := range assets {
+		dst := filepath.Join(libDir, asset.name)
+		if err := os.WriteFile(dst, []byte(asset.content), asset.perm); err != nil {
+			return fmt.Errorf("writing %s: %w", dst, err)
+		}
 	}
 	return nil
 }
@@ -138,8 +148,8 @@ func checkBinaryAndPaths(dc *doctorCounter, retaRoot string) {
 
 	if fi, err := os.Lstat(retaRoot); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
-			target, _ := os.Readlink(retaRoot)
-			if _, statErr := os.Stat(retaRoot); statErr == nil {
+			target, linkErr := os.Readlink(retaRoot)
+			if _, statErr := os.Stat(retaRoot); statErr == nil && linkErr == nil {
 				dc.okMsg(fmt.Sprintf("~/.reta -> %s", target))
 			} else {
 				dc.failMsg("~/.reta symlink is broken")
@@ -209,18 +219,18 @@ func checkShellIntegration(dc *doctorCounter, home string) {
 		ui.PrintDim(os.Stdout, "zsh not installed (skipped)")
 	}
 
-	rcdConfigured := false
+	hasRCDHook := false
 	for _, rcName := range []string{".bashrc", ".zshrc"} {
 		rcPath := filepath.Join(home, rcName)
-		if data, err := os.ReadFile(rcPath); err == nil {
-			content := string(data)
+		if rcBytes, err := os.ReadFile(rcPath); err == nil {
+			content := string(rcBytes)
 			if strings.Contains(content, adopt.ManagedStartMarker) || strings.Contains(content, "reta shell-init") {
 				dc.okMsg(fmt.Sprintf("rcd hook configured in %s", rcName))
-				rcdConfigured = true
+				hasRCDHook = true
 			}
 		}
 	}
-	if !rcdConfigured {
+	if !hasRCDHook {
 		dc.warnMsg("rcd hook not configured in ~/.bashrc or ~/.zshrc")
 	}
 }
@@ -298,11 +308,11 @@ func Run(args []string) error {
 
 	home, err := paths.HomeDir()
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "resolving home directory")
 	}
 	retaRoot, err := paths.RetaRoot()
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "resolving reta root")
 	}
 
 	fmt.Println("reta doctor")

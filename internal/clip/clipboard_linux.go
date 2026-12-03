@@ -94,7 +94,7 @@ func writeSystemClipboard(text string) error {
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Stdin = strings.NewReader(text)
-	// Avoid Wait() hang on clipboard.
+	// Prevent clipboard Wait() hang.
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("running %s: %w", bin, err)
 	}
@@ -134,7 +134,7 @@ func writeSystemClipboardFiles(absPaths []string) error {
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Stdin = strings.NewReader(formatFileURIList(absPaths))
-	// Avoid Wait() hang on clipboard.
+	// Prevent clipboard Wait() hang.
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("running %s: %w", bin, err)
 	}

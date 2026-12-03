@@ -145,12 +145,12 @@ func TestRunExplicitAndBaseMKFallback(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("RETA_HINTS", "on")
 
-	tmp := testutil.ChdirTemp(t)
+	workDir := testutil.ChdirTemp(t)
 	home := testutil.SetTempHome(t)
 
-	testutil.WriteFile(t, filepath.Join(tmp, "Makefile"), "custom:\n\t@echo ok\n")
+	testutil.WriteFile(t, filepath.Join(workDir, "Makefile"), "custom:\n\t@echo ok\n")
 	testutil.WriteFile(t, filepath.Join(home, ".reta", "lib", "base.mk"), "# Next 1: git status -sb\ncheck:\n\t@echo check\n")
-	customMK := testutil.WriteFile(t, filepath.Join(tmp, "custom.mk"), "# Next 1: echo custom-step\nrun:\n\t@echo run\n")
+	customMK := testutil.WriteFile(t, filepath.Join(workDir, "custom.mk"), "# Next 1: echo custom-step\nrun:\n\t@echo run\n")
 
 	err, out := testutil.CaptureStdoutErr(t, func() error { return Run([]string{"check"}) })
 	testutil.AssertExitCode(t, err, 0)

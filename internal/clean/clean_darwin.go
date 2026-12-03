@@ -10,27 +10,63 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
 
-func runPlatformClean() int {
-	c := ui.Colors()
+func cleanDarwinChromeCache(home string) {
+	palette := ui.Colors()
+	fmt.Printf("  %s── Google Chrome Cache ──%s\n", palette.Yellow, palette.Reset)
+	ui.PrintDim(os.Stdout, "Note: Running Chrome instances will be terminated.")
+	if !ui.ConfirmYes(os.Stdout, "  Clean Google Chrome cache? [y/N] ") {
+		fmt.Println("")
+		ui.PrintDim(os.Stdout, "Chrome cache cleanup skipped.")
+		return
+	}
+	fmt.Println("")
+	if exec.Command("pgrep", "-x", "Google Chrome").Run() == nil {
+		if err := exec.Command("pkill", "-x", "Google Chrome").Run(); err != nil {
+			ui.StatusWarn(os.Stdout, fmt.Sprintf("terminating Chrome: %v", err))
+		}
+		time.Sleep(unixChromeCloseDelay)
+	}
+	warnCleanupErr(removeDirContents(filepath.Join(home, "Library", "Caches", "Google", "Chrome")))
+	chromeApp := filepath.Join(home, "Library", "Application Support", "Google", "Chrome")
+	profiles, globErr := filepath.Glob(filepath.Join(chromeApp, "Profile *"))
+	if globErr != nil {
+		ui.StatusWarn(os.Stdout, fmt.Sprintf("listing Chrome profiles: %v", globErr))
+	}
+	profiles = append([]string{filepath.Join(chromeApp, "Default")}, profiles...)
+	for _, prof := range profiles {
+		if info, err := os.Stat(prof); err == nil && info.IsDir() {
+			warnCleanupErr(removeDirContents(filepath.Join(prof, "Code Cache")))
+			warnCleanupErr(removeDirContents(filepath.Join(prof, "GPUCache")))
+			warnCleanupErr(removeDirContents(filepath.Join(prof, "Service Worker", "CacheStorage")))
+		}
+	}
+	ui.StatusOK(os.Stdout, "Chrome cache cleared")
+}
+
+func runPlatformClean() error {
+	palette := ui.Colors()
 	home, err := paths.HomeDir()
-	if err != nil || home == "" {
-		ui.StatusErr(os.Stderr, err.Error())
-		return 1
+	if err != nil {
+		return cli.Wrap(1, err, "resolving home directory")
+	}
+	if home == "" {
+		return cli.Exit(1, "home directory path is empty")
 	}
 	fmt.Println("reta clean")
 	fmt.Println("")
 
 	rUsedBefore, rAvailBefore, beforeAvailKB, totalKB, rPctBefore := unixDiskStats(home)
 
-	fmt.Printf("  %sBefore Cleanup:%s\n", c.Bold, c.Reset)
+	fmt.Printf("  %sBefore Cleanup:%s\n", palette.Bold, palette.Reset)
 	fmt.Printf("    Disk:         Used: %.1fG / Free: %.1fG (%.0f%% used)\n", rUsedBefore, rAvailBefore, rPctBefore)
 	fmt.Println("")
 
-	fmt.Printf("  %s── Safe Cleanup ──%s\n", c.Yellow, c.Reset)
+	fmt.Printf("  %s── Safe Cleanup ──%s\n", palette.Yellow, palette.Reset)
 
 	fmt.Println("  [1/5] Purging pip cache...")
 	warnCleanupErr(purgePipCache(
@@ -74,36 +110,11 @@ func runPlatformClean() int {
 	ui.StatusOK(os.Stdout, "Developer caches cleared")
 	fmt.Println("")
 
-	fmt.Printf("  %s── Google Chrome Cache ──%s\n", c.Yellow, c.Reset)
-	ui.PrintDim(os.Stdout, "Note: Running Chrome instances will be terminated.")
-	if ui.ConfirmYes(os.Stdout, "  Clean Google Chrome cache? [y/N] ") {
-		fmt.Println("")
-		if exec.Command("pgrep", "-x", "Google Chrome").Run() == nil {
-			if err := exec.Command("pkill", "-x", "Google Chrome").Run(); err != nil {
-				ui.StatusWarn(os.Stdout, fmt.Sprintf("terminating Chrome: %v", err))
-			}
-			time.Sleep(unixChromeCloseDelay)
-		}
-		warnCleanupErr(removeDirContents(filepath.Join(home, "Library", "Caches", "Google", "Chrome")))
-		chromeApp := filepath.Join(home, "Library", "Application Support", "Google", "Chrome")
-		profiles, _ := filepath.Glob(filepath.Join(chromeApp, "Profile *"))
-		profiles = append([]string{filepath.Join(chromeApp, "Default")}, profiles...)
-		for _, prof := range profiles {
-			if info, err := os.Stat(prof); err == nil && info.IsDir() {
-				warnCleanupErr(removeDirContents(filepath.Join(prof, "Code Cache")))
-				warnCleanupErr(removeDirContents(filepath.Join(prof, "GPUCache")))
-				warnCleanupErr(removeDirContents(filepath.Join(prof, "Service Worker", "CacheStorage")))
-			}
-		}
-		ui.StatusOK(os.Stdout, "Chrome cache cleared")
-	} else {
-		fmt.Println("")
-		ui.PrintDim(os.Stdout, "Chrome cache cleanup skipped.")
-	}
+	cleanDarwinChromeCache(home)
 	fmt.Println("")
 
-	fmt.Printf("  %s── Top 10 Memory Consuming Processes ──%s\n", c.Yellow, c.Reset)
-	if out, err := exec.Command("ps", "aux", "-m").Output(); err == nil {
+	fmt.Printf("  %s── Top 10 Memory Consuming Processes ──%s\n", palette.Yellow, palette.Reset)
+	if out, psErr := exec.Command("ps", "aux", "-m").Output(); psErr == nil {
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		for i := 0; i < len(lines) && i < topProcessLinesLimit; i++ {
 			fmt.Printf("    %s\n", lines[i])
@@ -113,17 +124,17 @@ func runPlatformClean() int {
 
 	rUsedAfter, rAvailAfter, afterAvailKB, _, rPctAfter := unixDiskStats(home)
 	freedKB := int64(afterAvailKB) - int64(beforeAvailKB)
-	fmt.Printf("  %sAfter Cleanup:%s\n", c.Bold, c.Reset)
+	fmt.Printf("  %sAfter Cleanup:%s\n", palette.Bold, palette.Reset)
 	fmt.Printf("    Disk:         Used: %.1fG / Free: %.1fG (%.0f%% used)\n", rUsedAfter, rAvailAfter, rPctAfter)
 	fmt.Println("")
-	if freedKB > 0 {
-		pct := (float64(freedKB) / float64(totalKB)) * 100
-		fmt.Printf("    • Disk Space Freed : %s%.1f MB%s (%.2f%%)\n\n", c.Green, float64(freedKB)/kbPerMB, c.Reset, pct)
+	if freedKB > 0 && totalKB > 0 {
+		pct := (float64(freedKB) / float64(totalKB)) * percentMultiplier
+		fmt.Printf("    • Disk Space Freed : %s%.1f MB%s (%.2f%%)\n\n", palette.Green, float64(freedKB)/kbPerMB, palette.Reset, pct)
 	} else {
 		fmt.Print("    • Disk Space Freed : 0 B (No net change)\n\n")
 	}
 
 	ui.StatusOK(os.Stdout, "System cleanup completed.")
 	ui.NextSteps([]string{"reta doctor      Verify system health"})
-	return 0
+	return nil
 }

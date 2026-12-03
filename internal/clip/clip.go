@@ -30,12 +30,17 @@ const (
 	KindFile = "file"
 	// MaxPromptNameLength limits prompt name length.
 	MaxPromptNameLength = 12
+	bytesPerMB = 1024 * 1024
 	// MaxPromptFileBytes limits prompt file size.
-	MaxPromptFileBytes     = 10 * 1024 * 1024
+	MaxPromptFileBytes     = 10 * bytesPerMB
 	nameColumnWidth        = 12
 	minDisplayWidth        = 16
 	previewMaxRunes        = 48
 	exportListPreviewLimit = 5
+	ellipsisLen            = 3
+	numberedRowPrefixWidth = 6
+	plainRowPrefixWidth    = 2
+	columnGapWidth         = 2
 )
 
 var reservedNames = map[string]bool{
@@ -59,7 +64,7 @@ var (
 	clipboardWriteFiles = writeSystemClipboardFiles
 )
 
-// ReadSystemClipboard reads plain text from OS clipboard.
+// ReadSystemClipboard reads clipboard text.
 func ReadSystemClipboard() (string, error) {
 	return clipboardRead()
 }
@@ -203,7 +208,7 @@ func readPromptFile(rawPath string) (string, string, error) {
 		return "", absPath, fmt.Errorf("path is a directory: %s", absPath)
 	}
 	if info.Size() > MaxPromptFileBytes {
-		return "", absPath, fmt.Errorf("file %s exceeds max size (%d MB)", absPath, MaxPromptFileBytes/(1024*1024))
+		return "", absPath, fmt.Errorf("file %s exceeds max size (%d MB)", absPath, MaxPromptFileBytes/bytesPerMB)
 	}
 	rawBytes, err := os.ReadFile(absPath)
 	if err != nil {
@@ -244,10 +249,10 @@ func truncateRunes(text string, maxRunes int) string {
 	if len(runes) <= maxRunes {
 		return text
 	}
-	if maxRunes <= 3 {
+	if maxRunes <= ellipsisLen {
 		return string(runes[:maxRunes])
 	}
-	return string(runes[:maxRunes-3]) + "..."
+	return string(runes[:maxRunes-ellipsisLen]) + "..."
 }
 
 func normalizeSingleLine(text string) string {
@@ -407,18 +412,18 @@ func runSet(args []string) error {
 
 	store, err := loadStore()
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "loading prompts")
 	}
 
-	prev, existed := store.Prompts[opts.name]
+	prev, didExist := store.Prompts[opts.name]
 	if opts.descOnly {
-		if !existed {
+		if !didExist {
 			return cli.Exit(1, "prompt '%s' not found (provide prompt text, --file, or --stdin to create it)", opts.name)
 		}
 		prev.Desc = opts.desc
 		store.Prompts[opts.name] = prev
-		if err := saveStore(store); err != nil {
-			return cli.Wrap(1, err, "")
+		if saveErr := saveStore(store); saveErr != nil {
+			return cli.Wrap(1, saveErr, "saving prompt %q", opts.name)
 		}
 		if opts.desc == "" {
 			ui.StatusOK(os.Stdout, fmt.Sprintf("cleared description for '%s'", opts.name))
@@ -431,15 +436,15 @@ func runSet(args []string) error {
 	if opts.hasDesc {
 		desc = opts.desc
 	}
+	verb := "saved"
+	if didExist {
+		verb = "updated"
+	}
 
 	if opts.kind == KindFile {
 		store.Prompts[opts.name] = PromptEntry{Kind: KindFile, Value: opts.filePath, Desc: desc}
-		if err := saveStore(store); err != nil {
-			return cli.Wrap(1, err, "")
-		}
-		verb := "saved"
-		if existed {
-			verb = "updated"
+		if saveErr := saveStore(store); saveErr != nil {
+			return cli.Wrap(1, saveErr, "saving prompt %q", opts.name)
 		}
 		ui.StatusOK(os.Stdout, fmt.Sprintf("%s '%s' -> %s", verb, opts.name, paths.DisplayPath(opts.filePath)))
 		if _, statErr := os.Stat(opts.filePath); statErr != nil {
@@ -447,12 +452,8 @@ func runSet(args []string) error {
 		}
 	} else {
 		store.Prompts[opts.name] = PromptEntry{Kind: KindText, Value: opts.value, Desc: desc}
-		if err := saveStore(store); err != nil {
-			return cli.Wrap(1, err, "")
-		}
-		verb := "saved"
-		if existed {
-			verb = "updated"
+		if saveErr := saveStore(store); saveErr != nil {
+			return cli.Wrap(1, saveErr, "saving prompt %q", opts.name)
 		}
 		ui.StatusOK(os.Stdout, fmt.Sprintf("%s '%s' (%d chars)", verb, opts.name, len([]rune(opts.value))))
 	}
@@ -472,17 +473,16 @@ func resolveColumnWidth(store promptStore) int {
 }
 
 func printPromptTable(store promptStore, isNumbered, isVerbose bool) {
-	c := ui.Colors()
+	palette := ui.Colors()
 	names := sortedNames(store)
 	colWidth := resolveColumnWidth(store)
 	termW := terminalWidth()
 
-	var detailIndent int
+	prefixWidth := plainRowPrefixWidth
 	if isNumbered {
-		detailIndent = 6 + colWidth + 2
-	} else {
-		detailIndent = 2 + colWidth + 2
+		prefixWidth = numberedRowPrefixWidth
 	}
+	detailIndent := prefixWidth + colWidth + columnGapWidth
 
 	for idx, name := range names {
 		entry := store.Prompts[name]
@@ -498,22 +498,14 @@ func printPromptTable(store promptStore, isNumbered, isVerbose bool) {
 		}
 
 		fittedPrimary := fitFieldToTerminal(primaryText, detailIndent, termW)
+		rowPrefix := fmt.Sprintf("  %s%-*s%s", palette.Cyan, colWidth, name, palette.Reset)
 		if isNumbered {
-			if isDimPrimary {
-				fmt.Printf("  %s%2d)%s %s%-*s%s  %s%s%s\n",
-					c.Cyan, idx+1, c.Reset, c.Bold, colWidth, name, c.Reset, c.Dim, fittedPrimary, c.Reset)
-			} else {
-				fmt.Printf("  %s%2d)%s %s%-*s%s  %s\n",
-					c.Cyan, idx+1, c.Reset, c.Bold, colWidth, name, c.Reset, fittedPrimary)
-			}
+			rowPrefix = fmt.Sprintf("  %s%2d)%s %s%-*s%s", palette.Cyan, idx+1, palette.Reset, palette.Bold, colWidth, name, palette.Reset)
+		}
+		if isDimPrimary {
+			fmt.Printf("%s  %s%s%s\n", rowPrefix, palette.Dim, fittedPrimary, palette.Reset)
 		} else {
-			if isDimPrimary {
-				fmt.Printf("  %s%-*s%s  %s%s%s\n",
-					c.Cyan, colWidth, name, c.Reset, c.Dim, fittedPrimary, c.Reset)
-			} else {
-				fmt.Printf("  %s%-*s%s  %s\n",
-					c.Cyan, colWidth, name, c.Reset, fittedPrimary)
-			}
+			fmt.Printf("%s  %s\n", rowPrefix, fittedPrimary)
 		}
 
 		if isVerbose {
@@ -523,11 +515,33 @@ func printPromptTable(store promptStore, isNumbered, isVerbose bool) {
 			}
 			detail := fmt.Sprintf("[%s] %s", tag, formatPreview(entry))
 			fittedDetail := fitFieldToTerminal(detail, detailIndent, termW)
-			fmt.Printf("%s%s%s%s\n", strings.Repeat(" ", detailIndent), c.Dim, fittedDetail, c.Reset)
+			fmt.Printf("%s%s%s%s\n", strings.Repeat(" ", detailIndent), palette.Dim, fittedDetail, palette.Reset)
 			if idx < len(names)-1 {
 				fmt.Println("")
 			}
 		}
+	}
+}
+
+func listPromptDescriptions(store promptStore) {
+	palette := ui.Colors()
+	if len(store.Prompts) == 0 {
+		ui.PrintDim(os.Stdout, "No saved prompts. Run 'reta c set <name>=<text>' or 'reta c set <name> --file <path>'.")
+		return
+	}
+	colWidth := resolveColumnWidth(store)
+	termW := terminalWidth()
+	prefixWidth := plainRowPrefixWidth + colWidth + columnGapWidth
+
+	fmt.Printf("%sPrompt descriptions (%d):%s\n", palette.Bold, len(store.Prompts), palette.Reset)
+	for _, name := range sortedNames(store) {
+		desc := store.Prompts[name].Desc
+		if desc == "" {
+			fmt.Printf("  %s%-*s%s  %s(no description)%s\n", palette.Cyan, colWidth, name, palette.Reset, palette.Dim, palette.Reset)
+			continue
+		}
+		fitted := fitFieldToTerminal(desc, prefixWidth, termW)
+		fmt.Printf("  %s%-*s%s  %s\n", palette.Cyan, colWidth, name, palette.Reset, fitted)
 	}
 }
 
@@ -546,29 +560,11 @@ func runDesc(args []string) error {
 
 	store, err := loadStore()
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "loading prompts")
 	}
 
-	c := ui.Colors()
 	if len(pos) == 0 {
-		if len(store.Prompts) == 0 {
-			ui.PrintDim(os.Stdout, "No saved prompts. Run 'reta c set <name>=<text>' or 'reta c set <name> --file <path>'.")
-			return nil
-		}
-		colWidth := resolveColumnWidth(store)
-		termW := terminalWidth()
-		prefixWidth := 2 + colWidth + 2
-
-		fmt.Printf("%sPrompt descriptions (%d):%s\n", c.Bold, len(store.Prompts), c.Reset)
-		for _, name := range sortedNames(store) {
-			desc := store.Prompts[name].Desc
-			if desc == "" {
-				fmt.Printf("  %s%-*s%s  %s(no description)%s\n", c.Cyan, colWidth, name, c.Reset, c.Dim, c.Reset)
-				continue
-			}
-			fitted := fitFieldToTerminal(desc, prefixWidth, termW)
-			fmt.Printf("  %s%-*s%s  %s\n", c.Cyan, colWidth, name, c.Reset, fitted)
-		}
+		listPromptDescriptions(store)
 		return nil
 	}
 
@@ -607,8 +603,8 @@ func runDesc(args []string) error {
 	}
 	entry.Desc = normalizeSingleLine(newDesc)
 	store.Prompts[name] = entry
-	if err := saveStore(store); err != nil {
-		return cli.Wrap(1, err, "")
+	if saveErr := saveStore(store); saveErr != nil {
+		return cli.Wrap(1, saveErr, "saving prompt %q", name)
 	}
 
 	if entry.Desc == "" {
@@ -639,15 +635,15 @@ func runList(args []string) error {
 
 	store, err := loadStore()
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "loading prompts")
 	}
 	if len(store.Prompts) == 0 {
 		ui.PrintDim(os.Stdout, "No saved prompts. Run 'reta c set <name>=<text>' or 'reta c set <name> --file <path>'.")
 		return nil
 	}
 
-	c := ui.Colors()
-	fmt.Printf("%sSaved prompts (%d):%s\n", c.Bold, len(store.Prompts), c.Reset)
+	palette := ui.Colors()
+	fmt.Printf("%sSaved prompts (%d):%s\n", palette.Bold, len(store.Prompts), palette.Reset)
 	printPromptTable(store, false, verbose)
 	ui.NextSteps([]string{"reta c <name>    Copy prompt to clipboard"})
 	return nil
@@ -655,13 +651,13 @@ func runList(args []string) error {
 
 func runShow(args []string) error {
 	parser := cli.NewParser()
-	var showHelp bool
-	parser.Bool(&showHelp, "help", "h")
+	var shouldShowHelp bool
+	parser.Bool(&shouldShowHelp, "help", "h")
 	pos, err := parser.Parse(args)
 	if err != nil {
 		return err
 	}
-	if showHelp {
+	if shouldShowHelp {
 		printHelp()
 		return nil
 	}
@@ -671,7 +667,7 @@ func runShow(args []string) error {
 
 	store, err := loadStore()
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "loading prompts")
 	}
 	entry, ok := store.Prompts[pos[0]]
 	if !ok {
@@ -706,14 +702,14 @@ func runRemove(args []string) error {
 
 	store, err := loadStore()
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "loading prompts")
 	}
 	if _, ok := store.Prompts[pos[0]]; !ok {
 		return cli.Exit(1, "prompt '%s' not found", pos[0])
 	}
 	delete(store.Prompts, pos[0])
-	if err := saveStore(store); err != nil {
-		return cli.Wrap(1, err, "")
+	if saveErr := saveStore(store); saveErr != nil {
+		return cli.Wrap(1, saveErr, "saving prompts after removing %q", pos[0])
 	}
 	ui.StatusOK(os.Stdout, fmt.Sprintf("removed '%s'", pos[0]))
 	return nil
@@ -740,10 +736,10 @@ func copyNamedPrompt(name string, store promptStore) error {
 	return nil
 }
 
-func runInteractive(verbose bool) error {
+func runInteractive(isVerbose bool) error {
 	store, err := loadStore()
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "loading prompts")
 	}
 	if len(store.Prompts) == 0 {
 		ui.PrintDim(os.Stdout, "No saved prompts. Run 'reta c set <name>=<text>' or 'reta c set <name> --file <path>'.")
@@ -753,7 +749,7 @@ func runInteractive(verbose bool) error {
 	c := ui.Colors()
 	names := sortedNames(store)
 	fmt.Printf("%sSaved prompts:%s\n", c.Bold, c.Reset)
-	printPromptTable(store, true, verbose)
+	printPromptTable(store, true, isVerbose)
 	fmt.Printf("\n%sSelect (1-%d, or q):%s ", c.Bold, len(names), c.Reset)
 
 	choice, readErr := ui.ReadLine()
@@ -1004,7 +1000,7 @@ func Run(args []string) error {
 
 	store, err := loadStore()
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "loading prompts")
 	}
 	return copyNamedPrompt(pos[0], store)
 }

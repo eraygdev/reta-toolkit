@@ -54,6 +54,13 @@ type envDiffResult struct {
 	commonCount int
 }
 
+type syncOptions struct {
+	example  parsedEnv
+	env      parsedEnv
+	envPath  string
+	isDryRun bool
+}
+
 func evaluateEnvCheck(example, env parsedEnv) envCheckResult {
 	var res envCheckResult
 	for _, k := range example.Order {
@@ -198,51 +205,47 @@ func appendEnvLines(envPath string, newLines []string) error {
 	return nil
 }
 
-func cmdSync(example, env parsedEnv, envPath string, isDryRun bool) int {
-	c := ui.Colors()
-	missing := missingExampleKeys(example, env)
+func cmdSync(opts syncOptions) error {
+	palette := ui.Colors()
+	missing := missingExampleKeys(opts.example, opts.env)
 	if len(missing) == 0 {
-		fmt.Printf("%sOK%s .env already has all keys from .env.example (%d keys)\n", c.Green, c.Reset, len(example.Order))
-		return 0
+		fmt.Printf("%sOK%s .env already has all keys from .env.example (%d keys)\n", palette.Green, palette.Reset, len(opts.example.Order))
+		return nil
 	}
 
 	isTTY := isStdinTTY()
 	newLines := make([]string, 0, len(missing))
 	for _, k := range missing {
-		val := example.RawValues[k]
-		if example.Quoted[k] {
-			fmt.Printf("  %sadded%s %s%s%s\n", c.Green, c.Reset, c.Cyan, k, c.Reset)
+		val := opts.example.RawValues[k]
+		if opts.example.Quoted[k] {
+			printMarkerStatus(k, "", "", "added")
 			newLines = append(newLines, fmt.Sprintf("%s=%s", k, val))
 			continue
 		}
 		resolved, kind, resolveErr := resolveEnvMarker(k, val, isTTY)
 		if resolveErr != nil {
-			ui.PrintError(os.Stderr, resolveErr.Error())
-			return 1
+			return cli.Wrap(1, resolveErr, "resolving %s", k)
 		}
-		if kind == "" {
-			fmt.Printf("  %sadded%s %s%s%s\n", c.Green, c.Reset, c.Cyan, k, c.Reset)
-		}
+		printMarkerStatus(k, kind, "", "added")
 		newLines = append(newLines, fmt.Sprintf("%s=%s", k, resolved))
 	}
 
-	if isDryRun {
-		fmt.Printf("\n%s--- dry run, would append to %s: ---%s\n", c.Dim, envPath, c.Reset)
+	if opts.isDryRun {
+		fmt.Printf("\n%s--- dry run, would append to %s: ---%s\n", palette.Dim, opts.envPath, palette.Reset)
 		for _, ln := range newLines {
 			fmt.Println(ln)
 		}
-		fmt.Printf("%s--- end ---%s\n", c.Dim, c.Reset)
-		return 0
+		fmt.Printf("%s--- end ---%s\n", palette.Dim, palette.Reset)
+		return nil
 	}
 
-	if err := appendEnvLines(envPath, newLines); err != nil {
-		ui.PrintError(os.Stderr, err.Error())
-		return 1
+	if err := appendEnvLines(opts.envPath, newLines); err != nil {
+		return cli.Wrap(1, err, "updating %s", opts.envPath)
 	}
 
 	fmt.Println()
-	fmt.Printf("%sdone%s synced %d key(s) into %s\n", c.Green, c.Reset, len(newLines), envPath)
-	return 0
+	fmt.Printf("%sdone%s synced %d key(s) into %s\n", palette.Green, palette.Reset, len(newLines), opts.envPath)
+	return nil
 }
 
 // RunEnv inspects .env files.
@@ -302,11 +305,11 @@ func RunEnv(args []string) error {
 
 	example, err := parseEnvFile(examplePath)
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "reading %s", examplePath)
 	}
 	env, err := parseEnvFile(envPath)
 	if err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Wrap(1, err, "reading %s", envPath)
 	}
 
 	c := ui.Colors()
@@ -371,15 +374,14 @@ func RunEnv(args []string) error {
 		}
 		return nil
 	case "sync":
-		code := cmdSync(example, env, envPath, isDryRun)
-		if code == 0 && !isDryRun {
+		if syncErr := cmdSync(syncOptions{example: example, env: env, envPath: envPath, isDryRun: isDryRun}); syncErr != nil {
+			return syncErr
+		}
+		if !isDryRun {
 			ui.NextSteps([]string{
 				"reta env check     Verify all keys are filled",
 				"reta env list      Preview keys with masked values",
 			})
-		}
-		if code != 0 {
-			return cli.Exit(code, "")
 		}
 		return nil
 	}

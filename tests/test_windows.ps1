@@ -26,14 +26,12 @@ try {
     $env:NO_COLOR = "1"
     $env:RETA_HINTS = "off"
 
-    # 1. Version check
     $ver = (& $BinPath --version).Trim()
     $expectedVer = (Get-Content (Join-Path $RepoRoot "VERSION") -Raw).Trim()
     if ($ver -ne $expectedVer) {
         throw "Version mismatch: got '$ver', expected '$expectedVer'"
     }
 
-    # 2. PowerShell shell-init and completion AST validation
     foreach ($sub in @("shell-init", "completion")) {
         $script = (& $BinPath $sub powershell | Out-String)
         $errors = $null
@@ -43,7 +41,6 @@ try {
         }
     }
 
-    # 3. Project init, init-env, env check, check-secrets, export
     Push-Location $WorkDir
     try {
         & $BinPath init . | Out-Null
@@ -58,7 +55,6 @@ try {
         & $BinPath env check | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "reta env check failed" }
 
-        # Direct CLI invocation of internal commands must be blocked.
         & $BinPath export 2>$null | Out-Null
         if ($LASTEXITCODE -eq 0) { throw "Direct 'reta export' should be blocked" }
 
@@ -82,7 +78,6 @@ try {
         Pop-Location
     }
 
-    # 4. Live rcd jump in PowerShell
     $env:Path = (Split-Path -Parent $BinPath) + ";" + $env:Path
     $initCode = (& $BinPath shell-init powershell | Out-String)
     Invoke-Expression $initCode
@@ -97,7 +92,6 @@ try {
         Pop-Location
     }
 
-    # 5. Live TCP socket with reta port list
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
     $listener.Start()
     try {
@@ -110,7 +104,6 @@ try {
         $listener.Stop()
     }
 
-    # 6. doctor --fix creates base.mk
     & $BinPath doctor --fix | Out-Null
     $baseMK = Join-Path $FakeHome ".reta\lib\base.mk"
     if (-not (Test-Path $baseMK)) {

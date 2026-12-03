@@ -7,10 +7,38 @@ import (
 	"strings"
 )
 
+const (
+	exeSuffixLen        = 4
+	minNetstatFields    = 5
+	netstatAddrFieldIdx = 1
+	netstatStateIdx     = 3
+	netstatPIDFieldIdx  = 4
+	minSSFields         = 5
+	ssStateFieldIdx     = 1
+	ssAddrFieldIdx      = 4
+)
+
 var (
 	ssProcRE = regexp.MustCompile(`users:\(\("([^"]+)"`)
 	ssPidRE  = regexp.MustCompile(`pid=([0-9]+)`)
 )
+
+func appendPortEntry(entries []portEntry, seen map[string]bool, cand portEntry, dkrMap map[string]string) []portEntry {
+	if cname, ok := dkrMap[cand.Port]; ok {
+		key := cand.Port + "\x00docker"
+		if seen[key] {
+			return entries
+		}
+		seen[key] = true
+		return append(entries, portEntry{Port: cand.Port, Command: cname, PID: "docker", Addr: cand.Addr})
+	}
+	key := cand.Port + "\x00" + cand.PID
+	if seen[key] {
+		return entries
+	}
+	seen[key] = true
+	return append(entries, cand)
+}
 
 func parseWindowsTasklistCSV(raw string) map[string]string {
 	procMap := make(map[string]string)
@@ -25,8 +53,8 @@ func parseWindowsTasklistCSV(raw string) map[string]string {
 			continue
 		}
 		name := strings.TrimSpace(row[0])
-		if len(name) > 4 && strings.EqualFold(name[len(name)-4:], ".exe") {
-			name = name[:len(name)-4]
+		if len(name) > exeSuffixLen && strings.EqualFold(name[len(name)-exeSuffixLen:], ".exe") {
+			name = name[:len(name)-exeSuffixLen]
 		}
 		pid := strings.TrimSpace(row[1])
 		if pid != "" {
@@ -42,13 +70,13 @@ func parseWindowsNetstat(raw string, taskMap, dkrMap map[string]string) []portEn
 
 	for _, line := range strings.Split(raw, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 5 {
+		if len(fields) < minNetstatFields {
 			continue
 		}
-		if !strings.EqualFold(fields[0], "TCP") || !strings.EqualFold(fields[3], "LISTENING") {
+		if !strings.EqualFold(fields[0], "TCP") || !strings.EqualFold(fields[netstatStateIdx], "LISTENING") {
 			continue
 		}
-		addr := fields[1]
+		addr := fields[netstatAddrFieldIdx]
 		idx := strings.LastIndex(addr, ":")
 		if idx < 0 || idx+1 >= len(addr) {
 			continue
@@ -57,21 +85,7 @@ func parseWindowsNetstat(raw string, taskMap, dkrMap map[string]string) []portEn
 		if _, err := strconv.Atoi(p); err != nil {
 			continue
 		}
-		if cname, ok := dkrMap[p]; ok {
-			key := p + "\x00docker"
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			entries = append(entries, portEntry{Port: p, Command: cname, PID: "docker", Addr: addr})
-			continue
-		}
-		pid := fields[4]
-		key := p + "\x00" + pid
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
+		pid := fields[netstatPIDFieldIdx]
 		proc := taskMap[pid]
 		if proc == "" {
 			proc = serviceNameFor(p)
@@ -79,7 +93,7 @@ func parseWindowsNetstat(raw string, taskMap, dkrMap map[string]string) []portEn
 				proc = "-"
 			}
 		}
-		entries = append(entries, portEntry{Port: p, Command: proc, PID: pid, Addr: addr})
+		entries = appendPortEntry(entries, seen, portEntry{Port: p, Command: proc, PID: pid, Addr: addr}, dkrMap)
 	}
 	return entries
 }
@@ -110,22 +124,7 @@ func parseLsofListen(raw string, dkrMap map[string]string) []portEntry {
 		if p == "" {
 			continue
 		}
-		if cname, ok := dkrMap[p]; ok {
-			key := p + "\x00docker"
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			entries = append(entries, portEntry{Port: p, Command: cname, PID: "docker", Addr: addr})
-			continue
-		}
-		pid := fields[1]
-		key := p + "\x00" + pid
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		entries = append(entries, portEntry{Port: p, Command: fields[0], PID: pid, Addr: addr})
+		entries = appendPortEntry(entries, seen, portEntry{Port: p, Command: fields[0], PID: fields[1], Addr: addr}, dkrMap)
 	}
 	return entries
 }
@@ -139,10 +138,10 @@ func parseSSListen(raw string, dkrMap map[string]string) []portEntry {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) < 5 || fields[1] != "LISTEN" {
+		if len(fields) < minSSFields || fields[ssStateFieldIdx] != "LISTEN" {
 			continue
 		}
-		addr := fields[4]
+		addr := fields[ssAddrFieldIdx]
 		idx := strings.LastIndex(addr, ":")
 		if idx < 0 || idx+1 >= len(addr) {
 			continue
@@ -151,16 +150,6 @@ func parseSSListen(raw string, dkrMap map[string]string) []portEntry {
 		if p == "" {
 			continue
 		}
-		if cname, ok := dkrMap[p]; ok {
-			key := p + "\x00docker"
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			entries = append(entries, portEntry{Port: p, Command: cname, PID: "docker", Addr: addr})
-			continue
-		}
-
 		proc := ""
 		pid := ""
 		if m := ssProcRE.FindStringSubmatch(line); len(m) == 2 {
@@ -178,12 +167,7 @@ func parseSSListen(raw string, dkrMap map[string]string) []portEntry {
 		if pid == "" {
 			pid = "-"
 		}
-		key := p + "\x00" + pid
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		entries = append(entries, portEntry{Port: p, Command: proc, PID: pid, Addr: addr})
+		entries = appendPortEntry(entries, seen, portEntry{Port: p, Command: proc, PID: pid, Addr: addr}, dkrMap)
 	}
 	return entries
 }
