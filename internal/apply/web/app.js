@@ -15,6 +15,8 @@ var appliedMap = {};
 var activeFilter = null;
 var debounceTimer = null;
 var isBusy = false;
+var isInputCollapsed = false;
+var isExplicitClose = false;
 var suppressExpandClick = false;
 var dragScrollState = {
   container: null,
@@ -58,13 +60,31 @@ function fetchJSON(url, opts) {
   );
 }
 
+function setButtonLabel(btn, text) {
+  if (!btn) return;
+  var span = btn.querySelector("span");
+  if (span) {
+    span.textContent = text;
+    return;
+  }
+  btn.textContent = text;
+}
+
+function getButtonLabel(btn) {
+  if (!btn) return "";
+  var span = btn.querySelector("span");
+  return span ? span.textContent : btn.textContent;
+}
+
 function setBusy(busy, targetBtn, busyLabel) {
   isBusy = busy;
   var lockIDs = [
     "clipboardBtn",
     "reanalyzeBtn",
     "undoBtn",
-    "applyAllBtn",
+    "clearInputBtn",
+    "applySafeBtn",
+    "applyAllReadyBtn",
     "applySelectedBtn",
   ];
   lockIDs.forEach(function (id) {
@@ -72,12 +92,12 @@ function setBusy(busy, targetBtn, busyLabel) {
     if (!btn) return;
     if (busy) {
       if (!btn.dataset.origLabel) {
-        btn.dataset.origLabel = btn.textContent;
+        btn.dataset.origLabel = getButtonLabel(btn);
       }
       btn.disabled = true;
     } else {
       if (btn.dataset.origLabel) {
-        btn.textContent = btn.dataset.origLabel;
+        setButtonLabel(btn, btn.dataset.origLabel);
         delete btn.dataset.origLabel;
       }
       btn.disabled = false;
@@ -92,13 +112,53 @@ function setBusy(busy, targetBtn, busyLabel) {
 
   if (busy && targetBtn && busyLabel) {
     if (!targetBtn.dataset.origLabel) {
-      targetBtn.dataset.origLabel = targetBtn.textContent;
+      targetBtn.dataset.origLabel = getButtonLabel(targetBtn);
     }
-    targetBtn.textContent = busyLabel;
+    setButtonLabel(targetBtn, busyLabel);
   }
 
   if (!busy) {
     render();
+  }
+}
+
+function updateInputMeta() {
+  var input = document.getElementById("markdownInput");
+  var meta = document.getElementById("inputMeta");
+  var clearBtn = document.getElementById("clearInputBtn");
+  if (!input || !meta) return;
+  var len = input.value.length;
+  var opCount = analysisData ? analysisData.operations.length : 0;
+  meta.textContent =
+    len + " chars" + (opCount > 0 ? " · " + opCount + " block(s)" : "");
+  if (clearBtn) {
+    clearBtn.disabled = isBusy || len === 0;
+  }
+}
+
+function onMarkdownInput() {
+  updateInputMeta();
+  scheduleReanalyze();
+}
+
+function clearInput() {
+  if (isBusy) return;
+  var input = document.getElementById("markdownInput");
+  if (!input || input.value === "") return;
+  input.value = "";
+  updateInputMeta();
+  reanalyze(true);
+}
+
+function toggleInputCollapse() {
+  isInputCollapsed = !isInputCollapsed;
+  var panel = document.getElementById("inputPanel");
+  var btn = document.getElementById("toggleInputBtn");
+  if (panel) {
+    panel.classList.toggle("is-collapsed", isInputCollapsed);
+  }
+  if (btn) {
+    btn.textContent = isInputCollapsed ? "Expand" : "Collapse";
   }
 }
 
@@ -110,6 +170,7 @@ function loadClipboard() {
     .then(function (data) {
       if (data.markdown) {
         document.getElementById("markdownInput").value = data.markdown;
+        updateInputMeta();
         setBusy(false);
         reanalyze(true);
         return;
@@ -169,10 +230,33 @@ function clearTierFilter() {
   render();
 }
 
+function computeTierCounts() {
+  var counts = {
+    total: 0,
+    applied: 0,
+    green: 0,
+    yellow: 0,
+    blue: 0,
+    red: 0,
+  };
+  if (!analysisData) return counts;
+  analysisData.operations.forEach(function (op) {
+    counts.total++;
+    if (appliedMap[op.id]) {
+      counts.applied++;
+      return;
+    }
+    if (Object.prototype.hasOwnProperty.call(counts, op.tier)) {
+      counts[op.tier]++;
+    }
+  });
+  return counts;
+}
+
 function getVisibleOps() {
   if (!analysisData) return [];
   return analysisData.operations.filter(function (op) {
-    return !activeFilter || op.tier === activeFilter;
+    return !activeFilter || (!appliedMap[op.id] && op.tier === activeFilter);
   });
 }
 
@@ -198,6 +282,102 @@ function getTierBadge(op, isApplied) {
   return { cls: "red", text: "✕ No Match" };
 }
 
+function pushCandidateDiffRows(rows, cand) {
+  (cand.context_before || []).forEach(function (d) {
+    rows.push({
+      kind: "line",
+      type: "context",
+      lineNo: d.old_line || "",
+      text: d.text,
+    });
+  });
+  (cand.diff || []).forEach(function (d) {
+    rows.push({
+      kind: "line",
+      type: d.type,
+      lineNo: d.type === "del" ? d.old_line : d.new_line || "",
+      text: d.text,
+    });
+  });
+  (cand.context_after || []).forEach(function (d) {
+    rows.push({
+      kind: "line",
+      type: "context",
+      lineNo: d.old_line || "",
+      text: d.text,
+    });
+  });
+}
+
+function pairInlineLineDiff(oldText, newText) {
+  var oldCp = Array.from(oldText || "");
+  var newCp = Array.from(newText || "");
+  var minLen = Math.min(oldCp.length, newCp.length);
+  var prefix = 0;
+  while (prefix < minLen && oldCp[prefix] === newCp[prefix]) {
+    prefix++;
+  }
+  var suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    oldCp[oldCp.length - 1 - suffix] === newCp[newCp.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+  if (prefix === 0 && suffix === 0) {
+    return null;
+  }
+  function toSegments(cp) {
+    var segs = [];
+    if (prefix > 0) {
+      segs.push({ text: cp.slice(0, prefix).join(""), changed: false });
+    }
+    var mid = cp.slice(prefix, cp.length - suffix).join("");
+    if (mid.length > 0) {
+      segs.push({ text: mid, changed: true });
+    }
+    if (suffix > 0) {
+      segs.push({ text: cp.slice(cp.length - suffix).join(""), changed: false });
+    }
+    return segs;
+  }
+  return { oldSegs: toSegments(oldCp), newSegs: toSegments(newCp) };
+}
+
+function annotateInlineDiffs(rows) {
+  var i = 0;
+  while (i < rows.length) {
+    if (rows[i].kind !== "line" || rows[i].type !== "del") {
+      i++;
+      continue;
+    }
+    var delStart = i;
+    while (i < rows.length && rows[i].kind === "line" && rows[i].type === "del") {
+      i++;
+    }
+    var delEnd = i;
+    var addStart = i;
+    while (i < rows.length && rows[i].kind === "line" && rows[i].type === "add") {
+      i++;
+    }
+    var addEnd = i;
+    var count = delEnd - delStart;
+    if (count > 0 && count === addEnd - addStart) {
+      for (var k = 0; k < count; k++) {
+        var paired = pairInlineLineDiff(
+          rows[delStart + k].text,
+          rows[addStart + k].text,
+        );
+        if (paired) {
+          rows[delStart + k].segments = paired.oldSegs;
+          rows[addStart + k].segments = paired.newSegs;
+        }
+      }
+    }
+  }
+  return rows;
+}
+
 function buildDiffRows(op, cand, cands) {
   var rows = [];
   if (op.kind === "replace_all" && cands.length > 1) {
@@ -207,28 +387,14 @@ function buildDiffRows(op, cand, cands) {
         text:
           "Match #" + (idx + 1) + " (L" + c.start_line + "-" + c.end_line + ")",
       });
-      (c.diff || []).forEach(function (d) {
-        rows.push({
-          kind: "line",
-          type: d.type,
-          lineNo: d.type === "del" ? d.old_line : d.new_line || "",
-          text: d.text,
-        });
-      });
+      pushCandidateDiffRows(rows, c);
     });
-    return rows;
+    return annotateInlineDiffs(rows);
   }
 
   if (cand && cand.diff) {
-    cand.diff.forEach(function (d) {
-      rows.push({
-        kind: "line",
-        type: d.type,
-        lineNo: d.type === "del" ? d.old_line : d.new_line || "",
-        text: d.text,
-      });
-    });
-    return rows;
+    pushCandidateDiffRows(rows, cand);
+    return annotateInlineDiffs(rows);
   }
 
   if (op.find) {
@@ -241,7 +407,7 @@ function buildDiffRows(op, cand, cands) {
       rows.push({ kind: "line", type: "add", lineNo: idx + 1, text: line });
     });
   }
-  return rows;
+  return annotateInlineDiffs(rows);
 }
 
 function renderDiffRow(row) {
@@ -249,6 +415,17 @@ function renderDiffRow(row) {
     return '<div class="hunk-head">' + escapeHtml(row.text) + "</div>";
   }
   var prefix = row.type === "del" ? "- " : row.type === "add" ? "+ " : "  ";
+  var contentHtml = "";
+  if (row.segments) {
+    contentHtml = row.segments
+      .map(function (seg) {
+        var safe = escapeHtml(seg.text);
+        return seg.changed ? '<mark class="diff-hl">' + safe + "</mark>" : safe;
+      })
+      .join("");
+  } else {
+    contentHtml = escapeHtml(row.text);
+  }
   return (
     '<div class="diff-line ' +
     row.type +
@@ -256,7 +433,7 @@ function renderDiffRow(row) {
     row.lineNo +
     "</span><span>" +
     prefix +
-    escapeHtml(row.text) +
+    contentHtml +
     "</span></div>"
   );
 }
@@ -379,37 +556,38 @@ function toggleSelectAll(shouldSelect) {
 }
 
 function updateFilterUI() {
-  var summary = analysisData
-    ? analysisData.summary
-    : { total: 0, green: 0, yellow: 0, blue: 0, red: 0 };
+  var counts = computeTierCounts();
   var filters = [
     {
       id: "filterGreen",
       tier: "green",
-      count: summary.green || 0,
+      count: counts.green,
       label: "Exact Match",
     },
     {
       id: "filterYellow",
       tier: "yellow",
-      count: summary.yellow || 0,
+      count: counts.yellow,
       label: "Near Match",
     },
     {
       id: "filterBlue",
       tier: "blue",
-      count: summary.blue || 0,
+      count: counts.blue,
       label: "Already Applied",
     },
     {
       id: "filterRed",
       tier: "red",
-      count: summary.red || 0,
+      count: counts.red,
       label: "No Match / Low",
     },
   ];
 
-  var statusText = "All changes (" + summary.total + ")";
+  var statusText = "All changes (" + counts.total + ")";
+  if (counts.applied > 0) {
+    statusText += " · " + counts.applied + " applied";
+  }
   filters.forEach(function (f) {
     var btn = document.getElementById(f.id);
     var isActive = activeFilter === f.tier;
@@ -429,7 +607,8 @@ function updateFilterUI() {
 
 function updateApplyButtons() {
   var selectedCount = 0;
-  var applyAllCount = 0;
+  var safeCount = 0;
+  var nearCount = 0;
   var visibleEligible = 0;
   var visibleChecked = 0;
 
@@ -439,8 +618,10 @@ function updateApplyButtons() {
       if (isReady && checkedMap[op.id]) {
         selectedCount++;
       }
-      if (isReady && op.tier !== "red") {
-        applyAllCount++;
+      if (isReady && op.tier === "green") {
+        safeCount++;
+      } else if (isReady && op.tier === "yellow") {
+        nearCount++;
       }
     });
 
@@ -455,12 +636,27 @@ function updateApplyButtons() {
     });
   }
 
+  var safeBtn = document.getElementById("applySafeBtn");
+  safeBtn.textContent = "Apply Safe (" + safeCount + ")";
+  safeBtn.disabled = isBusy || safeCount === 0;
+
+  var readyBtn = document.getElementById("applyAllReadyBtn");
+  var totalReady = safeCount + nearCount;
+  readyBtn.textContent =
+    safeCount > 0
+      ? "Apply Exact + Near (" + totalReady + ")"
+      : "Apply Near (" + nearCount + ")";
+  readyBtn.classList.toggle("is-hidden", nearCount === 0);
+  readyBtn.disabled = isBusy || nearCount === 0;
+
   var selBtn = document.getElementById("applySelectedBtn");
   selBtn.textContent = "Apply Selected (" + selectedCount + ")";
   selBtn.classList.toggle("is-hidden", selectedCount === 0);
 
-  var allBtn = document.getElementById("applyAllBtn");
-  allBtn.disabled = isBusy || applyAllCount === 0;
+  var undoBtn = document.getElementById("undoBtn");
+  if (undoBtn) {
+    undoBtn.disabled = isBusy || !analysisData || !analysisData.has_undo;
+  }
 
   var selectAllCb = document.getElementById("selectAllCheckbox");
   selectAllCb.disabled = isBusy || visibleEligible === 0;
@@ -518,6 +714,10 @@ function buildCardElement(op, inGroup) {
     cand && cand.scope_name
       ? '<span class="tag">' + escapeHtml(cand.scope_name) + "</span>"
       : "";
+  var langTag =
+    op.language && op.language !== "plaintext"
+      ? '<span class="tag">' + escapeHtml(op.language) + "</span>"
+      : "";
   var kindTag =
     '<span class="tag">' + escapeHtml(op.kind.replace(/_/g, " ")) + "</span>";
 
@@ -537,7 +737,8 @@ function buildCardElement(op, inGroup) {
   var selectorHtml = "";
   if (!isApplied && cands.length > 1 && op.kind !== "replace_all") {
     selectorHtml =
-      '<select class="cand-select" data-id="' +
+      '<span class="pick-label">Pick line:</span>' +
+      '<select class="cand-select needs-pick" data-id="' +
       op.id +
       '" onchange="onCandidateChange(this)">' +
       cands
@@ -603,6 +804,14 @@ function buildCardElement(op, inGroup) {
     }
   }
 
+  var copyCodeHtml = "";
+  if (!isApplied && op.tier === "red" && op.replace) {
+    copyCodeHtml =
+      '<button type="button" class="btn-copy-code" data-id="' +
+      op.id +
+      '" onclick="copyReplaceCode(this)">Copy New Code</button>';
+  }
+
   card.innerHTML =
     '<div class="card-head">' +
     '<div class="card-left">' +
@@ -611,11 +820,13 @@ function buildCardElement(op, inGroup) {
     '<span class="card-path">' +
     pathHtml +
     "</span>" +
+    langTag +
     kindTag +
     scopeTag +
     "</div>" +
     '<div class="card-right">' +
     selectorHtml +
+    copyCodeHtml +
     '<button type="button" class="btn-apply-one" data-id="' +
     op.id +
     '" onclick="applySingle(this)" ' +
@@ -639,12 +850,30 @@ function buildCardElement(op, inGroup) {
   return card;
 }
 
+function copyReplaceCode(btn) {
+  var op = findOpById(btn.dataset.id);
+  if (!op || !op.replace) return;
+  if (!navigator.clipboard || !navigator.clipboard.writeText) {
+    showToast("Clipboard API unavailable in this browser.", "warn");
+    return;
+  }
+  navigator.clipboard
+    .writeText(op.replace)
+    .then(function () {
+      showToast("Copied replacement code to clipboard.", "ok");
+    })
+    .catch(function (err) {
+      showToast("Copy failed: " + err.message, "err");
+    });
+}
+
 function render() {
   if (!analysisData) {
     return;
   }
   document.getElementById("workspaceRoot").textContent =
     analysisData.root || "";
+  updateInputMeta();
   updateFilterUI();
 
   var container = document.getElementById("cardsList");
@@ -726,7 +955,7 @@ function applySingle(btn) {
   sendApply(selected, btn, "Applying...");
 }
 
-function applyAll() {
+function applySafe() {
   if (isBusy || !analysisData) return;
   var selected = {};
   analysisData.operations.forEach(function (op) {
@@ -734,7 +963,27 @@ function applyAll() {
       !appliedMap[op.id] &&
       !op.blocked &&
       op.can_apply &&
-      op.tier !== "red"
+      op.tier === "green"
+    ) {
+      selected[op.id] = selectedCand[op.id] || 0;
+    }
+  });
+  if (Object.keys(selected).length === 0) {
+    showToast("No Exact Match (green) changes available to apply.", "warn");
+    return;
+  }
+  sendApply(selected, document.getElementById("applySafeBtn"), "Applying...");
+}
+
+function applyAllReady() {
+  if (isBusy || !analysisData) return;
+  var selected = {};
+  analysisData.operations.forEach(function (op) {
+    if (
+      !appliedMap[op.id] &&
+      !op.blocked &&
+      op.can_apply &&
+      (op.tier === "green" || op.tier === "yellow")
     ) {
       selected[op.id] = selectedCand[op.id] || 0;
     }
@@ -743,7 +992,11 @@ function applyAll() {
     showToast("No Exact or Near Match changes available to apply.", "warn");
     return;
   }
-  sendApply(selected, document.getElementById("applyAllBtn"), "Applying...");
+  sendApply(
+    selected,
+    document.getElementById("applyAllReadyBtn"),
+    "Applying...",
+  );
 }
 
 function applySelected() {
@@ -813,12 +1066,14 @@ function undo() {
 }
 
 function closeSession() {
+  isExplicitClose = true;
   fetchJSON("/api/close", { method: "POST" })
     .then(function () {
       document.body.innerHTML =
         '<div style="padding:48px;text-align:center;color:#c9d1d9;font-family:sans-serif;"><h2>Session closed</h2><p style="color:#8b949e;margin-top:8px;">You can close this browser tab.</p></div>';
     })
     .catch(function (err) {
+      isExplicitClose = false;
       showToast("Close failed: " + err.message, "err");
     });
 }
@@ -961,6 +1216,39 @@ document.addEventListener("mouseup", function () {
 
 window.addEventListener("blur", stopDragScroll);
 
+window.addEventListener("pagehide", function () {
+  if (isExplicitClose || !token || !navigator.sendBeacon) {
+    return;
+  }
+  navigator.sendBeacon(
+    "/api/close?beacon=1&token=" + encodeURIComponent(token),
+  );
+});
+
 window.addEventListener("DOMContentLoaded", function () {
+  var input = document.getElementById("markdownInput");
+  if (input) {
+    input.addEventListener("dragover", function (e) {
+      e.preventDefault();
+      input.classList.add("is-dragover");
+    });
+    input.addEventListener("dragleave", function () {
+      input.classList.remove("is-dragover");
+    });
+    input.addEventListener("drop", function (e) {
+      e.preventDefault();
+      input.classList.remove("is-dragover");
+      var files = e.dataTransfer && e.dataTransfer.files;
+      if (!files || files.length === 0) return;
+      var reader = new FileReader();
+      reader.onload = function (ev) {
+        input.value = String(ev.target.result || "");
+        updateInputMeta();
+        reanalyze(true);
+      };
+      reader.readAsText(files[0]);
+    });
+  }
+  updateInputMeta();
   reanalyze(false);
 });

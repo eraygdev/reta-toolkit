@@ -39,9 +39,10 @@ const (
 )
 
 const (
-	DiffEqual  = "equal"
-	DiffDelete = "del"
-	DiffAdd    = "add"
+	DiffEqual   = "equal"
+	DiffDelete  = "del"
+	DiffAdd     = "add"
+	DiffContext = "context"
 )
 
 // ParsedOp holds parsed markdown edit.
@@ -68,8 +69,10 @@ type MatchCandidate struct {
 	Method      MatchMethod `json:"method"`
 	MatchedText string      `json:"matched_text"`
 	ReplaceText string      `json:"replace_text"`
-	ScopeName   string      `json:"scope_name,omitempty"`
-	Diff        []DiffLine  `json:"diff"`
+	ScopeName     string      `json:"scope_name,omitempty"`
+	Diff          []DiffLine  `json:"diff"`
+	ContextBefore []DiffLine  `json:"context_before,omitempty"`
+	ContextAfter  []DiffLine  `json:"context_after,omitempty"`
 }
 
 // DiffLine represents one diff line.
@@ -116,6 +119,7 @@ type AnalyzeSummary struct {
 type AnalyzeResult struct {
 	Root       string         `json:"root"`
 	Editor     string         `json:"editor"`
+	HasUndo    bool           `json:"has_undo"`
 	Operations []AnalyzedOp   `json:"operations"`
 	Summary    AnalyzeSummary `json:"summary"`
 }

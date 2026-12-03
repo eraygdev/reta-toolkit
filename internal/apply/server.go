@@ -18,6 +18,7 @@ const (
 	serverReadTimeout  = 15 * time.Second
 	serverWriteTimeout = 15 * time.Second
 	shutdownGraceDelay = 200 * time.Millisecond
+	beaconCloseDelay   = 1500 * time.Millisecond
 )
 
 //go:embed web/index.html web/styles.css web/app.js
@@ -31,6 +32,29 @@ type serverState struct {
 	RawOps      []ParsedOp
 	ShutdownSig chan struct{}
 	closeOnce   sync.Once
+	closeTimer  *time.Timer
+}
+
+func (s *serverState) cancelPendingClose() {
+	s.Lock()
+	defer s.Unlock()
+	if s.closeTimer != nil {
+		s.closeTimer.Stop()
+		s.closeTimer = nil
+	}
+}
+
+func (s *serverState) scheduleClose(delay time.Duration) {
+	s.Lock()
+	defer s.Unlock()
+	if s.closeTimer != nil {
+		s.closeTimer.Stop()
+	}
+	s.closeTimer = time.AfterFunc(delay, func() {
+		s.closeOnce.Do(func() {
+			close(s.ShutdownSig)
+		})
+	})
 }
 
 func openBrowser(rawURL string) {
@@ -130,6 +154,7 @@ func (s *serverState) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	s.cancelPendingClose()
 	data, err := webFS.ReadFile("web/index.html")
 	if err != nil {
 		http.Error(w, "UI template missing", http.StatusInternalServerError)
@@ -159,6 +184,7 @@ func (s *serverState) handleAPIAnalyze(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	s.cancelPendingClose()
 	s.Lock()
 	defer s.Unlock()
 
@@ -296,13 +322,12 @@ func (s *serverState) handleAPIClose(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	delay := shutdownGraceDelay
+	if r.URL.Query().Get("beacon") == "1" {
+		delay = beaconCloseDelay
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(`{"status":"closed"}`))
-	go func() {
-		time.Sleep(shutdownGraceDelay)
-		s.closeOnce.Do(func() {
-			close(s.ShutdownSig)
-		})
-	}()
+	s.scheduleClose(delay)
 }

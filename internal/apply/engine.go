@@ -99,11 +99,22 @@ func resolveSafeProjectPath(root, rawPath string) (abs string, rel string, err e
 	return resolvedTarget, relPosix, nil
 }
 
+func hasUndoSnapshot() bool {
+	cacheDir, err := paths.CacheDir()
+	if err != nil {
+		return false
+	}
+	manifestPath := filepath.Join(cacheDir, undoSubDir, latestUndoDir, undoManifestFile)
+	info, err := os.Stat(manifestPath)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
 // AnalyzeWorkspace analyzes parsed edits.
 func AnalyzeWorkspace(root string, rawOps []ParsedOp) (AnalyzeResult, error) {
 	res := AnalyzeResult{
-		Root:   root,
-		Editor: config.Editor(),
+		Root:    root,
+		Editor:  config.Editor(),
+		HasUndo: hasUndoSnapshot(),
 	}
 
 	virtualFiles := make(map[string]string)

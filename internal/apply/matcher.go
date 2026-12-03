@@ -23,6 +23,7 @@ const (
 	scorePercentScale  = 100.0
 	roundHalfOffset    = 0.5
 	minBigramLen       = 2
+	diffContextLines   = 2
 )
 
 type lineSpan struct {
@@ -432,19 +433,45 @@ func buildCandidateText(matchedText, replaceText string, kind OpKind) string {
 	}
 }
 
+func buildContextLines(spans []lineSpan, fromIdx, toIdx int) []DiffLine {
+	if fromIdx >= toIdx || fromIdx < 0 || toIdx > len(spans) {
+		return nil
+	}
+	lines := make([]DiffLine, 0, toIdx-fromIdx)
+	for idx := fromIdx; idx < toIdx; idx++ {
+		lineNo := idx + 1
+		lines = append(lines, DiffLine{
+			Type:    DiffContext,
+			OldLine: lineNo,
+			NewLine: lineNo,
+			Text:    spans[idx].Text,
+		})
+	}
+	return lines
+}
+
 func newMatchCandidate(in candidateInput) MatchCandidate {
 	finalReplace := buildCandidateText(in.matched, in.repRaw, in.kind)
+	var ctxBefore, ctxAfter []DiffLine
+	startIdx := in.startLine - 1
+	endIdx := in.endLine - 1
+	if len(in.spans) > 0 && in.startLine >= 1 && in.endLine >= in.startLine && endIdx < len(in.spans) {
+		ctxBefore = buildContextLines(in.spans, maxInt(0, startIdx-diffContextLines), startIdx)
+		ctxAfter = buildContextLines(in.spans, endIdx+1, minInt(len(in.spans), endIdx+1+diffContextLines))
+	}
 	return MatchCandidate{
-		StartByte:   in.startByte,
-		EndByte:     in.endByte,
-		StartLine:   in.startLine,
-		EndLine:     in.endLine,
-		Score:       in.score,
-		Method:      in.method,
-		MatchedText: in.matched,
-		ReplaceText: finalReplace,
-		ScopeName:   detectEnclosingScope(in.spans, in.startLine),
-		Diff:        BuildUnifiedDiff(in.matched, finalReplace, in.startLine),
+		StartByte:     in.startByte,
+		EndByte:       in.endByte,
+		StartLine:     in.startLine,
+		EndLine:       in.endLine,
+		Score:         in.score,
+		Method:        in.method,
+		MatchedText:   in.matched,
+		ReplaceText:   finalReplace,
+		ScopeName:     detectEnclosingScope(in.spans, in.startLine),
+		Diff:          BuildUnifiedDiff(in.matched, finalReplace, in.startLine),
+		ContextBefore: ctxBefore,
+		ContextAfter:  ctxAfter,
 	}
 }
 
