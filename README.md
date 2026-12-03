@@ -103,6 +103,8 @@ Persistent settings are stored in `~/.config/reta/config` and managed via `reta 
 | `agents-template` | Local file copied into `agents-file` during `reta init` | `""` (empty) |
 | `editor` | Editor URI scheme for `reta apply` links (`code`, `cursor`, `zed`) | `code` |
 | `hints` | Show or hide `Next steps` output (`on`/`off`) | `on` |
+| `hud` | Background clipboard HUD popup (`on`/`off`; auto-starts/stops watcher) | `off` |
+| `hud-monitor` | Target monitor offset for HUD (`-1` left, `0` primary, `1` right) | `0` |
 | `learn` | Print underlying commands inside `base.mk` targets (`on`/`off`) | `off` |
 | `search-depth` | Max directory depth for `reta search` / `rcd` (`>= 1`) | `4` |
 | `RETA_HINTS` | Environment override for `hints` (`on`/`off`/`1`/`0`) | unset |
@@ -177,10 +179,17 @@ reta port docker         # List running Docker containers with uptime and ports
 #### Review & Apply AI Code Edits
 
 ```bash
-reta apply             # Read Markdown from clipboard and open Web Diff UI
-reta a patch.md        # Read edits from a Markdown file
-reta apply --stdin     # Read edits from standard input
-reta apply --undo      # Revert files modified by the latest apply
+reta apply                 # Read Markdown from clipboard and open Web Diff UI
+reta a patch.md            # Read edits from a Markdown file
+reta apply --stdin         # Read edits from standard input
+reta apply --undo          # Revert files modified by the latest apply
+reta apply --redo          # Re-apply edits reverted by latest --undo
+reta config hud on         # Enable and start background clipboard HUD watcher
+reta config hud off        # Disable and stop clipboard HUD watcher
+reta apply --watch         # Ensure background HUD watcher is running
+reta apply --watch-status  # Show watcher PID, status, and log path
+reta apply --watch-stop    # Stop background HUD watcher
+reta apply --watch-fg      # Run HUD watcher in the foreground (debug)
 ```
 
 #### Save & Copy Reusable Prompts

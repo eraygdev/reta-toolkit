@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,7 +26,7 @@ const (
 	serverWriteTimeout = 15 * time.Second
 	shutdownGraceDelay = 200 * time.Millisecond
 	beaconCloseDelay   = 1500 * time.Millisecond
-	hudActiveGrace     = 3 * time.Second
+	hudActiveGrace     = 2 * time.Second
 )
 
 //go:embed web/index.html web/styles.css web/app.js web/hud.html web/hud.css web/hud.js
@@ -40,6 +42,8 @@ type serverState struct {
 	IsWatchMode   bool
 	OpenProjects  []string
 	DismissedHash string
+	HUDGeneration uint64
+	HUDTimerGen   uint64
 	LastHUDActive time.Time
 	HUDSizePreset string
 	ShutdownSig   chan struct{}
@@ -147,6 +151,7 @@ func newServerMux(state *serverState) *http.ServeMux {
 	mux.HandleFunc("/api/hud/size", state.handleAPIHUDSize)
 	mux.HandleFunc("/api/hud/open-full", state.handleAPIHUDOpenFull)
 	mux.HandleFunc("/api/hud/dismiss", state.handleAPIHUDDismiss)
+	mux.HandleFunc("/api/hud/shutdown", state.handleAPIHUDShutdown)
 	return mux
 }
 
@@ -467,13 +472,18 @@ func (s *serverState) handleAPIHUDState(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	reqGenStr := strings.TrimSpace(r.URL.Query().Get("gen"))
 	s.Lock()
-	s.LastHUDActive = time.Now()
+	if reqGenStr == "" || reqGenStr == strconv.FormatUint(s.HUDGeneration, 10) {
+		s.LastHUDActive = time.Now()
+	}
 	root := s.Root
 	openProjects := append([]string(nil), s.OpenProjects...)
 	rawOps := append([]ParsedOp(nil), s.RawOps...)
 	sizePreset := s.HUDSizePreset
 	mdHash := hashClipboardText(s.Markdown)
+	generation := s.HUDGeneration
+	timerGen := s.HUDTimerGen
 	s.Unlock()
 
 	res, err := AnalyzeWorkspaceForScope(root, rawOps, ScopeHUD)
@@ -495,6 +505,8 @@ func (s *serverState) handleAPIHUDState(w http.ResponseWriter, r *http.Request) 
 		"root":          root,
 		"project_name":  filepath.Base(root),
 		"markdown_hash": mdHash,
+		"generation":    generation,
+		"timer_gen":     timerGen,
 		"open_projects": projItems,
 		"size_preset":   sizePreset,
 		"analysis":      res,
@@ -601,12 +613,35 @@ func (s *serverState) handleAPIHUDDismiss(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	reqHash := strings.TrimSpace(r.URL.Query().Get("hash"))
 	s.Lock()
-	s.DismissedHash = hashClipboardText(s.Markdown)
-	s.LastHUDActive = time.Time{}
+	curHash := hashClipboardText(s.Markdown)
+	if reqHash == "" || reqHash == curHash {
+		s.DismissedHash = curHash
+		s.LastHUDActive = time.Time{}
+	}
 	s.Unlock()
 	_ = ClearScopeHistory(ScopeHUD)
 
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"ok":true}`))
+}
+
+func (s *serverState) handleAPIHUDShutdown(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.checkToken(r) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !s.IsWatchMode {
+		http.Error(w, "Not in watch mode", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"status":"stopping"}`))
+	s.scheduleClose(shutdownGraceDelay)
 }

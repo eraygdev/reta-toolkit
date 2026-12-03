@@ -1,6 +1,8 @@
-var HUD_POLL_MS = 1000;
+var HUD_POLL_MS = 500;
 var HUD_AUTO_DISMISS_MS = 5000;
-var HUD_INTERACTION_GRACE_MS = 200;
+var HUD_INTERACTION_GRACE_MS = 600;
+var HUD_MOVE_THRESHOLD_PX = 10;
+var HUD_COUNTDOWN_STEP_MS = 100;
 var HUD_STORAGE_SIZE_KEY = "reta_hud_size";
 var HUD_DIMENSIONS = {
   sm: { width: 360, height: 195 },
@@ -14,11 +16,18 @@ var hudOpenProjects = [];
 var hudTiers = { green: true, yellow: false, red: false };
 var hudAppliedMap = {};
 var hudMarkdownHash = "";
+var hudGeneration = 0;
+var hudTimerGen = 0;
+var hudPollTimer = null;
 var hudBusy = false;
 var pendingForceTargets = null;
 var autoDismissTimer = null;
+var autoDismissInterval = null;
+var autoDismissDeadline = 0;
+var hudMoveOrigin = null;
 var isAutoDismissCanceled = false;
 var isDismissed = false;
+var isSuperseded = false;
 var hudOpenedAt = 0;
 
 function hudFetch(url, opts) {
@@ -207,10 +216,63 @@ function renderHUD() {
   redoBtn.disabled = hudBusy || !hudAnalysis.has_redo;
 }
 
+function clearHUDPollTimer() {
+  if (hudPollTimer) {
+    clearInterval(hudPollTimer);
+    hudPollTimer = null;
+  }
+}
+
+function renderClosedOverlay(title, subtitle) {
+  var shell = document.querySelector(".hud-shell");
+  if (!shell) return;
+  shell.innerHTML =
+    '<div class="hud-card hud-closed-card">' +
+    '<div class="hud-closed-title">' +
+    escapeHUDHtml(title) +
+    "</div>" +
+    '<div class="hud-closed-sub">' +
+    escapeHUDHtml(subtitle) +
+    "</div>" +
+    "</div>";
+}
+
+function supersededCloseHUD() {
+  isSuperseded = true;
+  isDismissed = true;
+  cancelAutoDismiss();
+  clearHUDPollTimer();
+  window.close();
+  renderClosedOverlay("HUD moved to newer window", "You can close this tab.");
+}
+
 function loadHUDState(isInitial) {
-  if (hudBusy) return;
-  hudFetch("/api/hud/state")
+  if (hudBusy || isDismissed || isSuperseded) return;
+  var url = "/api/hud/state";
+  if (!isInitial && hudGeneration > 0) {
+    url += "?gen=" + encodeURIComponent(String(hudGeneration));
+  }
+  hudFetch(url)
     .then(function (data) {
+      if (isDismissed || isSuperseded) return;
+      if (isInitial) {
+        hudGeneration = data.generation || 0;
+        hudTimerGen = data.timer_gen || 0;
+      } else {
+        if (
+          hudGeneration > 0 &&
+          data.generation &&
+          data.generation !== hudGeneration
+        ) {
+          supersededCloseHUD();
+          return;
+        }
+        if (data.timer_gen && data.timer_gen !== hudTimerGen) {
+          hudTimerGen = data.timer_gen;
+          resetAutoDismissTimer();
+        }
+      }
+
       var prevRoot = hudAnalysis ? hudAnalysis.root : "";
       var prevHash = hudMarkdownHash;
       hudOpenProjects = data.open_projects || [];
@@ -449,54 +511,112 @@ function openFullUI() {
 
 function dismissHUD() {
   if (isDismissed) {
+    clearHUDPollTimer();
     window.close();
     return;
   }
   isDismissed = true;
   cancelAutoDismiss();
-  hudFetch("/api/hud/dismiss", { method: "POST" })
+  clearHUDPollTimer();
+  var dismissURL = "/api/hud/dismiss";
+  if (hudMarkdownHash) {
+    dismissURL += "?hash=" + encodeURIComponent(hudMarkdownHash);
+  }
+  hudFetch(dismissURL, { method: "POST" })
     .catch(function () {})
     .finally(function () {
       window.close();
+      renderClosedOverlay("HUD dismissed", "You can close this tab.");
     });
+}
+
+function updateCountdownUI(remainingMs) {
+  var track = document.getElementById("hudTimerTrack");
+  var fill = document.getElementById("hudTimerFill");
+  var badge = document.getElementById("hudCountdown");
+  var clamped = Math.max(0, Math.min(HUD_AUTO_DISMISS_MS, remainingMs));
+  var ratio = clamped / HUD_AUTO_DISMISS_MS;
+  var secs = remainingMs <= 0 ? 0 : Math.max(1, Math.ceil(clamped / 1000));
+  if (track) {
+    track.classList.remove("is-hidden");
+  }
+  if (fill) {
+    fill.style.transform = "scaleX(" + ratio.toFixed(4) + ")";
+  }
+  if (badge) {
+    badge.classList.remove("is-hidden");
+    badge.textContent = secs + "s";
+  }
+}
+
+function stopCountdownTimers() {
+  if (autoDismissTimer) {
+    clearTimeout(autoDismissTimer);
+    autoDismissTimer = null;
+  }
+  if (autoDismissInterval) {
+    clearInterval(autoDismissInterval);
+    autoDismissInterval = null;
+  }
 }
 
 function cancelAutoDismiss() {
   if (isAutoDismissCanceled) return;
   isAutoDismissCanceled = true;
-  if (autoDismissTimer) {
-    clearTimeout(autoDismissTimer);
-    autoDismissTimer = null;
-  }
+  stopCountdownTimers();
   var track = document.getElementById("hudTimerTrack");
   if (track) {
     track.classList.add("is-hidden");
   }
+  var badge = document.getElementById("hudCountdown");
+  if (badge) {
+    badge.classList.add("is-hidden");
+  }
 }
 
-function startAutoDismissTimer() {
+function resetAutoDismissTimer() {
+  stopCountdownTimers();
+  isAutoDismissCanceled = false;
   hudOpenedAt = Date.now();
-  var fill = document.getElementById("hudTimerFill");
-  if (fill) {
-    fill.classList.add("is-running");
-  }
+  hudMoveOrigin = null;
+  autoDismissDeadline = hudOpenedAt + HUD_AUTO_DISMISS_MS;
+  updateCountdownUI(HUD_AUTO_DISMISS_MS);
+
+  autoDismissInterval = setInterval(function () {
+    if (isAutoDismissCanceled || isDismissed) return;
+    updateCountdownUI(autoDismissDeadline - Date.now());
+  }, HUD_COUNTDOWN_STEP_MS);
+
   autoDismissTimer = setTimeout(function () {
+    updateCountdownUI(0);
     dismissHUD();
   }, HUD_AUTO_DISMISS_MS);
 }
 
+function startAutoDismissTimer() {
+  resetAutoDismissTimer();
+}
+
 function onHUDInteraction(event) {
-  if (isAutoDismissCanceled) return;
-  if (
-    (event.type === "mousemove" || event.type === "mouseenter") &&
-    Date.now() - hudOpenedAt < HUD_INTERACTION_GRACE_MS
-  ) {
-    return;
+  if (isAutoDismissCanceled || isDismissed) return;
+  if (event.type === "mousemove") {
+    if (Date.now() - hudOpenedAt < HUD_INTERACTION_GRACE_MS) {
+      return;
+    }
+    if (!hudMoveOrigin) {
+      hudMoveOrigin = { x: event.clientX, y: event.clientY };
+      return;
+    }
+    var dx = Math.abs(event.clientX - hudMoveOrigin.x);
+    var dy = Math.abs(event.clientY - hudMoveOrigin.y);
+    if (dx < HUD_MOVE_THRESHOLD_PX && dy < HUD_MOVE_THRESHOLD_PX) {
+      return;
+    }
   }
   cancelAutoDismiss();
 }
 
-["pointerdown", "mousedown", "keydown", "wheel", "focusin", "change", "mouseenter", "mousemove"].forEach(
+["pointerdown", "mousedown", "keydown", "wheel", "change", "mousemove"].forEach(
   function (evtName) {
     document.addEventListener(evtName, onHUDInteraction, { passive: true });
   },
@@ -514,19 +634,22 @@ document.addEventListener("keydown", function (e) {
 });
 
 window.addEventListener("pagehide", function () {
-  if (isDismissed || !token || !navigator.sendBeacon) {
+  clearHUDPollTimer();
+  if (isDismissed || isSuperseded || !token || !navigator.sendBeacon) {
     return;
   }
   isDismissed = true;
-  navigator.sendBeacon(
-    "/api/hud/dismiss?token=" + encodeURIComponent(token),
-  );
+  var url = "/api/hud/dismiss?token=" + encodeURIComponent(token);
+  if (hudMarkdownHash) {
+    url += "&hash=" + encodeURIComponent(hudMarkdownHash);
+  }
+  navigator.sendBeacon(url);
 });
 
 window.addEventListener("DOMContentLoaded", function () {
   startAutoDismissTimer();
   loadHUDState(true);
-  setInterval(function () {
+  hudPollTimer = setInterval(function () {
     loadHUDState(false);
   }, HUD_POLL_MS);
 });

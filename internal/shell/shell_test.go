@@ -14,9 +14,9 @@ func TestRunShellInitOutputs(t *testing.T) {
 		shell     string
 		wantParts []string
 	}{
-		{"bash", []string{"rcd()", "reta search"}},
-		{"zsh", []string{"rcd()", "reta search"}},
-		{"powershell", []string{"function rcd", "Set-Location"}},
+		{"bash", []string{"rcd()", "reta search", "--watch-ensure"}},
+		{"zsh", []string{"rcd()", "reta search", "--watch-ensure"}},
+		{"powershell", []string{"function rcd", "Set-Location", "watch.json", "terminals", "--watch-ensure"}},
 	}
 
 	for _, tc := range cases {
@@ -36,12 +36,13 @@ func TestRunCompletionOutputs(t *testing.T) {
 	testutil.SilenceStdio(t)
 
 	cases := []struct {
-		shell string
-		want  string
+		shell      string
+		want       string
+		extraFlags []string
 	}{
-		{"bash", "_reta_completions"},
-		{"zsh", "#compdef reta"},
-		{"powershell", "Register-ArgumentCompleter"},
+		{"bash", "_reta_completions", []string{"hud-monitor", "--watch", "--watch-stop", "--watch-status", "--redo"}},
+		{"zsh", "#compdef reta", []string{"hud-monitor", "--watch", "--watch-stop", "--watch-status", "--redo"}},
+		{"powershell", "Register-ArgumentCompleter", nil},
 	}
 
 	for _, tc := range cases {
@@ -53,6 +54,9 @@ func TestRunCompletionOutputs(t *testing.T) {
 			testutil.AssertContains(t, out, tc.want)
 			for _, cmd := range allCommands {
 				testutil.AssertContains(t, out, cmd)
+			}
+			for _, flag := range tc.extraFlags {
+				testutil.AssertContains(t, out, flag)
 			}
 		})
 	}

@@ -1,0 +1,293 @@
+package apply
+
+import (
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/eraygdev/reta-toolkit/internal/config"
+	"github.com/eraygdev/reta-toolkit/internal/paths"
+	"github.com/eraygdev/reta-toolkit/internal/retasign"
+	"github.com/eraygdev/reta-toolkit/internal/testutil"
+)
+
+func TestLooksLikeEditMarkdownAndFindRetaRoot(t *testing.T) {
+	mdCases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"empty", "", false},
+		{"plain_prose", "Just a regular copied sentence.", false},
+		{"too_large", strings.Repeat("`", maxWatchClipboardBytes+1), false},
+		{"backtick_fence", "```go\npackage main\n```", true},
+		{"tilde_fence", "~~~py\nprint(1)\n~~~", true},
+		{"aider_search_replace", "<<<<<<< SEARCH\na\n=======\nb\n>>>>>>> REPLACE", true},
+		{"unified_diff", "--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@\n-a\n+b", true},
+	}
+	for _, tc := range mdCases {
+		t.Run("LooksLikeEditMarkdown/"+tc.name, func(t *testing.T) {
+			if got := LooksLikeEditMarkdown(tc.text); got != tc.want {
+				t.Fatalf("LooksLikeEditMarkdown() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	root := t.TempDir()
+	resolvedRoot := paths.ResolveAbs(root)
+	if _, err := retasign.WriteSignature(resolvedRoot); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(resolvedRoot, "internal", "pkg", "sub")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unsigned := t.TempDir()
+
+	for _, tc := range []struct {
+		name string
+		dir  string
+		want string
+	}{
+		{"blank", "   ", ""},
+		{"direct_root", resolvedRoot, resolvedRoot},
+		{"nested_subdir", nested, resolvedRoot},
+		{"unsigned_dir", unsigned, ""},
+	} {
+		t.Run("FindRetaRootFromDir/"+tc.name, func(t *testing.T) {
+			if got := FindRetaRootFromDir(tc.dir); got != tc.want {
+				t.Fatalf("FindRetaRootFromDir(%q) = %q, want %q", tc.dir, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHUDDimensionsPrefsAndMonitorPositioning(t *testing.T) {
+	testutil.SetupEnv(t)
+
+	for _, tc := range []struct {
+		preset string
+		wantW  int
+		wantH  int
+	}{
+		{hudSizeSmall, hudSmallWidth, hudSmallHeight},
+		{hudSizeMedium, hudMedWidth, hudMedHeight},
+		{hudSizeLarge, hudLargeWidth, hudLargeHeight},
+		{"unknown", hudMedWidth, hudMedHeight},
+	} {
+		w, h := hudDimensions(tc.preset)
+		if w != tc.wantW || h != tc.wantH {
+			t.Fatalf("hudDimensions(%q) = (%d, %d), want (%d, %d)", tc.preset, w, h, tc.wantW, tc.wantH)
+		}
+	}
+
+	if got := loadHUDSizePref(); got != hudSizeMedium {
+		t.Fatalf("default loadHUDSizePref() = %q, want %q", got, hudSizeMedium)
+	}
+	saveHUDSizePref("invalid")
+	if got := loadHUDSizePref(); got != hudSizeMedium {
+		t.Fatalf("invalid saveHUDSizePref changed pref to %q", got)
+	}
+	saveHUDSizePref(hudSizeLarge)
+	if got := loadHUDSizePref(); got != hudSizeLarge {
+		t.Fatalf("loadHUDSizePref() = %q, want %q", got, hudSizeLarge)
+	}
+
+	cacheDir, err := paths.CacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(cacheDir, hudPrefsFileName), "{corrupt")
+	if got := loadHUDSizePref(); got != hudSizeMedium {
+		t.Fatalf("corrupt prefs fallback = %q, want %q", got, hudSizeMedium)
+	}
+
+	if _, ok := selectMonitorRect(nil, 0); ok {
+		t.Fatal("expected selectMonitorRect(nil) to return false")
+	}
+	monitors := []monitorRect{
+		{X: 1920, Y: 0, Width: 1920, Height: 1080, IsPrimary: false},
+		{X: -1920, Y: 0, Width: 1920, Height: 1080, IsPrimary: false},
+		{X: 0, Y: 0, Width: 1920, Height: 1080, IsPrimary: true},
+	}
+	for _, tc := range []struct {
+		pref  int
+		wantX int
+	}{
+		{-1, -1920},
+		{0, 0},
+		{1, 1920},
+		{99, 0},
+		{-99, 0},
+	} {
+		mon, ok := selectMonitorRect(monitors, tc.pref)
+		if !ok || mon.X != tc.wantX {
+			t.Fatalf("selectMonitorRect(pref=%d) = (%+v, %v), want X=%d", tc.pref, mon, ok, tc.wantX)
+		}
+	}
+
+	x, y := computeHUDPosition(monitorRect{X: 100, Y: 50, Width: 1920, Height: 1080}, 460, 240)
+	if x != 100+1920-460-hudMarginPx || y != 50+hudMarginPx {
+		t.Fatalf("computeHUDPosition() = (%d, %d)", x, y)
+	}
+	cx, cy := computeHUDPosition(monitorRect{X: 10, Y: 20, Width: 200, Height: 100}, 460, 240)
+	if cx != 10 || cy != 20+hudMarginPx {
+		t.Fatalf("clamped computeHUDPosition() = (%d, %d), want (10, %d)", cx, cy, 20+hudMarginPx)
+	}
+}
+
+func TestSelectBestProjectAndIsWatcherRunning(t *testing.T) {
+	testutil.SetupEnv(t)
+
+	projA := paths.ResolveAbs(t.TempDir())
+	projB := paths.ResolveAbs(t.TempDir())
+	for _, p := range []string{projA, projB} {
+		if _, err := retasign.WriteSignature(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testutil.WriteFile(t, filepath.Join(projA, "other.go"), "package a\n")
+	testutil.WriteFile(t, filepath.Join(projB, "target.go"), "package b\nfunc hello() {}\n")
+
+	ops := []ParsedOp{{
+		Index:    1,
+		FilePath: "target.go",
+		Kind:     OpReplace,
+		Find:     "func hello() {}",
+		Replace:  "func hello() int { return 1 }",
+	}}
+	bestRoot, bestRes, ok := selectBestProject([]string{projA, projB}, ops)
+	if !ok || bestRoot != projB || bestRes.Summary.Green != 1 {
+		t.Fatalf("selectBestProject() = (%q, %+v, %v), want %q with Green=1", bestRoot, bestRes.Summary, ok, projB)
+	}
+
+	unmatchedOps := []ParsedOp{{
+		Index:    1,
+		FilePath: "absent.go",
+		Kind:     OpReplace,
+		Find:     "old()",
+		Replace:  "new()",
+	}}
+	if _, _, ok := selectBestProject([]string{projA, projB}, unmatchedOps); ok {
+		t.Fatal("expected selectBestProject to return false when no project has actionable match")
+	}
+
+	if IsWatcherRunning() {
+		t.Fatal("expected IsWatcherRunning() == false without watch.json")
+	}
+
+	statePath, err := paths.WatchStateFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, statePath, "{bad-json")
+	if IsWatcherRunning() {
+		t.Fatal("expected IsWatcherRunning() == false on corrupt watch.json")
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ping" && r.URL.Query().Get("token") == "tok-watch" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	srv.Listener = ln
+	srv.Start()
+	defer srv.Close()
+
+	port := ln.Addr().(*net.TCPAddr).Port
+	if _, err := writeWatchState(port, "tok-watch"); err != nil {
+		t.Fatal(err)
+	}
+	if !IsWatcherRunning() {
+		t.Fatal("expected IsWatcherRunning() == true when ping returns 200")
+	}
+
+	srv.Close()
+	if IsWatcherRunning() {
+		t.Fatal("expected IsWatcherRunning() == false after server closes")
+	}
+}
+
+func TestStopBackgroundWatchViaHTTPShutdown(t *testing.T) {
+	testutil.SetupEnv(t)
+
+	shutCh := make(chan struct{})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var srv *httptest.Server
+	srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := r.URL.Query().Get("token")
+		if tok != "stop-tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/ping":
+			w.WriteHeader(http.StatusOK)
+		case "/api/hud/shutdown":
+			w.WriteHeader(http.StatusOK)
+			close(shutCh)
+			go srv.Close()
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	srv.Listener = ln
+	srv.Start()
+	defer srv.Close()
+
+	port := ln.Addr().(*net.TCPAddr).Port
+	statePath, err := writeWatchState(port, "stop-tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stopped, pid, err := StopBackgroundWatch()
+	if err != nil || !stopped || pid == 0 {
+		t.Fatalf("StopBackgroundWatch() = (%v, %d, %v), want (true, >0, nil)", stopped, pid, err)
+	}
+	testutil.AssertFileNotExists(t, statePath)
+	<-shutCh
+}
+
+func TestHasActionableMatchAllowsExistingFileRedMatch(t *testing.T) {
+	existingRed := AnalyzeResult{
+		Operations: []AnalyzedOp{{
+			FileExists: true,
+			CanApply:   true,
+			Blocked:    false,
+			Score:      75,
+			Tier:       TierRed,
+		}},
+		Summary: AnalyzeSummary{Total: 1, Red: 1},
+	}
+	if !hasActionableMatch(existingRed) {
+		t.Fatal("expected existing non-blocked Red match to be actionable")
+	}
+
+	blockedRed := AnalyzeResult{
+		Operations: []AnalyzedOp{{
+			FileExists: false,
+			CanApply:   false,
+			Blocked:    true,
+			Tier:       TierRed,
+		}},
+		Summary: AnalyzeSummary{Total: 1, Red: 1},
+	}
+	if hasActionableMatch(blockedRed) {
+		t.Fatal("expected blocked Red match on missing file not to be actionable")
+	}
+	_ = config.HUDEnabled()
+}

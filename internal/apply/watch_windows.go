@@ -5,17 +5,40 @@ package apply
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unsafe"
 
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"golang.org/x/sys/windows"
 )
+
+func configureDetachedCmd(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW,
+	}
+}
+
+func terminateWatchPID(pid int) error {
+	if pid <= 0 {
+		return nil
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, uint32(pid))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = windows.CloseHandle(h)
+	}()
+	return windows.TerminateProcess(h, 0)
+}
 
 const (
 	wmDestroy            = 0x0002
@@ -40,6 +63,7 @@ var (
 	procPostQuitMessage          = winUser32.NewProc("PostQuitMessage")
 	procAddClipboardFormatLst    = winUser32.NewProc("AddClipboardFormatListener")
 	procRemoveClipboardFormatLst = winUser32.NewProc("RemoveClipboardFormatListener")
+	procGetClipboardSeqNum       = winUser32.NewProc("GetClipboardSequenceNumber")
 	procGetModuleHandleW         = winKernel32.NewProc("GetModuleHandleW")
 
 	monitorEnumMu   sync.Mutex
@@ -178,7 +202,11 @@ func findOpenTerminalDirs() []string {
 	return dirs
 }
 
-func watchClipboardEvents(ctx context.Context, onEvent func()) error {
+func launchSafariHUD(string, int, int, bool, int, int) bool {
+	return false
+}
+
+func watchClipboardEvents(ctx context.Context, onEvent func(isCopyEvent bool)) error {
 	notifyCh := make(chan struct{}, 1)
 	hwndCh := make(chan uintptr, 1)
 	errCh := make(chan error, 1)
@@ -204,7 +232,7 @@ func watchClipboardEvents(ctx context.Context, onEvent func()) error {
 			}
 			return nil
 		case <-notifyCh:
-			onEvent()
+			onEvent(true)
 		case loopErr := <-errCh:
 			if loopErr != nil {
 				return runFallbackClipboardTicker(ctx, onEvent)
@@ -214,15 +242,21 @@ func watchClipboardEvents(ctx context.Context, onEvent func()) error {
 	}
 }
 
-func runFallbackClipboardTicker(ctx context.Context, onEvent func()) error {
+func runFallbackClipboardTicker(ctx context.Context, onEvent func(isCopyEvent bool)) error {
 	ticker := time.NewTicker(clipboardPollInterval)
 	defer ticker.Stop()
+	lastSeq, _, _ := procGetClipboardSeqNum.Call()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			onEvent()
+			seq, _, _ := procGetClipboardSeqNum.Call()
+			isCopy := seq != 0 && seq != lastSeq
+			if seq != 0 {
+				lastSeq = seq
+			}
+			onEvent(isCopy)
 		}
 	}
 }

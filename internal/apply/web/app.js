@@ -14,6 +14,7 @@ var selectedCand = {};
 var checkedMap = {};
 var expandedMap = {};
 var appliedMap = {};
+var rawViewMap = {};
 var applyTiers = { green: true, yellow: false, red: false };
 var inputHistory = [];
 var inputHistoryIndex = -1;
@@ -263,6 +264,7 @@ function loadClipboard() {
         selectedCand = {};
         checkedMap = {};
         expandedMap = {};
+        rawViewMap = {};
         analysisData = analyzeRes.analysis;
         setBusy(false);
         showToast("Loaded clipboard and analyzed.", "ok");
@@ -322,6 +324,7 @@ function reanalyze(resetState) {
         selectedCand = {};
         checkedMap = {};
         expandedMap = {};
+        rawViewMap = {};
       }
       if (input && data.markdown && !input.value) {
         input.value = data.markdown;
@@ -608,6 +611,107 @@ function findOpById(opId) {
   return null;
 }
 
+function getRawMarkdownText(op) {
+  if (!op) return "";
+  if (op.raw_markdown) return op.raw_markdown;
+  var parts = [];
+  if (op.find) {
+    parts.push("Find:\n" + op.find);
+  }
+  if (op.replace) {
+    parts.push("Replace:\n" + op.replace);
+  }
+  return parts.join("\n\n");
+}
+
+function renderRawBody(op) {
+  var rawText = getRawMarkdownText(op);
+  return (
+    '<div class="raw-container">' +
+    '<div class="raw-head">' +
+    "<span>Raw Markdown (this block)</span>" +
+    '<button type="button" class="btn-copy-raw" data-id="' +
+    op.id +
+    '" onclick="copyRawMarkdown(this)">Copy Raw</button>' +
+    "</div>" +
+    '<pre class="raw-view"><code>' +
+    escapeHtml(rawText) +
+    "</code></pre>" +
+    "</div>"
+  );
+}
+
+function toggleRawView(btn) {
+  var opId = btn.dataset.id;
+  var op = findOpById(opId);
+  if (!op) return;
+
+  if (rawViewMap[opId]) {
+    delete rawViewMap[opId];
+  } else {
+    rawViewMap[opId] = true;
+  }
+
+  var oldCard = btn.closest(".card");
+  if (!oldCard || !oldCard.parentNode) {
+    render();
+    return;
+  }
+  var inGroup = oldCard.parentNode.classList.contains("file-group");
+  var nextCard = buildCardElement(op, inGroup);
+  oldCard.parentNode.replaceChild(nextCard, oldCard);
+}
+
+function copyTextFallback(text) {
+  var ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.top = "-9999px";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  var ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch (e) {
+    ok = false;
+  }
+  document.body.removeChild(ta);
+  return ok;
+}
+
+function copyTextToClipboard(text, successMsg) {
+  if (!text) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard
+      .writeText(text)
+      .then(function () {
+        showToast(successMsg, "ok");
+      })
+      .catch(function () {
+        if (copyTextFallback(text)) {
+          showToast(successMsg, "ok");
+        } else {
+          showToast("Clipboard copy failed in this browser.", "warn");
+        }
+      });
+    return;
+  }
+  if (copyTextFallback(text)) {
+    showToast(successMsg, "ok");
+  } else {
+    showToast("Clipboard API unavailable in this browser.", "warn");
+  }
+}
+
+function copyRawMarkdown(btn) {
+  var op = findOpById(btn.dataset.id);
+  var rawText = getRawMarkdownText(op);
+  if (!rawText) return;
+  copyTextToClipboard(rawText, "Copied raw Markdown block to clipboard.");
+}
+
 function toggleCodeExpand(container, event) {
   if (suppressExpandClick) {
     suppressExpandClick = false;
@@ -824,8 +928,12 @@ function handleOpenClick(btn) {
 
 function buildCardElement(op, inGroup) {
   var isApplied = !!appliedMap[op.id];
+  var isRawOpen = !!rawViewMap[op.id];
   var card = document.createElement("section");
-  card.className = "card " + (isApplied ? "applied" : op.tier);
+  card.className =
+    "card " +
+    (isApplied ? "applied" : op.tier) +
+    (isRawOpen ? " is-raw-open" : "");
 
   var cands = op.candidates || [];
   var candIdx = selectedCand[op.id] || 0;
@@ -917,7 +1025,10 @@ function buildCardElement(op, inGroup) {
     : "";
 
   var diffHtml = "";
-  if (!isApplied) {
+  var rawText = getRawMarkdownText(op);
+  if (isRawOpen && rawText) {
+    diffHtml = renderRawBody(op);
+  } else if (!isApplied) {
     var rows = buildDiffRows(op, cand, cands);
     if (rows.length > 0) {
       var isCollapsible = rows.length > COLLAPSE_THRESHOLD_LINES;
@@ -950,6 +1061,16 @@ function buildCardElement(op, inGroup) {
       '" onclick="copyReplaceCode(this)">Copy New Code</button>';
   }
 
+  var rawBtnHtml = rawText
+    ? '<button type="button" class="btn-raw-code' +
+      (isRawOpen ? " active" : "") +
+      '" data-id="' +
+      op.id +
+      '" onclick="toggleRawView(this)" title="View pasted raw Markdown for this block" aria-pressed="' +
+      (isRawOpen ? "true" : "false") +
+      '">Raw</button>'
+    : "";
+
   card.innerHTML =
     '<div class="card-head">' +
     '<div class="card-left">' +
@@ -966,6 +1087,7 @@ function buildCardElement(op, inGroup) {
     '<div class="card-right">' +
     selectorHtml +
     copyCodeHtml +
+    rawBtnHtml +
     '<button type="button" class="btn-apply-one" data-id="' +
     op.id +
     '" onclick="applySingle(this)" ' +
@@ -992,18 +1114,7 @@ function buildCardElement(op, inGroup) {
 function copyReplaceCode(btn) {
   var op = findOpById(btn.dataset.id);
   if (!op || !op.replace) return;
-  if (!navigator.clipboard || !navigator.clipboard.writeText) {
-    showToast("Clipboard API unavailable in this browser.", "warn");
-    return;
-  }
-  navigator.clipboard
-    .writeText(op.replace)
-    .then(function () {
-      showToast("Copied replacement code to clipboard.", "ok");
-    })
-    .catch(function (err) {
-      showToast("Copy failed: " + err.message, "err");
-    });
+  copyTextToClipboard(op.replace, "Copied replacement code to clipboard.");
 }
 
 function render() {

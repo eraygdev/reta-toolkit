@@ -10,20 +10,23 @@ import (
 )
 
 const (
-	exactMatchScore    = 100
-	tokenFormatScore   = 96
-	minYellowScore     = 90
-	minFuzzyScore      = 65
-	maxFuzzyScore      = 95
-	scopeLookbackLines = 40
-	minTokenMatchCount = 3
-	fuzzyWindowDelta   = 2
-	lineSimWeight      = 0.55
-	charSimWeight      = 0.45
-	scorePercentScale  = 100.0
-	roundHalfOffset    = 0.5
-	minBigramLen       = 2
-	diffContextLines   = 2
+	exactMatchScore      = 100
+	tokenFormatScore     = 96
+	minYellowScore       = 90
+	minFuzzyScore        = 65
+	maxFuzzyScore        = 95
+	scopeLookbackLines   = 40
+	minTokenMatchCount   = 3
+	fuzzyWindowDelta     = 4
+	maxFuzzyCandidates   = 3
+	fuzzyCandidateSpread = 8
+	maxBacktickScanBytes = 2048
+	lineSimWeight        = 0.55
+	charSimWeight        = 0.45
+	scorePercentScale    = 100.0
+	roundHalfOffset      = 0.5
+	minBigramLen         = 2
+	diffContextLines     = 2
 )
 
 type lineSpan struct {
@@ -650,7 +653,13 @@ func tokenize(src string) []lexToken {
 			i = nextIdx
 			continue
 		}
-		if ch == '\'' || ch == '"' {
+		if ch == '/' && i+1 < length && src[i+1] == '*' {
+			tok, nextIdx := scanBlockCommentToken(src, i)
+			raw = append(raw, tok)
+			i = nextIdx
+			continue
+		}
+		if ch == '\'' || ch == '"' || ch == '`' {
 			tok, nextIdx := scanStringToken(src, i)
 			raw = append(raw, tok)
 			i = nextIdx
@@ -688,13 +697,34 @@ func scanCommentToken(src string, start int) (lexToken, int) {
 	}, idx
 }
 
+func scanBlockCommentToken(src string, start int) (lexToken, int) {
+	endIdx := strings.Index(src[start+2:], "*/")
+	idx := len(src)
+	if endIdx >= 0 {
+		idx = start + 2 + endIdx + 2
+	}
+	return lexToken{
+		Kind:      lexComment,
+		Norm:      strings.Join(strings.Fields(src[start:idx]), " "),
+		StartByte: start,
+		EndByte:   idx,
+	}, idx
+}
+
 func scanStringToken(src string, start int) (lexToken, int) {
 	quote := src[start]
 	idx := start + 1
+	limit := len(src)
+	if quote == '`' && start+maxBacktickScanBytes < limit {
+		limit = start + maxBacktickScanBytes
+	}
+	if quote == '`' && strings.IndexByte(src[idx:limit], '`') < 0 {
+		return lexToken{Kind: lexPunct, Norm: "`", StartByte: start, EndByte: start + 1}, start + 1
+	}
 	var content strings.Builder
-	for idx < len(src) {
+	for idx < limit {
 		ch := src[idx]
-		if ch == '\\' && idx+1 < len(src) {
+		if quote != '`' && ch == '\\' && idx+1 < limit {
 			next := src[idx+1]
 			if next == quote || next == '\\' {
 				content.WriteByte(next)
@@ -709,7 +739,7 @@ func scanStringToken(src string, start int) (lexToken, int) {
 			idx++
 			break
 		}
-		if ch == '\n' {
+		if quote != '`' && ch == '\n' {
 			break
 		}
 		content.WriteByte(ch)
@@ -841,14 +871,29 @@ func normalizeLineForFuzzy(line string) string {
 	return strings.Join(strings.Fields(line), " ")
 }
 
+func filterNonEmptyLines(lines []string) []string {
+	var out []string
+	for _, ln := range lines {
+		if ln != "" {
+			out = append(out, ln)
+		}
+	}
+	if len(out) == 0 {
+		return lines
+	}
+	return out
+}
+
 func lineSequenceSimilarity(first, second []string) int {
 	if len(first) == 0 || len(second) == 0 {
 		return 0
 	}
-	dp := computeStringSliceLCS(first, second)
-	lcsLines := dp[len(first)][len(second)]
-	lineRatio := float64(2*lcsLines) / float64(len(first)+len(second))
-	charScore := charBigramSimilarity(strings.Join(first, "\n"), strings.Join(second, "\n"))
+	a := filterNonEmptyLines(first)
+	b := filterNonEmptyLines(second)
+	dp := computeStringSliceLCS(a, b)
+	lcsLines := dp[len(a)][len(b)]
+	lineRatio := float64(2*lcsLines) / float64(len(a)+len(b))
+	charScore := charBigramSimilarity(strings.Join(a, "\n"), strings.Join(b, "\n"))
 
 	combined := int(((lineRatio*lineSimWeight + charScore*charSimWeight) * scorePercentScale) + roundHalfOffset)
 	return minInt(combined, maxFuzzyScore)
@@ -896,6 +941,13 @@ func charBigramSimilarity(first, second string) float64 {
 	return float64(2*matches) / float64((len(first)-1)+(len(second)-1))
 }
 
+type fuzzyWindow struct {
+	score      int
+	start      int
+	end        int
+	scopeMatch bool
+}
+
 func findFuzzyMatches(req matchRequest, scopeHint string) []MatchCandidate {
 	rawFind := trimOuterBlankLines(strings.Split(req.findText, "\n"))
 	if len(rawFind) == 0 || len(req.spans) == 0 {
@@ -909,27 +961,31 @@ func findFuzzyMatches(req matchRequest, scopeHint string) []MatchCandidate {
 	minWin := maxInt(1, len(normFind)-fuzzyWindowDelta)
 	maxWin := minInt(len(req.spans), len(normFind)+fuzzyWindowDelta)
 
-	bestScore, bestStart, bestEnd := findBestFuzzyWindow(normFile, normFind, req.spans, scopeHint, minWin, maxWin)
-	if bestScore < minFuzzyScore || bestStart < 0 {
+	windows := collectFuzzyWindows(normFile, normFind, req.spans, scopeHint, minWin, maxWin)
+	if len(windows) == 0 {
 		return nil
 	}
 
-	startByte := req.spans[bestStart].StartByte
-	endByte := req.spans[bestEnd].EndByte
-	matched := req.fileText[startByte:endByte]
-	winIndent := commonIndentPrefix(strings.Split(matched, "\n"))
-	return []MatchCandidate{newMatchCandidate(candidateInput{
-		startByte: startByte,
-		endByte:   endByte,
-		startLine: bestStart + 1,
-		endLine:   bestEnd + 1,
-		score:     bestScore,
-		method:    MethodFuzzy,
-		matched:   matched,
-		repRaw:    reindentText(req.repText, findIndent, winIndent),
-		kind:      req.kind,
-		spans:     req.spans,
-	})}
+	candidates := make([]MatchCandidate, 0, len(windows))
+	for _, w := range windows {
+		startByte := req.spans[w.start].StartByte
+		endByte := req.spans[w.end].EndByte
+		matched := req.fileText[startByte:endByte]
+		winIndent := commonIndentPrefix(strings.Split(matched, "\n"))
+		candidates = append(candidates, newMatchCandidate(candidateInput{
+			startByte: startByte,
+			endByte:   endByte,
+			startLine: w.start + 1,
+			endLine:   w.end + 1,
+			score:     w.score,
+			method:    MethodFuzzy,
+			matched:   matched,
+			repRaw:    reindentText(req.repText, findIndent, winIndent),
+			kind:      req.kind,
+			spans:     req.spans,
+		}))
+	}
+	return candidates
 }
 
 func normalizeLinesForFuzzy(lines []string) []string {
@@ -948,30 +1004,84 @@ func normalizeSpansForFuzzy(spans []lineSpan) []string {
 	return out
 }
 
-func findBestFuzzyWindow(normFile, normFind []string, spans []lineSpan, scopeHint string, minWin, maxWin int) (bestScore, bestStart, bestEnd int) {
-	bestStart = -1
-	bestEnd = -1
+func collectFuzzyWindows(normFile, normFind []string, spans []lineSpan, scopeHint string, minWin, maxWin int) []fuzzyWindow {
 	targetScope := scopeHint
 	if dotIdx := strings.LastIndexByte(targetScope, '.'); dotIdx >= 0 && dotIdx+1 < len(targetScope) {
 		targetScope = targetScope[dotIdx+1:]
 	}
-	bestScopeMatch := false
+
+	var scored []fuzzyWindow
+	bestScore := 0
 	for winLen := minWin; winLen <= maxWin; winLen++ {
 		for i := 0; i <= len(normFile)-winLen; i++ {
 			score := lineSequenceSimilarity(normFile[i:i+winLen], normFind)
-			if score < bestScore {
+			if score < minFuzzyScore {
 				continue
 			}
-			scopeMatch := targetScope != "" && strings.EqualFold(detectEnclosingScope(spans, i+1), targetScope)
-			if score > bestScore || (score == bestScore && scopeMatch && !bestScopeMatch) {
+			if score > bestScore {
 				bestScore = score
-				bestStart = i
-				bestEnd = i + winLen - 1
-				bestScopeMatch = scopeMatch
 			}
+			scopeMatch := targetScope != "" && strings.EqualFold(detectEnclosingScope(spans, i+1), targetScope)
+			scored = append(scored, fuzzyWindow{
+				score:      score,
+				start:      i,
+				end:        i + winLen - 1,
+				scopeMatch: scopeMatch,
+			})
 		}
 	}
-	return bestScore, bestStart, bestEnd
+	if len(scored) == 0 {
+		return nil
+	}
+
+	minKeep := maxInt(minFuzzyScore, bestScore-fuzzyCandidateSpread)
+	sortWindowsDesc(scored)
+
+	var picked []fuzzyWindow
+	for _, cand := range scored {
+		if cand.score < minKeep {
+			break
+		}
+		if overlapsPickedWindow(cand, picked) {
+			continue
+		}
+		picked = append(picked, cand)
+		if len(picked) >= maxFuzzyCandidates {
+			break
+		}
+	}
+	return picked
+}
+
+func sortWindowsDesc(windows []fuzzyWindow) {
+	for i := 1; i < len(windows); i++ {
+		cur := windows[i]
+		j := i - 1
+		for j >= 0 && windowBetter(cur, windows[j]) {
+			windows[j+1] = windows[j]
+			j--
+		}
+		windows[j+1] = cur
+	}
+}
+
+func windowBetter(a, b fuzzyWindow) bool {
+	if a.score != b.score {
+		return a.score > b.score
+	}
+	if a.scopeMatch != b.scopeMatch {
+		return a.scopeMatch
+	}
+	return a.start < b.start
+}
+
+func overlapsPickedWindow(cand fuzzyWindow, picked []fuzzyWindow) bool {
+	for _, p := range picked {
+		if cand.start <= p.end && p.start <= cand.end {
+			return true
+		}
+	}
+	return false
 }
 
 func minInt(first, second int) int {

@@ -79,6 +79,18 @@ func TestConfigLoadSanitization(t *testing.T) {
 			key:     "search-depth",
 			wantVal: "4",
 		},
+		{
+			name:    "invalid_hud_fallback",
+			raw:     "hud=maybe\n",
+			key:     "hud",
+			wantVal: DefaultHUD,
+		},
+		{
+			name:    "invalid_hud_monitor_fallback",
+			raw:     "hud-monitor=2\n",
+			key:     "hud-monitor",
+			wantVal: DefaultHUDMonitor,
+		},
 	}
 
 	for _, tc := range cases {
@@ -103,6 +115,10 @@ func TestConfigValidationErrors(t *testing.T) {
 	}{
 		{"unknown_key", []string{"unknown"}, 1},
 		{"invalid_hints", []string{"hints", "maybe"}, 2},
+		{"invalid_hud", []string{"hud", "maybe"}, 2},
+		{"hud_monitor_too_high", []string{"hud-monitor", "2"}, 2},
+		{"hud_monitor_too_low", []string{"--", "hud-monitor", "-2"}, 2},
+		{"hud_monitor_non_numeric", []string{"hud-monitor", "left"}, 2},
 		{"zero_search_depth", []string{"search-depth", "0"}, 2},
 		{"bad_flag", []string{"--bad-flag"}, 2},
 		{"agents_file_parent_traversal", []string{"agents-file", "../escape.md"}, 2},
@@ -192,4 +208,38 @@ func TestConfigAgentsFileTemplateAndListing(t *testing.T) {
 	err, noteOut := testutil.CaptureStdoutErr(t, func() error { return Run([]string{"agents-template", tplPath}) })
 	testutil.AssertExitCode(t, err, 0)
 	testutil.AssertContains(t, noteOut, "currently disabled")
+}
+
+func TestConfigHUDAndMonitorSettings(t *testing.T) {
+	testutil.SetupEnv(t)
+
+	if HUDEnabled() {
+		t.Fatal("expected default HUDEnabled() == false")
+	}
+	if got := HUDMonitor(); got != 0 {
+		t.Fatalf("expected default HUDMonitor() == 0, got %d", got)
+	}
+
+	testutil.AssertExitCode(t, Run([]string{"hud", "on"}), 0)
+	if !HUDEnabled() {
+		t.Fatal("expected HUDEnabled() == true after setting on")
+	}
+	testutil.AssertExitCode(t, Run([]string{"hud", "off"}), 0)
+	if HUDEnabled() {
+		t.Fatal("expected HUDEnabled() == false after setting off")
+	}
+
+	for _, tc := range []struct {
+		in   string
+		want int
+	}{
+		{"-1", -1},
+		{"0", 0},
+		{"1", 1},
+	} {
+		testutil.AssertExitCode(t, Run([]string{"--", "hud-monitor", tc.in}), 0)
+		if got := HUDMonitor(); got != tc.want {
+			t.Fatalf("HUDMonitor() after %q = %d, want %d", tc.in, got, tc.want)
+		}
+	}
 }

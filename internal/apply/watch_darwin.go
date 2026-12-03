@@ -75,15 +75,76 @@ func findOpenTerminalDirs() []string {
 	return dirs
 }
 
-func watchClipboardEvents(ctx context.Context, onEvent func()) error {
+func darwinPasteboardChangeCount() (int, bool) {
+	osaBin, err := exec.LookPath("osascript")
+	if err != nil {
+		return 0, false
+	}
+	out, err := exec.Command(osaBin, "-l", "JavaScript", "-e", `ObjC.import("AppKit"); $.NSPasteboard.generalPasteboard.changeCount;`).Output()
+	if err != nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+func launchSafariHUD(hudURL string, width, height int, hasPos bool, winX, winY int) bool {
+	osaBin, err := exec.LookPath("osascript")
+	if err != nil {
+		return false
+	}
+	if !hasPos {
+		winX, winY = 80, 80
+	}
+	script := `on run argv
+	set targetURL to item 1 of argv
+	set x1 to (item 2 of argv) as integer
+	set y1 to (item 3 of argv) as integer
+	set x2 to (item 4 of argv) as integer
+	set y2 to (item 5 of argv) as integer
+	tell application "Safari"
+		activate
+		make new document with properties {URL:targetURL}
+		set bounds of front window to {x1, y1, x2, y2}
+	end tell
+end run`
+	cmd := exec.Command(
+		osaBin, "-e", script, hudURL,
+		strconv.Itoa(winX), strconv.Itoa(winY),
+		strconv.Itoa(winX+width), strconv.Itoa(winY+height),
+	)
+	return cmd.Run() == nil
+}
+
+func watchClipboardEvents(ctx context.Context, onEvent func(isCopyEvent bool)) error {
 	ticker := time.NewTicker(clipboardPollInterval)
 	defer ticker.Stop()
+	lastCount := -1
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			onEvent()
+			if len(findOpenRetaProjects()) == 0 {
+				continue
+			}
+			count, ok := darwinPasteboardChangeCount()
+			if ok {
+				if lastCount == -1 {
+					lastCount = count
+					onEvent(false)
+					continue
+				}
+				if count != lastCount {
+					lastCount = count
+					onEvent(true)
+					continue
+				}
+			}
+			onEvent(false)
 		}
 	}
 }

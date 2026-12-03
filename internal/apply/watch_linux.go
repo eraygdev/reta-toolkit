@@ -92,10 +92,20 @@ func findOpenTerminalDirs() []string {
 		seen[cwd] = true
 		dirs = append(dirs, cwd)
 	}
+	for _, d := range openVSCodeWorkspaceDirs() {
+		if d != "" && !seen[d] {
+			seen[d] = true
+			dirs = append(dirs, d)
+		}
+	}
 	return dirs
 }
 
-func watchClipboardEvents(ctx context.Context, onEvent func()) error {
+func launchSafariHUD(string, int, int, bool, int, int) bool {
+	return false
+}
+
+func watchClipboardEvents(ctx context.Context, onEvent func(isCopyEvent bool)) error {
 	if os.Getenv("WAYLAND_DISPLAY") != "" {
 		if wlPaste, err := exec.LookPath("wl-paste"); err == nil {
 			if runWaylandWatch(ctx, wlPaste, onEvent) {
@@ -115,12 +125,12 @@ func watchClipboardEvents(ctx context.Context, onEvent func()) error {
 			if len(findOpenRetaProjects()) == 0 {
 				continue
 			}
-			onEvent()
+			onEvent(false)
 		}
 	}
 }
 
-func runWaylandWatch(ctx context.Context, wlPaste string, onEvent func()) bool {
+func runWaylandWatch(ctx context.Context, wlPaste string, onEvent func(isCopyEvent bool)) bool {
 	cmd := exec.CommandContext(ctx, wlPaste, "--watch", "sh", "-c", "printf '\\n'")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -134,7 +144,7 @@ func runWaylandWatch(ctx context.Context, wlPaste string, onEvent func()) bool {
 		if ctx.Err() != nil {
 			break
 		}
-		onEvent()
+		onEvent(true)
 	}
 	_ = cmd.Wait()
 	return ctx.Err() != nil

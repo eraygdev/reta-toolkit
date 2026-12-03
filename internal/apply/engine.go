@@ -1,11 +1,13 @@
 package apply
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,16 +28,26 @@ const (
 	// ScopeGlobal tracks global CLI undo/redo history.
 	ScopeGlobal = "global"
 
-	undoSubDir      = "undo"
-	undoStepsDir    = "steps"
-	undoBeforeDir   = "before"
-	undoAfterDir    = "after"
-	undoStateFile   = "state.json"
-	undoMetaFile    = "meta.json"
-	maxUndoSteps    = 20
-	tokenByteLength = 16
-	stepTokenBytes  = 4
+	undoSubDir             = "undo"
+	undoStepsDir           = "steps"
+	undoBeforeDir          = "before"
+	undoAfterDir           = "after"
+	undoStateFile          = "state.json"
+	undoMetaFile           = "meta.json"
+	maxUndoSteps           = 20
+	tokenByteLength        = 16
+	stepTokenBytes         = 4
+	utf8BOM                = "\xef\xbb\xbf"
+	minShrinkWarnBytes     = 500
+	maxWorkspaceScanFiles  = 5000
+	maxBasenameSuggestions = 3
 )
+
+var indexSkipDirs = map[string]bool{
+	".git": true, "node_modules": true, "vendor": true, ".venv": true,
+	"venv": true, "dist": true, "build": true, "target": true,
+	"exports": true, "__pycache__": true,
+}
 
 var protectedPaths = map[string]bool{
 	".env":      true,
@@ -221,6 +233,7 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 		HasRedo: hasRedo,
 	}
 
+	var basenameIndex map[string][]string
 	virtualFiles := make(map[string]string)
 	loadVirtual := func(abs string) (string, bool, error) {
 		if content, ok := virtualFiles[abs]; ok {
@@ -241,14 +254,15 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 	for i, op := range rawOps {
 		id := fmt.Sprintf("op-%d", i+1)
 		analyzed := AnalyzedOp{
-			ID:         id,
-			Index:      i + 1,
-			Language:   op.Language,
-			Kind:       op.Kind,
-			Find:       op.Find,
-			Replace:    op.Replace,
-			HasElision: op.HasElision,
-			Warnings:   op.Warnings,
+			ID:          id,
+			Index:       i + 1,
+			Language:    op.Language,
+			Kind:        op.Kind,
+			Find:        op.Find,
+			Replace:     op.Replace,
+			RawMarkdown: op.RawMarkdown,
+			HasElision:  op.HasElision,
+			Warnings:    append([]string(nil), op.Warnings...),
 		}
 
 		absPath, relPath, err := resolveSafeProjectPath(root, op.FilePath)
@@ -288,6 +302,33 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 			res.Operations = append(res.Operations, analyzed)
 			continue
 		}
+
+		resolvedByBasename := false
+		var ambiguousMatches []string
+		if !exists && op.Kind != OpWriteFile && !strings.Contains(relPath, "/") {
+			if basenameIndex == nil {
+				basenameIndex = buildBasenameIndex(root)
+			}
+			matches := basenameIndex[filepath.Base(relPath)]
+			if len(matches) == 1 {
+				candAbs, candRel, candErr := resolveSafeProjectPath(root, matches[0])
+				if candErr == nil {
+					if candText, candExists, candReadErr := loadVirtual(candAbs); candReadErr == nil && candExists {
+						absPath = candAbs
+						relPath = candRel
+						fileText = candText
+						exists = true
+						resolvedByBasename = true
+						analyzed.AbsPath = absPath
+						analyzed.FilePath = relPath
+						analyzed.Warnings = append(analyzed.Warnings, fmt.Sprintf("Resolved filename '%s' to '%s'.", op.FilePath, relPath))
+					}
+				}
+			} else if len(matches) > 1 {
+				ambiguousMatches = matches
+			}
+		}
+
 		analyzed.FileExists = exists
 
 		switch op.Kind {
@@ -296,7 +337,7 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 			if !exists {
 				analyzed.Tier = TierRed
 				analyzed.Blocked = true
-				analyzed.Reason = "File does not exist."
+				analyzed.Reason = missingFileReason(relPath, ambiguousMatches)
 			} else {
 				analyzed.Tier = TierYellow
 				analyzed.Score = exactMatchScore
@@ -325,6 +366,11 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 				analyzed.Score = exactMatchScore
 				analyzed.CanApply = true
 				analyzed.Reason = "Overwrite entire existing file."
+				normReplace := fsutil.NormalizeText(op.Replace)
+				if len(fileText) >= minShrinkWarnBytes && len(normReplace) < len(fileText)/2 {
+					analyzed.Warnings = append(analyzed.Warnings,
+						fmt.Sprintf("Full-file overwrite reduces file from %d to %d bytes; verify no code was truncated.", len(fileText), len(normReplace)))
+				}
 			}
 			analyzed.Candidates = []MatchCandidate{{
 				StartByte:   0,
@@ -342,7 +388,7 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 			if !exists {
 				analyzed.Tier = TierRed
 				analyzed.Blocked = true
-				analyzed.Reason = fmt.Sprintf("File '%s' not found.", relPath)
+				analyzed.Reason = missingFileReason(relPath, ambiguousMatches)
 				res.Operations = append(res.Operations, analyzed)
 				continue
 			}
@@ -361,19 +407,25 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 				analyzed.Tier = TierRed
 				analyzed.Blocked = true
 			case len(cands) == 1:
-				if bestScore >= exactMatchScore {
+				if bestScore >= exactMatchScore && !resolvedByBasename {
 					analyzed.Tier = TierGreen
-				} else if bestScore >= minYellowScore {
+				} else if bestScore >= minYellowScore || (bestScore >= exactMatchScore && resolvedByBasename) {
 					analyzed.Tier = TierYellow
 				} else {
 					analyzed.Tier = TierRed
 				}
 				analyzed.CanApply = true
 			default:
-				analyzed.Tier = TierYellow
+				if bestScore < minYellowScore {
+					analyzed.Tier = TierRed
+				} else {
+					analyzed.Tier = TierYellow
+				}
 				analyzed.CanApply = true
 				if op.Kind == OpReplaceAll {
 					analyzed.Reason = fmt.Sprintf("%d occurrences will be replaced.", len(cands))
+				} else if method == MethodFuzzy {
+					analyzed.Reason = fmt.Sprintf("%d fuzzy matches found — pick target line.", len(cands))
 				} else {
 					analyzed.Reason = fmt.Sprintf("%d occurrences found — pick target line.", len(cands))
 				}
@@ -382,6 +434,8 @@ func AnalyzeWorkspaceForScope(root string, rawOps []ParsedOp, scope string) (Ana
 
 		res.Operations = append(res.Operations, analyzed)
 	}
+
+	detectBatchOverlaps(res.Operations)
 
 	for _, op := range res.Operations {
 		res.Summary.Total++
@@ -472,7 +526,116 @@ func ApplySelectedWithScope(root string, rawOps []ParsedOp, selectedIDs map[stri
 	return appliedIDs, nil
 }
 
+func buildBasenameIndex(root string) map[string][]string {
+	resolvedRoot := paths.ResolveAbs(root)
+	index := make(map[string][]string)
+	count := 0
+	_ = filepath.WalkDir(resolvedRoot, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if p != resolvedRoot && indexSkipDirs[name] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, relErr := filepath.Rel(resolvedRoot, p)
+		if relErr != nil {
+			return nil
+		}
+		relPosix := filepath.ToSlash(rel)
+		if isProtectedTarget(name, relPosix) {
+			return nil
+		}
+		index[name] = append(index[name], relPosix)
+		count++
+		if count >= maxWorkspaceScanFiles {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return index
+}
+
+func missingFileReason(relPath string, ambiguous []string) string {
+	if len(ambiguous) > 1 {
+		limit := minInt(len(ambiguous), maxBasenameSuggestions)
+		return fmt.Sprintf("File '%s' not found. Matching files: %s.", relPath, strings.Join(ambiguous[:limit], ", "))
+	}
+	return fmt.Sprintf("File '%s' not found.", relPath)
+}
+
+func detectBatchOverlaps(ops []AnalyzedOp) {
+	byFile := make(map[string][]int)
+	for i := range ops {
+		if !ops[i].CanApply || ops[i].Blocked || ops[i].AbsPath == "" || len(ops[i].Candidates) == 0 {
+			continue
+		}
+		if ops[i].Kind == OpWriteFile || ops[i].Kind == OpDeleteFile {
+			continue
+		}
+		byFile[ops[i].AbsPath] = append(byFile[ops[i].AbsPath], i)
+	}
+	for _, indices := range byFile {
+		if len(indices) < 2 {
+			continue
+		}
+		for a := 0; a < len(indices); a++ {
+			ia := indices[a]
+			ca := ops[ia].Candidates[0]
+			for b := a + 1; b < len(indices); b++ {
+				ib := indices[b]
+				cb := ops[ib].Candidates[0]
+				if ca.StartByte < cb.EndByte && cb.StartByte < ca.EndByte {
+					msg := "Overlaps with another edit in this file; apply one at a time."
+					ops[ia].Warnings = appendUniqueWarning(ops[ia].Warnings, msg)
+					ops[ib].Warnings = appendUniqueWarning(ops[ib].Warnings, msg)
+				}
+			}
+		}
+	}
+}
+
+func appendUniqueWarning(warnings []string, msg string) []string {
+	for _, w := range warnings {
+		if w == msg {
+			return warnings
+		}
+	}
+	return append(warnings, msg)
+}
+
+func detectFileFormatting(data []byte) (hasBOM bool, isCRLF bool) {
+	hasBOM = bytes.HasPrefix(data, []byte(utf8BOM))
+	raw := strings.TrimPrefix(string(data), utf8BOM)
+	if strings.Contains(raw, "\r\n") && !strings.Contains(strings.ReplaceAll(raw, "\r\n", ""), "\n") {
+		isCRLF = true
+	}
+	return hasBOM, isCRLF
+}
+
+func restoreFileFormatting(content string, hasBOM, isCRLF bool) string {
+	out := fsutil.NormalizeText(content)
+	if isCRLF {
+		out = strings.ReplaceAll(out, "\n", "\r\n")
+	}
+	if hasBOM {
+		out = utf8BOM + out
+	}
+	return out
+}
+
 func applyFileOps(absPath string, ops []AnalyzedOp) error {
+	fileMode := os.FileMode(0o644)
+	if info, statErr := os.Stat(absPath); statErr == nil {
+		fileMode = info.Mode().Perm()
+	}
+
 	for _, op := range ops {
 		if op.Kind == OpDeleteFile || op.Kind == OpWriteFile {
 			if len(ops) > 1 {
@@ -484,7 +647,12 @@ func applyFileOps(absPath string, ops []AnalyzedOp) error {
 			if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
 				return err
 			}
-			return os.WriteFile(absPath, []byte(op.Replace), 0o644)
+			output := op.Replace
+			if orig, readErr := os.ReadFile(absPath); readErr == nil {
+				hasBOM, isCRLF := detectFileFormatting(orig)
+				output = restoreFileFormatting(op.Replace, hasBOM, isCRLF)
+			}
+			return os.WriteFile(absPath, []byte(output), fileMode)
 		}
 	}
 
@@ -492,6 +660,7 @@ func applyFileOps(absPath string, ops []AnalyzedOp) error {
 	if err != nil {
 		return err
 	}
+	hasBOM, isCRLF := detectFileFormatting(data)
 	content := fsutil.NormalizeText(string(data))
 
 	type replacement struct {
@@ -539,7 +708,7 @@ func applyFileOps(absPath string, ops []AnalyzedOp) error {
 		content = content[:r.start] + r.text + content[r.end:]
 	}
 
-	return os.WriteFile(absPath, []byte(content), 0o644)
+	return os.WriteFile(absPath, []byte(restoreFileFormatting(content, hasBOM, isCRLF)), fileMode)
 }
 
 func captureBeforeSnapshots(root string, affected map[string]bool) ([]*undoFileSnapshot, error) {

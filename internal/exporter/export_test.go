@@ -508,3 +508,30 @@ func TestExporterEdgeCases(t *testing.T) {
 	testutil.AssertContains(t, cleanOut, "empty folder(s)")
 	testutil.AssertFileNotExists(t, emptySub)
 }
+
+func TestCompileAndMatchesCompiledIgnore(t *testing.T) {
+	rules := compileIgnorePatterns([]string{"src/generated", "keepfile/", "tests/", "*.log", "[unclosed"})
+
+	cases := []struct {
+		name  string
+		path  string
+		isDir bool
+		want  bool
+	}{
+		{"dir_without_slash", "src/generated", true, true},
+		{"trailing_slash_skips_file", "keepfile", false, false},
+		{"trailing_slash_matches_dir", "keepfile", true, true},
+		{"nested_dir_trailing_slash", "pkg/tests", true, true},
+		{"nested_child_under_dir_rule", "keepfile/sub", true, true},
+		{"glob_basename", "var/app.log", false, true},
+		{"unmatched_source_file", "src/main.go", false, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := matchesCompiledIgnore(tc.path, tc.isDir, rules); got != tc.want {
+				t.Fatalf("matchesCompiledIgnore(%q, %v) = %v, want %v", tc.path, tc.isDir, got, tc.want)
+			}
+		})
+	}
+}

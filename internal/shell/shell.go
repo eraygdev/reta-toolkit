@@ -90,6 +90,7 @@ if (-not $global:_retaOrigPrompt) {
         if ($global:_retaOrigPrompt) { & $global:_retaOrigPrompt } else { "PS $($executionContext.SessionState.Path.CurrentLocation)> " }
     }
 }
+if (Get-Command reta -ErrorAction SilentlyContinue) { & reta apply --watch-ensure 2>$null | Out-Null }
 `)
 	default:
 		fmt.Print(`rcd() {
@@ -109,6 +110,7 @@ if (-not $global:_retaOrigPrompt) {
         fi
     fi
 }
+command -v reta >/dev/null 2>&1 && reta apply --watch-ensure >/dev/null 2>&1 || true
 `)
 	}
 	return nil
@@ -185,10 +187,11 @@ func RunCompletion(args []string) error {
             ;;
         config)
             if [ "$COMP_CWORD" -eq 2 ]; then
-                COMPREPLY=($(compgen -W "agents-file agents-template editor hints hud hud-monitor learn search-depth --reset -h --help" -- "$cur"))
+                COMPREPLY=($(compgen -W "agents-file agents-template editor hints hud hud-browser hud-monitor learn search-depth --reset -h --help" -- "$cur"))
             elif [ "$COMP_CWORD" -eq 3 ]; then
                 case "${COMP_WORDS[2]}" in
                     hints|hud|learn) COMPREPLY=($(compgen -W "on off" -- "$cur")) ;;
+                    hud-browser) COMPREPLY=($(compgen -W "auto default chrome firefox safari" -- "$cur")) ;;
                     hud-monitor) COMPREPLY=($(compgen -W "-1 0 1" -- "$cur")) ;;
                     editor) COMPREPLY=($(compgen -W "code cursor zed" -- "$cur")) ;;
                     search-depth) COMPREPLY=($(compgen -W "4" -- "$cur")) ;;
@@ -198,7 +201,7 @@ func RunCompletion(args []string) error {
             fi
             ;;
         apply|a)
-            COMPREPLY=($(compgen -f -W "--undo --redo --stdin --watch -w -h --help" -- "$cur"))
+            COMPREPLY=($(compgen -f -W "--undo --redo --stdin --watch -w --watch-fg --watch-stop --watch-status -h --help" -- "$cur"))
             ;;
         port)
             [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "list kill docker ps help -h --help" -- "$cur"))
@@ -241,8 +244,8 @@ _reta() {
                 help) _describe 'command' cmds ;;
                 init) _arguments '--convert[convert Makefile]' '--update[update managed Makefile block]' '(-n --dry-run)'{-n,--dry-run}'[preview without writing]' '--no-backup[skip Makefile.bak]' '1:directory:_directories' ;;
                 env) _values 'env' check list diff sync --show -n --dry-run --env --example ;;
-                config) _values 'config' agents-file agents-template editor hints hud hud-monitor learn search-depth --reset ;;
-                apply|a) _arguments '--undo[revert latest apply]' '--redo[re-apply reverted changes]' '--stdin[read markdown from stdin]' '(-w --watch)'{-w,--watch}'[watch clipboard for AI edits]' '1:file:_files' ;;
+                config) _values 'config' agents-file agents-template editor hints hud hud-browser hud-monitor learn search-depth --reset ;;
+                apply|a) _arguments '--undo[revert latest apply]' '--redo[re-apply reverted changes]' '--stdin[read markdown from stdin]' '(-w --watch)'{-w,--watch}'[start background clipboard watcher]' '--watch-fg[run clipboard watcher in foreground]' '--watch-stop[stop background clipboard watcher]' '--watch-status[show clipboard watcher status]' '1:file:_files' ;;
                 port) _values 'port' list kill docker ps help ;;
                 hook) _values 'hook' install remove status ;;
                 c|copy) _values 'c' set desc list ls show get rm remove delete export exports help -f --file -d --desc -v --verbose -t --text --stdin ;;

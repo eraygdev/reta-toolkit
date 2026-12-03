@@ -29,12 +29,16 @@ const DefaultHUD = "off"
 // DefaultHUDMonitor targets primary display.
 const DefaultHUDMonitor = "0"
 
+// DefaultHUDBrowser selects HUD browser strategy.
+const DefaultHUDBrowser = "auto"
+
 var defaults = map[string]string{
 	"agents-file":     DefaultAgentsFile,
 	"agents-template": "",
 	"editor":          DefaultEditor,
 	"hints":           "on",
 	"hud":             DefaultHUD,
+	"hud-browser":     DefaultHUDBrowser,
 	"hud-monitor":     DefaultHUDMonitor,
 	"learn":           "off",
 	"search-depth":    strconv.Itoa(DefaultSearchDepth),
@@ -97,6 +101,12 @@ func Load() map[string]string {
 		if k == "hud" {
 			if v == "on" || v == "off" {
 				cfg[k] = v
+			}
+			continue
+		}
+		if k == "hud-browser" {
+			if isValidHUDBrowser(v) {
+				cfg[k] = strings.ToLower(v)
 			}
 			continue
 		}
@@ -167,6 +177,24 @@ func HUDEnabled() bool {
 	return Load()["hud"] != "off"
 }
 
+func isValidHUDBrowser(val string) bool {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "auto", "default", "chrome", "firefox", "safari":
+		return true
+	default:
+		return false
+	}
+}
+
+// HUDBrowser returns configured HUD browser preference.
+func HUDBrowser() string {
+	val := strings.ToLower(strings.TrimSpace(Load()["hud-browser"]))
+	if isValidHUDBrowser(val) {
+		return val
+	}
+	return DefaultHUDBrowser
+}
+
 // HUDMonitor returns configured HUD monitor offset.
 func HUDMonitor() int {
 	switch Load()["hud-monitor"] {
@@ -190,6 +218,7 @@ func printHelp() {
 	fmt.Println("  editor           Editor for clickable links (code, cursor, zed; default: code)")
 	fmt.Println("  hints            on/off (show or hide Next steps)")
 	fmt.Println("  hud              on/off (floating clipboard patch popup; default: off)")
+	fmt.Println("  hud-browser      auto/default/chrome/firefox/safari (default: auto)")
 	fmt.Println("  hud-monitor      -1/0/1 (left, primary, or right monitor; default: 0)")
 	fmt.Println("  learn            on/off (print underlying make commands)")
 	fmt.Println("  search-depth     integer >= 1 (max depth for reta search)")
@@ -269,6 +298,8 @@ func Run(args []string) error {
 				extra = fmt.Sprintf("  %s(prompt file path; \"\" leaves blank)%s", c.Dim, c.Reset)
 			case "hud":
 				extra = fmt.Sprintf("  %s(floating clipboard patch popup)%s", c.Dim, c.Reset)
+			case "hud-browser":
+				extra = fmt.Sprintf("  %s(auto, default, chrome, firefox, safari)%s", c.Dim, c.Reset)
 			case "hud-monitor":
 				extra = fmt.Sprintf("  %s(-1: left, 0: primary, 1: right)%s", c.Dim, c.Reset)
 			}
@@ -319,6 +350,11 @@ func Run(args []string) error {
 	case "hints", "learn", "hud":
 		if val != "on" && val != "off" {
 			return cli.Exit(2, "invalid value '%s' for '%s' (on/off).", val, key)
+		}
+	case "hud-browser":
+		val = strings.ToLower(strings.TrimSpace(val))
+		if !isValidHUDBrowser(val) {
+			return cli.Exit(2, "invalid value '%s' for 'hud-browser' (auto, default, chrome, firefox, safari).", val)
 		}
 	case "hud-monitor":
 		if val != "-1" && val != "0" && val != "1" {

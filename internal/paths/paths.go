@@ -26,6 +26,8 @@ const (
 	JumpFilename = "last_path"
 	// WatchStateFilename names active watcher state file.
 	WatchStateFilename = "watch.json"
+	// WatchLogFilename names background watcher log file.
+	WatchLogFilename = "watch.log"
 	// TerminalsDirName names active terminal CWD cache dir.
 	TerminalsDirName = "terminals"
 )
@@ -109,6 +111,15 @@ func WatchStateFile() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, WatchStateFilename), nil
+}
+
+// WatchLogFile returns ~/.cache/reta/watch.log.
+func WatchLogFile() (string, error) {
+	dir, err := CacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, WatchLogFilename), nil
 }
 
 // TerminalsDir returns ~/.cache/reta/terminals.

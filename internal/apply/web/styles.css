@@ -290,6 +290,7 @@ button.danger-solid:hover:not(:disabled) {
   padding: 10px 14px;
   margin-bottom: 16px;
   background: rgba(19, 24, 32, 0.94);
+  -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -511,6 +512,10 @@ button.primary.has-risk:hover:not(:disabled) {
   opacity: 0.68;
 }
 
+.card.applied.is-raw-open {
+  opacity: 1;
+}
+
 .card-head {
   padding: 10px 14px;
   display: flex;
@@ -634,12 +639,20 @@ button.primary.has-risk:hover:not(:disabled) {
 }
 
 .btn-apply-one,
-.btn-copy-code {
+.btn-copy-code,
+.btn-raw-code,
+.btn-copy-raw {
   padding: 4px 10px;
   font-size: 12px;
   background: #1f2a37;
   border-color: #3b4a5e;
   color: #e6edf3;
+}
+
+.btn-raw-code.active {
+  background: var(--blue-bg);
+  border-color: var(--blue-border);
+  color: var(--blue);
 }
 
 .btn-apply-one:hover:not(:disabled) {
@@ -673,6 +686,44 @@ button.primary.has-risk:hover:not(:disabled) {
   color: var(--yellow);
   background: var(--yellow-bg);
   border-bottom: 1px solid var(--border);
+}
+
+.raw-container {
+  background: var(--code-bg);
+}
+
+.raw-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--blue);
+  background: #0b1118;
+  border-bottom: 1px solid #1d242e;
+}
+
+.btn-copy-raw {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.raw-view {
+  margin: 0;
+  padding: 10px 14px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--code-bg);
+  white-space: pre;
+  overflow-x: auto;
+  max-height: 420px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #30363d transparent;
 }
 
 .diff-container {
@@ -802,6 +853,7 @@ button.primary.has-risk:hover:not(:disabled) {
   inset: 0;
   z-index: 50;
   background: rgba(6, 9, 13, 0.78);
+  -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
   display: flex;
   align-items: center;

@@ -172,11 +172,36 @@ func shouldWarnOutdatedTemplate(cmdName string, args []string) bool {
 		return false
 	}
 	for _, arg := range args {
-		if arg == "--help" || arg == "-h" {
+		if arg == "--help" || arg == "-h" || arg == "--watch-worker" || arg == "--watch-ensure" {
 			return false
 		}
 	}
 	return true
+}
+
+func handleConfigHUDChange(val string) {
+	switch val {
+	case "on":
+		pid, started, err := apply.StartBackgroundWatch(true)
+		if err != nil {
+			ui.StatusWarn(os.Stderr, fmt.Sprintf("could not start background HUD watcher: %v", err))
+			return
+		}
+		if started {
+			ui.StatusOK(os.Stdout, fmt.Sprintf("Clipboard HUD watcher started in background (PID %d)", pid))
+		} else {
+			ui.StatusOK(os.Stdout, fmt.Sprintf("Clipboard HUD watcher is running (PID %d)", pid))
+		}
+	case "off":
+		stopped, pid, err := apply.StopBackgroundWatch()
+		if err != nil {
+			ui.StatusWarn(os.Stderr, fmt.Sprintf("could not stop HUD watcher: %v", err))
+			return
+		}
+		if stopped {
+			ui.StatusOK(os.Stdout, fmt.Sprintf("Stopped clipboard HUD watcher (PID %d)", pid))
+		}
+	}
 }
 
 func findCommand(name string) *command {
@@ -319,7 +344,15 @@ func main() {
 	}
 
 	if cmd := findCommand(cmdName); cmd != nil {
-		handleExit(cmd.Run(rest))
+		err := cmd.Run(rest)
+		if err == nil && cmdName == "config" {
+			if len(rest) >= 2 && rest[0] == "hud" {
+				handleConfigHUDChange(rest[1])
+			} else if len(rest) == 1 && rest[0] == "--reset" {
+				handleConfigHUDChange("off")
+			}
+		}
+		handleExit(err)
 	}
 
 	fmt.Printf("reta: unknown command '%s'\n", cmdName)

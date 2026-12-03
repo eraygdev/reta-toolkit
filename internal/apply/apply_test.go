@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"strconv"
+
 	"github.com/eraygdev/reta-toolkit/internal/config"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
@@ -83,13 +85,14 @@ func TestParseMarkdownFormats(t *testing.T) {
 				"```",
 			}, "\n"),
 			want: []ParsedOp{{
-				Index:     1,
-				FilePath:  "internal/app.go",
-				Language:  "go",
-				Kind:      OpReplace,
-				Find:      "return 1",
-				Replace:   "return 2",
-				ScopeHint: "handleSave",
+				Index:       1,
+				FilePath:    "internal/app.go",
+				Language:    "go",
+				Kind:        OpReplace,
+				Find:        "return 1",
+				Replace:     "return 2",
+				RawMarkdown: "### 1. `internal/app.go`\n\n1. **Bul (Mevcut):**\n```go\nreturn 1\n```\n\n2. **Değiştir:**\n```go\nreturn 2\n```",
+				ScopeHint:   "handleSave",
 			}},
 		},
 		{
@@ -117,10 +120,10 @@ func TestParseMarkdownFormats(t *testing.T) {
 				"delete file legacy.txt",
 			}, "\n"),
 			want: []ParsedOp{
-				{Index: 1, FilePath: ".gitignore", Language: "bash", Kind: OpInsertAfter, Find: "dist/", Replace: "coverage/"},
-				{Index: 2, FilePath: "old.py", Language: "python", Kind: OpDelete, Find: "dead()"},
-				{Index: 3, FilePath: "cmd/new.go", Language: "go", Kind: OpWriteFile, Replace: "package main"},
-				{Index: 4, FilePath: "legacy.txt", Language: "plaintext", Kind: OpDeleteFile},
+				{Index: 1, FilePath: ".gitignore", Language: "bash", Kind: OpInsertAfter, Find: "dist/", Replace: "coverage/", RawMarkdown: "**File:** `.gitignore`:\n\nInsert After:\n```bash\ndist/\n```\n\nWith:\n```bash\ncoverage/\n```"},
+				{Index: 2, FilePath: "old.py", Language: "python", Kind: OpDelete, Find: "dead()", RawMarkdown: "`old.py`\n\nDelete:\n```python\ndead()\n```"},
+				{Index: 3, FilePath: "cmd/new.go", Language: "go", Kind: OpWriteFile, Replace: "package main", RawMarkdown: "```go:cmd/new.go\npackage main\n```"},
+				{Index: 4, FilePath: "legacy.txt", Language: "plaintext", Kind: OpDeleteFile, RawMarkdown: "delete file legacy.txt"},
 			},
 		},
 		{
@@ -136,13 +139,14 @@ func TestParseMarkdownFormats(t *testing.T) {
 				"```",
 			}, "\n"),
 			want: []ParsedOp{{
-				Index:      1,
-				FilePath:   "src/calc.py",
-				Language:   "python",
-				Kind:       OpReplace,
-				Find:       "# ... existing code ...\nx = 1",
-				Replace:    "x = 2",
-				HasElision: true,
+				Index:       1,
+				FilePath:    "src/calc.py",
+				Language:    "python",
+				Kind:        OpReplace,
+				Find:        "# ... existing code ...\nx = 1",
+				Replace:     "x = 2",
+				RawMarkdown: "```python file=src/calc.py\n<<<<<<< SEARCH\n# ... existing code ...\nx = 1\n=======\nx = 2\n>>>>>>> REPLACE\n```",
+				HasElision:  true,
 			}},
 		},
 		{
@@ -169,9 +173,9 @@ func TestParseMarkdownFormats(t *testing.T) {
 				"```",
 			}, "\n"),
 			want: []ParsedOp{
-				{Index: 1, FilePath: "a.go", Language: "go", Kind: OpReplace, Find: "old()\nkeep()", Replace: "new()\nkeep()"},
-				{Index: 2, FilePath: "new.go", Language: "go", Kind: OpWriteFile, Replace: "package newpkg"},
-				{Index: 3, FilePath: "drop.go", Language: "go", Kind: OpDeleteFile},
+				{Index: 1, FilePath: "a.go", Language: "go", Kind: OpReplace, Find: "old()\nkeep()", Replace: "new()\nkeep()", RawMarkdown: "--- a/a.go\n+++ b/a.go\n@@ -1,2 +1,2 @@\n-old()\n+new()\n keep()\n\\ No newline at end of file"},
+				{Index: 2, FilePath: "new.go", Language: "go", Kind: OpWriteFile, Replace: "package newpkg", RawMarkdown: "--- /dev/null\n+++ b/new.go\n@@ -0,0 +1,1 @@\n+package newpkg"},
+				{Index: 3, FilePath: "drop.go", Language: "go", Kind: OpDeleteFile, RawMarkdown: "--- a/drop.go\n+++ /dev/null"},
 			},
 		},
 		{
@@ -187,14 +191,15 @@ func TestParseMarkdownFormats(t *testing.T) {
 				"```",
 			}, "\n"),
 			want: []ParsedOp{{
-				Index:      1,
-				FilePath:   "web/app.js",
-				Language:   "javascript",
-				Kind:       OpReplace,
-				Find:       "// file: web/app.js\nconst a = 1;",
-				Replace:    "const a = 2;",
-				IsInferred: true,
-				Warnings:   []string{"Unlabeled consecutive code blocks inferred as Find -> Replace pair."},
+				Index:       1,
+				FilePath:    "web/app.js",
+				Language:    "javascript",
+				Kind:        OpReplace,
+				Find:        "// file: web/app.js\nconst a = 1;",
+				Replace:     "const a = 2;",
+				RawMarkdown: "~~~~js\n// file: web/app.js\nconst a = 1;\n~~~~\n\n```js\nconst a = 2;\n```",
+				IsInferred:  true,
+				Warnings:    []string{"Unlabeled consecutive code blocks inferred as Find -> Replace pair."},
 			}},
 		},
 		{
@@ -210,8 +215,8 @@ func TestParseMarkdownFormats(t *testing.T) {
 				"```",
 			}, "\n"),
 			want: []ParsedOp{
-				{Index: 1, FilePath: "pkg/created.go", Language: "go", Kind: OpWriteFile, Replace: "package pkg"},
-				{Index: 2, FilePath: "pkg/tr.go", Language: "go", Kind: OpWriteFile, Replace: "package pkg"},
+				{Index: 1, FilePath: "pkg/created.go", Language: "go", Kind: OpWriteFile, Replace: "package pkg", RawMarkdown: "**New File:** `pkg/created.go`\n```go\npackage pkg\n```"},
+				{Index: 2, FilePath: "pkg/tr.go", Language: "go", Kind: OpWriteFile, Replace: "package pkg", RawMarkdown: "Yeni Dosya: pkg/tr.go\n```go\npackage pkg\n```"},
 			},
 		},
 		{
@@ -227,12 +232,13 @@ func TestParseMarkdownFormats(t *testing.T) {
 				"````",
 			}, "\n"),
 			want: []ParsedOp{{
-				Index:    1,
-				FilePath: "README.md",
-				Language: "markdown",
-				Kind:     OpWriteFile,
-				Replace:  "# Title\n```sh\necho hi\n```",
-				Warnings: []string{"Replace block had no preceding Find block; treated as full-file write."},
+				Index:       1,
+				FilePath:    "README.md",
+				Language:    "markdown",
+				Kind:        OpWriteFile,
+				Replace:     "# Title\n```sh\necho hi\n```",
+				RawMarkdown: "File: README.md\n\nReplace:\n````markdown\n# Title\n```sh\necho hi\n```\n````",
+				Warnings:    []string{"Replace block had no preceding Find block; treated as full-file write."},
 			}},
 		},
 	}
@@ -605,10 +611,22 @@ func TestRunCLIValidationAndUndo(t *testing.T) {
 	}{
 		{"help", []string{"--help"}, 0},
 		{"unknown_flag", []string{"--unknown"}, 2},
+		{"undo_and_redo", []string{"--undo", "--redo"}, 2},
 		{"undo_with_file", []string{"--undo", "patch.md"}, 2},
+		{"redo_with_file", []string{"--redo", "patch.md"}, 2},
 		{"undo_with_stdin", []string{"--undo", "--stdin"}, 2},
+		{"redo_with_stdin", []string{"--redo", "--stdin"}, 2},
+		{"watch_with_undo", []string{"--watch", "--undo"}, 2},
+		{"watch_with_file", []string{"-w", "patch.md"}, 2},
+		{"watch_multiple", []string{"--watch", "--watch-stop"}, 2},
+		{"watch_disabled", []string{"--watch"}, 1},
+		{"watch_fg_disabled", []string{"--watch-fg"}, 1},
+		{"watch_status", []string{"--watch-status"}, 0},
+		{"watch_stop_when_idle", []string{"--watch-stop"}, 0},
+		{"watch_ensure_when_disabled", []string{"--watch-ensure"}, 0},
 		{"stdin_with_file", []string{"--stdin", "patch.md"}, 2},
 		{"unsigned_project", []string{"--undo"}, 1},
+		{"unsigned_redo", []string{"--redo"}, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -620,6 +638,7 @@ func TestRunCLIValidationAndUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	testutil.AssertExitCode(t, Run([]string{"--undo"}), 1)
+	testutil.AssertExitCode(t, Run([]string{"--redo"}), 1)
 	testutil.AssertExitCode(t, Run([]string{"missing.md"}), 1)
 	testutil.AssertExitCode(t, Run([]string{"a.md", "b.md"}), 2)
 
@@ -631,6 +650,10 @@ func TestRunCLIValidationAndUndo(t *testing.T) {
 	testutil.AssertExitCode(t, Run([]string{"--undo"}), 0)
 	if got := testutil.ReadFile(t, target); got != "before\n" {
 		t.Fatalf("x.txt after --undo = %q, want before\\n", got)
+	}
+	testutil.AssertExitCode(t, Run([]string{"--redo"}), 0)
+	if got := testutil.ReadFile(t, target); got != "after\n" {
+		t.Fatalf("x.txt after --redo = %q, want after\\n", got)
 	}
 
 	if gotEditor := config.Editor(); gotEditor != config.DefaultEditor {
@@ -655,23 +678,25 @@ func TestParseMarkdownExtendedFormats(t *testing.T) {
 				">>>>>>> REPLACE",
 			}, "\n"),
 			want: []ParsedOp{{
-				Index:    1,
-				FilePath: "bare.go",
-				Language: "go",
-				Kind:     OpReplace,
-				Find:     "old()",
-				Replace:  "new()",
+				Index:       1,
+				FilePath:    "bare.go",
+				Language:    "go",
+				Kind:        OpReplace,
+				Find:        "old()",
+				Replace:     "new()",
+				RawMarkdown: "File: bare.go\n\n<<<<<<< SEARCH\nold()\n=======\nnew()\n>>>>>>> REPLACE",
 			}},
 		},
 		{
 			name: "unclosed_fence_full_file",
 			md:   "File: note.txt\nFull File:\n```text\nline1",
 			want: []ParsedOp{{
-				Index:    1,
-				FilePath: "note.txt",
-				Language: "text",
-				Kind:     OpWriteFile,
-				Replace:  "line1",
+				Index:       1,
+				FilePath:    "note.txt",
+				Language:    "text",
+				Kind:        OpWriteFile,
+				Replace:     "line1",
+				RawMarkdown: "File: note.txt\n\nFull File:\n```text\nline1",
 			}},
 		},
 		{
@@ -703,9 +728,9 @@ func TestParseMarkdownExtendedFormats(t *testing.T) {
 				"```",
 			}, "\n"),
 			want: []ParsedOp{
-				{Index: 1, FilePath: "app.go", Language: "go", Kind: OpDelete, Find: "dead()"},
-				{Index: 2, FilePath: "app.go", Language: "go", Kind: OpReplaceAll, Find: "foo", Replace: "bar"},
-				{Index: 3, FilePath: "app.go", Language: "go", Kind: OpInsertBefore, Find: "func main()", Replace: "// entry"},
+				{Index: 1, FilePath: "app.go", Language: "go", Kind: OpDelete, Find: "dead()", RawMarkdown: "File: app.go\n\nFind:\n```go\ndead()\n```\n\nReplace:\n```go\n```"},
+				{Index: 2, FilePath: "app.go", Language: "go", Kind: OpReplaceAll, Find: "foo", Replace: "bar", RawMarkdown: "File: app.go\n\nReplace All:\n```go\nfoo\n```\n\nWith:\n```go\nbar\n```"},
+				{Index: 3, FilePath: "app.go", Language: "go", Kind: OpInsertBefore, Find: "func main()", Replace: "// entry", RawMarkdown: "File: app.go\n\nInsert Before:\n```go\nfunc main()\n```\n\nWith:\n```go\n// entry\n```"},
 			},
 		},
 	}
@@ -847,5 +872,527 @@ func TestServerAdditionalEndpointsAndErrors(t *testing.T) {
 	state.handleAPIClose(closeGetRec, httptest.NewRequest(http.MethodGet, "/api/close?token=tok123", nil))
 	if closeGetRec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET /api/close = %d, want 405", closeGetRec.Code)
+	}
+}
+
+func TestAlreadyAppliedMatches(t *testing.T) {
+	fileSrc := strings.Join([]string{
+		"package demo",
+		"",
+		"// header",
+		"func main() {",
+		"\treturn computeSum(a, b)",
+		"}",
+		"// footer",
+	}, "\n")
+
+	cases := []struct {
+		name       string
+		op         ParsedOp
+		wantMethod MatchMethod
+	}{
+		{
+			name:       "identical_find_and_replace",
+			op:         ParsedOp{Kind: OpReplace, Find: "package demo", Replace: "package demo"},
+			wantMethod: MethodAlreadyApplied,
+		},
+		{
+			name:       "replace_already_present_multi_token",
+			op:         ParsedOp{Kind: OpReplace, Find: "return oldCalc(a, b)", Replace: "\treturn computeSum(a, b)"},
+			wantMethod: MethodAlreadyApplied,
+		},
+		{
+			name:       "trivial_single_line_replace_not_false_positive",
+			op:         ParsedOp{Kind: OpReplace, Find: "missingFunc()", Replace: "package demo"},
+			wantMethod: MethodNone,
+		},
+		{
+			name:       "insert_before_already_present",
+			op:         ParsedOp{Kind: OpInsertBefore, Find: "func main() {", Replace: "// header"},
+			wantMethod: MethodAlreadyApplied,
+		},
+		{
+			name:       "insert_after_already_present",
+			op:         ParsedOp{Kind: OpInsertAfter, Find: "}", Replace: "// footer"},
+			wantMethod: MethodAlreadyApplied,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, method, _ := LocateMatches(fileSrc, tc.op)
+			if method != tc.wantMethod {
+				t.Fatalf("LocateMatches() method = %s, want %s", method, tc.wantMethod)
+			}
+		})
+	}
+}
+
+func TestScopeIsolationRedoAndMaxUndoPruning(t *testing.T) {
+	dir := testutil.EnterTempDir(t)
+	root := paths.ResolveAbs(dir)
+	if _, err := retasign.WriteSignature(root); err != nil {
+		t.Fatal(err)
+	}
+
+	webFile := testutil.WriteFile(t, filepath.Join(root, "web.txt"), "w0\n")
+	hudFile := testutil.WriteFile(t, filepath.Join(root, "hud.txt"), "h0\n")
+
+	webOps := []ParsedOp{{Index: 1, FilePath: "web.txt", Kind: OpReplace, Find: "w0", Replace: "w1"}}
+	hudOps := []ParsedOp{{Index: 1, FilePath: "hud.txt", Kind: OpReplace, Find: "h0", Replace: "h1"}}
+
+	if _, err := ApplySelectedWithScope(root, webOps, map[string]int{"op-1": 0}, ScopeWeb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySelectedWithScope(root, hudOps, map[string]int{"op-1": 0}, ScopeHUD); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := UndoScope(ScopeWeb, root); err != nil {
+		t.Fatalf("UndoScope(ScopeWeb) failed: %v", err)
+	}
+	if got := testutil.ReadFile(t, webFile); got != "w0\n" {
+		t.Fatalf("web.txt after ScopeWeb undo = %q, want w0\\n", got)
+	}
+	if got := testutil.ReadFile(t, hudFile); got != "h1\n" {
+		t.Fatalf("hud.txt must stay unaffected by ScopeWeb undo, got %q", got)
+	}
+
+	if _, _, err := RedoScope(ScopeWeb, root); err != nil {
+		t.Fatalf("RedoScope(ScopeWeb) failed: %v", err)
+	}
+	if got := testutil.ReadFile(t, webFile); got != "w1\n" {
+		t.Fatalf("web.txt after ScopeWeb redo = %q, want w1\\n", got)
+	}
+
+	if _, _, err := UndoScope(ScopeWeb, root); err != nil {
+		t.Fatal(err)
+	}
+	freshWebOps := []ParsedOp{{Index: 1, FilePath: "web.txt", Kind: OpReplace, Find: "w0", Replace: "w2"}}
+	if _, err := ApplySelectedWithScope(root, freshWebOps, map[string]int{"op-1": 0}, ScopeWeb); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := RedoScope(ScopeWeb, root); err == nil {
+		t.Fatal("expected new apply to invalidate ScopeWeb redo history")
+	}
+
+	if err := ClearScopeHistory(ScopeWeb); err != nil {
+		t.Fatalf("ClearScopeHistory(ScopeWeb) failed: %v", err)
+	}
+	if _, _, err := UndoScope(ScopeWeb, root); err == nil {
+		t.Fatal("expected empty ScopeWeb undo history after ClearScopeHistory")
+	}
+
+	countFile := testutil.WriteFile(t, filepath.Join(root, "seq.txt"), "step-0\n")
+	for step := 1; step <= maxUndoSteps+2; step++ {
+		prev := "step-" + strconv.Itoa(step-1)
+		next := "step-" + strconv.Itoa(step)
+		seqOps := []ParsedOp{{Index: 1, FilePath: "seq.txt", Kind: OpReplace, Find: prev, Replace: next}}
+		if _, err := ApplySelectedWithScope(root, seqOps, map[string]int{"op-1": 0}, ScopeWeb); err != nil {
+			t.Fatalf("step %d failed: %v", step, err)
+		}
+	}
+	for i := 0; i < maxUndoSteps; i++ {
+		if _, _, err := UndoScope(ScopeWeb, root); err != nil {
+			t.Fatalf("undo %d failed: %v", i+1, err)
+		}
+	}
+	if _, _, err := UndoScope(ScopeWeb, root); err == nil {
+		t.Fatal("expected undo history to be capped at maxUndoSteps")
+	}
+	if got := testutil.ReadFile(t, countFile); got != "step-2\n" {
+		t.Fatalf("seq.txt after maxUndoSteps undos = %q, want step-2\\n", got)
+	}
+}
+
+func TestHUDAndRedoServerEndpoints(t *testing.T) {
+	dir := testutil.EnterTempDir(t)
+	root := paths.ResolveAbs(dir)
+	if _, err := retasign.WriteSignature(root); err != nil {
+		t.Fatal(err)
+	}
+	otherSigned := paths.ResolveAbs(t.TempDir())
+	if _, err := retasign.WriteSignature(otherSigned); err != nil {
+		t.Fatal(err)
+	}
+	unsignedDir := paths.ResolveAbs(t.TempDir())
+
+	targetPath := testutil.WriteFile(t, filepath.Join(root, "demo.txt"), "alpha\n")
+	md := "`demo.txt`\nFind:\n```text\nalpha\n```\nReplace:\n```text\nOMEGA\n```"
+
+	state := &serverState{
+		Root:          root,
+		Token:         "hud-tok",
+		Markdown:      md,
+		RawOps:        ParseMarkdown(md),
+		OpenProjects:  []string{root, otherSigned},
+		HUDSizePreset: hudSizeMedium,
+		ShutdownSig:   make(chan struct{}),
+	}
+
+	pingUnauth := httptest.NewRecorder()
+	state.handleAPIPing(pingUnauth, httptest.NewRequest(http.MethodGet, "/api/ping", nil))
+	if pingUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/ping unauth = %d, want 401", pingUnauth.Code)
+	}
+	pingRec := httptest.NewRecorder()
+	state.handleAPIPing(pingRec, httptest.NewRequest(http.MethodGet, "/api/ping?token=hud-tok", nil))
+	if pingRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/ping = %d, want 200", pingRec.Code)
+	}
+
+	hudRec := httptest.NewRecorder()
+	state.handleHUD(hudRec, httptest.NewRequest(http.MethodGet, "/hud?token=hud-tok", nil))
+	if hudRec.Code != http.StatusOK || !strings.Contains(hudRec.Body.String(), "reta apply HUD") {
+		t.Fatalf("GET /hud = %d", hudRec.Code)
+	}
+
+	stateRec := httptest.NewRecorder()
+	state.handleAPIHUDState(stateRec, httptest.NewRequest(http.MethodGet, "/api/hud/state?token=hud-tok", nil))
+	if stateRec.Code != http.StatusOK || !strings.Contains(stateRec.Body.String(), filepath.Base(root)) {
+		t.Fatalf("GET /api/hud/state = %d body=%s", stateRec.Code, stateRec.Body.String())
+	}
+
+	badSizeRec := httptest.NewRecorder()
+	state.handleAPIHUDSize(badSizeRec, httptest.NewRequest(http.MethodPost, "/api/hud/size?token=hud-tok", strings.NewReader(`{"size":"xl"}`)))
+	if badSizeRec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /api/hud/size invalid = %d, want 400", badSizeRec.Code)
+	}
+	okSizeRec := httptest.NewRecorder()
+	state.handleAPIHUDSize(okSizeRec, httptest.NewRequest(http.MethodPost, "/api/hud/size?token=hud-tok", strings.NewReader(`{"size":"lg"}`)))
+	if okSizeRec.Code != http.StatusOK || state.HUDSizePreset != hudSizeLarge || loadHUDSizePref() != hudSizeLarge {
+		t.Fatalf("POST /api/hud/size failed: code=%d preset=%q", okSizeRec.Code, state.HUDSizePreset)
+	}
+
+	unsignedProjRec := httptest.NewRecorder()
+	state.handleAPIHUDProject(unsignedProjRec, httptest.NewRequest(http.MethodPost, "/api/hud/project?token=hud-tok", strings.NewReader(`{"root":"`+filepath.ToSlash(unsignedDir)+`"}`)))
+	if unsignedProjRec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /api/hud/project unsigned = %d, want 400", unsignedProjRec.Code)
+	}
+	okProjRec := httptest.NewRecorder()
+	state.handleAPIHUDProject(okProjRec, httptest.NewRequest(http.MethodPost, "/api/hud/project?token=hud-tok", strings.NewReader(`{"root":"`+filepath.ToSlash(otherSigned)+`"}`)))
+	if okProjRec.Code != http.StatusOK || state.Root != otherSigned {
+		t.Fatalf("POST /api/hud/project valid = %d root=%q", okProjRec.Code, state.Root)
+	}
+
+	state.Root = root
+	applyRec := httptest.NewRecorder()
+	state.handleAPIApply(applyRec, httptest.NewRequest(http.MethodPost, "/api/apply?token=hud-tok", strings.NewReader(`{"selected":{"op-1":0},"scope":"web"}`)))
+	if applyRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/apply = %d body=%s", applyRec.Code, applyRec.Body.String())
+	}
+	undoRec := httptest.NewRecorder()
+	state.handleAPIUndo(undoRec, httptest.NewRequest(http.MethodPost, "/api/undo?token=hud-tok", strings.NewReader(`{"scope":"web"}`)))
+	if undoRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/undo = %d body=%s", undoRec.Code, undoRec.Body.String())
+	}
+	redoRec := httptest.NewRecorder()
+	state.handleAPIRedo(redoRec, httptest.NewRequest(http.MethodPost, "/api/redo?token=hud-tok", strings.NewReader(`{"scope":"web"}`)))
+	if redoRec.Code != http.StatusOK || !strings.Contains(redoRec.Body.String(), `"reapplied_count":1`) {
+		t.Fatalf("POST /api/redo = %d body=%s", redoRec.Code, redoRec.Body.String())
+	}
+	if got := testutil.ReadFile(t, targetPath); got != "OMEGA\n" {
+		t.Fatalf("demo.txt after /api/redo = %q, want OMEGA\\n", got)
+	}
+
+	staleDismissRec := httptest.NewRecorder()
+	state.handleAPIHUDDismiss(staleDismissRec, httptest.NewRequest(http.MethodPost, "/api/hud/dismiss?token=hud-tok&hash=oldhash", nil))
+	if staleDismissRec.Code != http.StatusOK || state.DismissedHash != "" {
+		t.Fatalf("stale dismiss must not dismiss current markdown, got hash=%q", state.DismissedHash)
+	}
+
+	dismissRec := httptest.NewRecorder()
+	state.handleAPIHUDDismiss(dismissRec, httptest.NewRequest(http.MethodPost, "/api/hud/dismiss?token=hud-tok", nil))
+	if dismissRec.Code != http.StatusOK || state.DismissedHash != hashClipboardText(md) {
+		t.Fatalf("POST /api/hud/dismiss failed: code=%d hash=%q", dismissRec.Code, state.DismissedHash)
+	}
+
+	state.IsWatchMode = true
+	shutRec := httptest.NewRecorder()
+	state.handleAPIHUDShutdown(shutRec, httptest.NewRequest(http.MethodPost, "/api/hud/shutdown?token=hud-tok", nil))
+	if shutRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/hud/shutdown failed: code=%d", shutRec.Code)
+	}
+	select {
+	case <-state.ShutdownSig:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ShutdownSig was not closed after /api/hud/shutdown")
+	}
+}
+
+func TestParseMarkdownMultilingualAndHeaderContext(t *testing.T) {
+	cases := []struct {
+		name string
+		md   string
+		want []ParsedOp
+	}{
+		{
+			name: "turkish_uppercase_degistir_and_inline_dosya",
+			md: strings.Join([]string{
+				"**Dosya:** `internal/app.go` dosyasında:",
+				"BUL:",
+				"```go",
+				"return 1",
+				"```",
+				"DEĞİŞTİR:",
+				"```go",
+				"return 2",
+				"```",
+			}, "\n"),
+			want: []ParsedOp{{
+				Index:       1,
+				FilePath:    "internal/app.go",
+				Language:    "go",
+				Kind:        OpReplace,
+				Find:        "return 1",
+				Replace:     "return 2",
+				RawMarkdown: "**Dosya:** `internal/app.go` dosyasında:\n\nBUL:\n```go\nreturn 1\n```\n\nDEĞİŞTİR:\n```go\nreturn 2\n```",
+			}},
+		},
+		{
+			name: "markdown_link_and_emoji_heading",
+			md: strings.Join([]string{
+				"### 📄 Update [parser.go](internal/apply/parser.go)",
+				"Find:",
+				"```go",
+				"a := 1",
+				"```",
+				"Replace:",
+				"```go",
+				"a := 2",
+				"```",
+			}, "\n"),
+			want: []ParsedOp{{
+				Index:       1,
+				FilePath:    "internal/apply/parser.go",
+				Language:    "go",
+				Kind:        OpReplace,
+				Find:        "a := 1",
+				Replace:     "a := 2",
+				RawMarkdown: "### 📄 Update [parser.go](internal/apply/parser.go)\n\nFind:\n```go\na := 1\n```\n\nReplace:\n```go\na := 2\n```",
+			}},
+		},
+		{
+			name: "multilingual_labels_de_fr_es_pt_ru",
+			md: strings.Join([]string{
+				"Datei: a.py",
+				"Suchen:",
+				"```python",
+				"a = 1",
+				"```",
+				"Ersetzen:",
+				"```python",
+				"a = 2",
+				"```",
+				"Fichier: b.py",
+				"Rechercher:",
+				"```python",
+				"b = 1",
+				"```",
+				"Remplacer:",
+				"```python",
+				"b = 2",
+				"```",
+				"Archivo: c.py",
+				"Buscar:",
+				"```python",
+				"c = 1",
+				"```",
+				"Reemplazar:",
+				"```python",
+				"c = 2",
+				"```",
+				"Arquivo: d.py",
+				"Procurar:",
+				"```python",
+				"d = 1",
+				"```",
+				"Substituir:",
+				"```python",
+				"d = 2",
+				"```",
+				"Файл: e.py",
+				"Найти:",
+				"```python",
+				"e = 1",
+				"```",
+				"Заменить:",
+				"```python",
+				"e = 2",
+				"```",
+			}, "\n"),
+			want: []ParsedOp{
+				{Index: 1, FilePath: "a.py", Language: "python", Kind: OpReplace, Find: "a = 1", Replace: "a = 2", RawMarkdown: "Datei: a.py\n\nSuchen:\n```python\na = 1\n```\n\nErsetzen:\n```python\na = 2\n```"},
+				{Index: 2, FilePath: "b.py", Language: "python", Kind: OpReplace, Find: "b = 1", Replace: "b = 2", RawMarkdown: "Fichier: b.py\n\nRechercher:\n```python\nb = 1\n```\n\nRemplacer:\n```python\nb = 2\n```"},
+				{Index: 3, FilePath: "c.py", Language: "python", Kind: OpReplace, Find: "c = 1", Replace: "c = 2", RawMarkdown: "Archivo: c.py\n\nBuscar:\n```python\nc = 1\n```\n\nReemplazar:\n```python\nc = 2\n```"},
+				{Index: 4, FilePath: "d.py", Language: "python", Kind: OpReplace, Find: "d = 1", Replace: "d = 2", RawMarkdown: "Arquivo: d.py\n\nProcurar:\n```python\nd = 1\n```\n\nSubstituir:\n```python\nd = 2\n```"},
+				{Index: 5, FilePath: "e.py", Language: "python", Kind: OpReplace, Find: "e = 1", Replace: "e = 2", RawMarkdown: "Файл: e.py\n\nНайти:\n```python\ne = 1\n```\n\nЗаменить:\n```python\ne = 2\n```"},
+			},
+		},
+		{
+			name: "heading_level_reset_prevents_leak",
+			md: strings.Join([]string{
+				"### `first.go`",
+				"Find:",
+				"```go",
+				"x := 1",
+				"```",
+				"Replace:",
+				"```go",
+				"x := 2",
+				"```",
+				"### Summary",
+				"```go",
+				"orphan := true",
+				"```",
+			}, "\n"),
+			want: []ParsedOp{{
+				Index:       1,
+				FilePath:    "first.go",
+				Language:    "go",
+				Kind:        OpReplace,
+				Find:        "x := 1",
+				Replace:     "x := 2",
+				RawMarkdown: "### `first.go`\n\nFind:\n```go\nx := 1\n```\n\nReplace:\n```go\nx := 2\n```",
+			}},
+		},
+		{
+			name: "nested_subheading_keeps_parent_file",
+			md: strings.Join([]string{
+				"## `parent.go`",
+				"### Step 1: Adjust helper",
+				"Find:",
+				"```go",
+				"x := 1",
+				"```",
+				"Replace:",
+				"```go",
+				"x := 2",
+				"```",
+			}, "\n"),
+			want: []ParsedOp{{
+				Index:       1,
+				FilePath:    "parent.go",
+				Language:    "go",
+				Kind:        OpReplace,
+				Find:        "x := 1",
+				Replace:     "x := 2",
+				RawMarkdown: "## `parent.go`\n\nFind:\n```go\nx := 1\n```\n\nReplace:\n```go\nx := 2\n```",
+			}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ParseMarkdown(tc.md)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("ParseMarkdown() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMatcherTokenCommentsBackticksAndMultiFuzzy(t *testing.T) {
+	tokenSrc := "/* keep */\nconst msg = `hello world`;\n"
+	cands, score, method, _ := LocateMatches(tokenSrc, ParsedOp{
+		Kind:    OpReplace,
+		Find:    "/* keep */ const msg = 'hello world';",
+		Replace: "/* keep */ const msg = 'updated';",
+	})
+	if method != MethodTokenFormat || score != tokenFormatScore || len(cands) != 1 {
+		t.Fatalf("LocateMatches() = (len=%d, score=%d, method=%s), want token_format", len(cands), score, method)
+	}
+
+	fuzzySrc := strings.Join([]string{
+		"func alphaHandler() {",
+		"\tstepOne()",
+		"\tstepTwo()",
+		"\tstepThree()",
+		"\tstepFour()",
+		"}",
+		"",
+		"func betaHandler() {",
+		"\tstepOne()",
+		"\tstepTwo()",
+		"\tstepThree()",
+		"\tstepFour()",
+		"}",
+	}, "\n")
+	fuzzyCands, _, fuzzyMethod, _ := LocateMatches(fuzzySrc, ParsedOp{
+		Kind:    OpReplace,
+		Find:    "\tstepOne()\n\n\tstepTwo()\n\tstepThreeX()\n\tstepFour()",
+		Replace: "\tstepDone()",
+	})
+	if fuzzyMethod != MethodFuzzy || len(fuzzyCands) != 2 {
+		t.Fatalf("LocateMatches() = (len=%d, method=%s), want 2 fuzzy candidates", len(fuzzyCands), fuzzyMethod)
+	}
+}
+
+func TestEngineBasenameShrinkOverlapAndFormatting(t *testing.T) {
+	dir := testutil.EnterTempDir(t)
+	root := paths.ResolveAbs(dir)
+
+	uniquePath := testutil.WriteFile(t, filepath.Join(root, "internal", "sub", "nested.go"), "package sub\n\nfunc run() int {\n\treturn 1\n}\n")
+	testutil.WriteFile(t, filepath.Join(root, "a", "dup.go"), "package a\n")
+	testutil.WriteFile(t, filepath.Join(root, "b", "dup.go"), "package b\n")
+
+	largeBody := strings.Repeat("line content here\n", 40)
+	testutil.WriteFile(t, filepath.Join(root, "shrink.txt"), largeBody)
+	testutil.WriteFile(t, filepath.Join(root, "overlap.txt"), "one\ntwo\nthree\n")
+
+	ops := []ParsedOp{
+		{Index: 1, FilePath: "nested.go", Kind: OpReplace, Find: "\treturn 1", Replace: "\treturn 2"},
+		{Index: 2, FilePath: "dup.go", Kind: OpReplace, Find: "package a", Replace: "package x"},
+		{Index: 3, FilePath: "shrink.txt", Kind: OpWriteFile, Replace: "tiny\n"},
+		{Index: 4, FilePath: "overlap.txt", Kind: OpReplace, Find: "one\ntwo", Replace: "ONE\nTWO"},
+		{Index: 5, FilePath: "overlap.txt", Kind: OpReplace, Find: "two\nthree", Replace: "TWO\nTHREE"},
+	}
+
+	res, err := AnalyzeWorkspace(root, ops)
+	if err != nil {
+		t.Fatalf("AnalyzeWorkspace failed: %v", err)
+	}
+	if res.Operations[0].FilePath != "internal/sub/nested.go" || res.Operations[0].Tier != TierYellow {
+		t.Fatalf("expected unique basename resolution to TierYellow internal/sub/nested.go, got %+v", res.Operations[0])
+	}
+	if !res.Operations[1].Blocked || !strings.Contains(res.Operations[1].Reason, "Matching files:") {
+		t.Fatalf("expected ambiguous basename error, got %+v", res.Operations[1])
+	}
+	if len(res.Operations[2].Warnings) == 0 || !strings.Contains(res.Operations[2].Warnings[0], "reduces file") {
+		t.Fatalf("expected shrinkage warning, got %+v", res.Operations[2].Warnings)
+	}
+	if len(res.Operations[3].Warnings) == 0 || !strings.Contains(res.Operations[3].Warnings[0], "Overlaps") {
+		t.Fatalf("expected overlap warning on op-4, got %+v", res.Operations[3].Warnings)
+	}
+
+	if _, err := ApplySelected(root, ops[:1], map[string]int{"op-1": 0}); err != nil {
+		t.Fatalf("ApplySelected(op-1) failed: %v", err)
+	}
+	if got := testutil.ReadFile(t, uniquePath); !strings.Contains(got, "return 2") {
+		t.Fatalf("nested.go = %q", got)
+	}
+
+	crlfPath := filepath.Join(root, "script.sh")
+	crlfOrig := append([]byte(utf8BOM), []byte("#!/bin/sh\r\necho old\r\n")...)
+	if err := os.WriteFile(crlfPath, crlfOrig, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	crlfOps := []ParsedOp{{Index: 1, FilePath: "script.sh", Kind: OpReplace, Find: "echo old", Replace: "echo new"}}
+	if _, err := ApplySelected(root, crlfOps, map[string]int{"op-1": 0}); err != nil {
+		t.Fatalf("ApplySelected(script.sh) failed: %v", err)
+	}
+	gotBytes, err := os.ReadFile(crlfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBytes := append([]byte(utf8BOM), []byte("#!/bin/sh\r\necho new\r\n")...)
+	if !bytes.Equal(gotBytes, wantBytes) {
+		t.Fatalf("script.sh bytes = %q, want %q", gotBytes, wantBytes)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(crlfPath)
+		if err != nil || info.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("expected executable permission preserved, got %v (%v)", info.Mode().Perm(), err)
+		}
 	}
 }

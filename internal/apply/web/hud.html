@@ -1,9 +1,10 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" translate="no">
 
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="google" content="notranslate">
     <title>reta apply HUD</title>
     <link rel="stylesheet" href="/styles.css">
     <link rel="stylesheet" href="/hud.css">
@@ -20,6 +21,8 @@
                         onchange="onHUDProjectChange(this)" title="Select target project"></select>
                 </div>
                 <div class="hud-head-actions">
+                    <span id="hudCountdown" class="hud-countdown"
+                        title="Auto-close countdown (interact to pause)">5s</span>
                     <button type="button" id="hudOpenFullBtn" class="hud-btn-mini" onclick="openFullUI()"
                         title="Open full diff review UI">Full UI</button>
                     <button type="button" id="hudCloseBtn" class="hud-btn-icon" onclick="dismissHUD()"
