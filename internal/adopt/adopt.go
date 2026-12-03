@@ -37,11 +37,12 @@ const fallbackHeader = `# ===RETA*===
 # DO NOT EDIT THIS BLOCK — managed by reta (update with: reta init --update).
 #
 # Rules & usage:
-#   - Do NOT define ` + "`help:`" + ` — ` + "`base.mk`" + ` generates a combined ` + "`help`" + ` for all targets.
-#   - Override any base target (e.g. ` + "`clean`" + `, ` + "`up`" + `, ` + "`check`" + `, ` + "`test`" + `) below ` + "`# ===========`" + `.
-#   - Section heading: ` + "`# === Section Name ===`" + ` (shown as a bold yellow header).
-#   - Documented target: ` + "`name:  ## Short description`" + ` (targets without ` + "`##`" + `
-#     still run normally, but stay hidden from ` + "`make help`" + `).
+#   - Help target:        Do NOT define ` + "`help:`" + ` — ` + "`base.mk`" + ` generates a combined ` + "`help`" + ` for all targets.
+#   - Base overrides:     Override any base target (e.g. ` + "`clean`" + `, ` + "`up`" + `, ` + "`check`" + `, ` + "`test`" + `) below ` + "`# ===========`" + `.
+#   - Section heading:    ` + "`# === Section Name ===`" + ` (shown as a bold yellow header).
+#   - Documented target:  ` + "`name:  ## Short description`" + ` (targets without ` + "`##`" + ` run normally, but stay hidden from ` + "`make help`" + `).
+#   - Next-step hints:    Place ` + "`# Next 1: <cmd>  <desc>`" + ` (or ` + "`# Next: ...`" + `) directly above a target and
+#                         end its recipe with ` + "`@$(NEXT)`" + `. Respects ` + "`RETA_HINTS=off`" + ` and ` + "`reta config hints off`" + `.
 
 RETA_BASE := $(HOME)/.reta/lib/base.mk
 ifeq ($(wildcard $(RETA_BASE)),)
@@ -278,59 +279,6 @@ func findMarkerIndices(lines []string) (startIdx, endIdx int, err error) {
 	return startIdx, endIdx, nil
 }
 
-func commentLegacyQualityTargets(bodyLines []string) ([]string, []string) {
-	blocks := splitBlocks(bodyLines)
-	var out []string
-	var warnings []string
-
-	for _, b := range blocks {
-		if b.Kind == "target" && len(b.Lines) > 0 {
-			tp, _, ok := matchTargetLine(b.Lines[0])
-			names := strings.Fields(tp)
-			joined := strings.Join(b.Lines, "\n")
-			isLegacyCheck := ok && len(names) == 1 && (names[0] == "check" || names[0] == "test") && strings.Contains(joined, "/.reta/lib/check.sh")
-			if isLegacyCheck {
-				out = append(out, fmt.Sprintf("# [reta] Commented out '%s' (now provided by base.mk; uncomment to override)", names[0]))
-				for _, ln := range b.Lines {
-					if ln != "" {
-						out = append(out, "# "+ln)
-					} else {
-						out = append(out, "#")
-					}
-				}
-				warnings = append(warnings, fmt.Sprintf("commented out redundant '%s' target (now provided by base.mk)", names[0]))
-				continue
-			}
-		}
-		out = append(out, b.Lines...)
-	}
-
-	for i, ln := range out {
-		if strings.TrimSpace(ln) != "# === Quality & Tests ===" {
-			continue
-		}
-		hasTarget := false
-		for j := i + 1; j < len(out); j++ {
-			t := strings.TrimSpace(out[j])
-			if t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(out[j], "\t") {
-				continue
-			}
-			if strings.HasPrefix(t, "# === ") {
-				break
-			}
-			if _, _, ok := matchTargetLine(out[j]); ok {
-				hasTarget = true
-				break
-			}
-		}
-		if !hasTarget {
-			out[i] = "# Quality & Tests"
-		}
-	}
-
-	return out, warnings
-}
-
 func findLegacyHeaderSpan(lines []string) (spanStart, spanEnd int, ok bool) {
 	includeIdx := -1
 	for i, raw := range lines {
@@ -403,8 +351,7 @@ func UpgradeManagedBlock(content, newBlock string) (updated string, warnings []s
 				warnings = append(warnings, fmt.Sprintf("custom line %d inside managed block (%s) was replaced; original saved to backup", i+1, trimmed))
 			}
 		}
-		restBody, legacyWarnings := commentLegacyQualityTargets(lines[endIdx+1:])
-		warnings = append(warnings, legacyWarnings...)
+		restBody := lines[endIdx+1:]
 
 		combined := make([]string, 0, len(lines)-(endIdx-startIdx+1)+len(newBlockLines))
 		combined = append(combined, lines[:startIdx]...)
@@ -418,8 +365,7 @@ func UpgradeManagedBlock(content, newBlock string) (updated string, warnings []s
 		return "", nil, fmt.Errorf("could not locate RETA_BASE include block in Makefile")
 	}
 
-	restBody, legacyWarnings := commentLegacyQualityTargets(lines[spanEnd:])
-	warnings = append(warnings, legacyWarnings...)
+	restBody := lines[spanEnd:]
 
 	combined := make([]string, 0, spanStart+len(newBlockLines)+1+len(restBody))
 	combined = append(combined, lines[:spanStart]...)
@@ -444,7 +390,7 @@ func LoadBaseTargets(baseMK string) map[string]bool {
 			continue
 		}
 		for _, name := range strings.Fields(targetsPart) {
-			if !directives[name] && !strings.HasPrefix(name, ".") {
+			if !directives[name] && !strings.HasPrefix(name, ".") && name != "check" && name != "test" {
 				targets[name] = true
 			}
 		}

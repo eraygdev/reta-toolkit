@@ -57,10 +57,13 @@ func TestAlreadyUsesReta(t *testing.T) {
 
 func TestLoadBaseTargets(t *testing.T) {
 	targets := LoadBaseTargets(reta.BaseMK)
-	for _, expected := range []string{"help", "up", "down", "logs", "clean", "clean-docker", "export", "git-sync", "check-secrets", "check", "test"} {
+	for _, expected := range []string{"help", "up", "down", "logs", "clean", "clean-docker", "export", "git-sync", "check-secrets"} {
 		if !targets[expected] {
 			t.Fatalf("expected base target %q to be loaded", expected)
 		}
+	}
+	if targets["check"] || targets["test"] {
+		t.Fatal("quality targets 'check' and 'test' must not be loaded as colliding base targets")
 	}
 	if targets[".PHONY"] || targets[".DEFAULT_GOAL"] {
 		t.Fatal("directives must not be loaded as base targets")
@@ -344,16 +347,16 @@ func TestUpgradeManagedBlockMarkersAndLegacy(t *testing.T) {
 		banStrings  []string
 	}{
 		{
-			name: "markers_with_custom_line_and_legacy_check",
+			name: "markers_with_custom_line_and_preserved_check",
 			input: strings.Join([]string{
 				ManagedStartMarker, "# old header", "RETA_BASE := $(HOME)/.reta/lib/base.mk",
 				"include $(RETA_BASE)", "CUSTOM_INSIDE := bad", ManagedEndMarker, "",
 				"check:  ## Run linters", "\t@$(HOME)/.reta/lib/check.sh", "",
 				"deploy:  ## Deploy app", "\t@echo deploy",
 			}, "\n"),
-			wantWarns:   []string{"CUSTOM_INSIDE", "'check'"},
-			wantStrings: []string{"# [reta] Commented out 'check'", "deploy:  ## Deploy app", "DO NOT EDIT THIS BLOCK"},
-			banStrings:  []string{"# old header", "CUSTOM_INSIDE"},
+			wantWarns:   []string{"CUSTOM_INSIDE"},
+			wantStrings: []string{"check:  ## Run linters", "\t@$(HOME)/.reta/lib/check.sh", "deploy:  ## Deploy app", "DO NOT EDIT THIS BLOCK"},
+			banStrings:  []string{"# old header", "CUSTOM_INSIDE", "# [reta] Commented out 'check'"},
 		},
 		{
 			name: "legacy_without_markers",
@@ -366,15 +369,14 @@ func TestUpgradeManagedBlockMarkersAndLegacy(t *testing.T) {
 				"check:  ## Run linters", "\t@$(HOME)/.reta/lib/check.sh", "",
 				"custom:  ## Keep me", "\t@echo keep",
 			}, "\n"),
-			wantWarns:   []string{"'check'"},
-			wantStrings: []string{ManagedStartMarker, ManagedEndMarker, "TEST_CMD ?= pytest -q", "# [reta] Commented out 'check'", "custom:  ## Keep me"},
+			wantStrings: []string{ManagedStartMarker, ManagedEndMarker, "TEST_CMD ?= pytest -q", "check:  ## Run linters", "\t@$(HOME)/.reta/lib/check.sh", "custom:  ## Keep me"},
+			banStrings:  []string{"# [reta] Commented out 'check'"},
 		},
 		{
-			name:        "legacy_test_target_using_check_sh",
+			name:        "legacy_test_target_preserved",
 			input:       "include $(RETA_BASE)\n# === Quality & Tests ===\ntest:  ## Run tests\n\t@$(HOME)/.reta/lib/check.sh --test-only\n",
-			wantWarns:   []string{"'test'"},
-			wantStrings: []string{"# [reta] Commented out 'test'"},
-			banStrings:  []string{"# === Quality & Tests ==="},
+			wantStrings: []string{"test:  ## Run tests", "\t@$(HOME)/.reta/lib/check.sh --test-only"},
+			banStrings:  []string{"# [reta] Commented out 'test'"},
 		},
 		{
 			name:    "missing_end_marker",
@@ -418,6 +420,33 @@ func TestUpgradeManagedBlockMarkersAndLegacy(t *testing.T) {
 				testutil.AssertNotContains(t, updated, b)
 			}
 		})
+	}
+}
+
+func TestAdoptPreservesCheckAndTestTargets(t *testing.T) {
+	baseTargets := LoadBaseTargets(reta.BaseMK)
+	header := LoadTemplateHeader(true, false)
+
+	raw := strings.Join([]string{
+		"check:  ## Custom check target",
+		"\tgo vet ./...",
+		"",
+		"test:  ## Custom test target",
+		"\tgo test ./...",
+	}, "\n") + "\n"
+
+	converted, report := ConvertMakefile(raw, baseTargets, header)
+	testutil.AssertContains(t, converted, "check:  ## Custom check target")
+	testutil.AssertContains(t, converted, "\tgo vet ./...")
+	testutil.AssertContains(t, converted, "test:  ## Custom test target")
+	testutil.AssertContains(t, converted, "\tgo test ./...")
+	testutil.AssertNotContains(t, converted, "# [reta] Commented out 'check'")
+	testutil.AssertNotContains(t, converted, "# [reta] Commented out 'test'")
+
+	for _, c := range report.CommentedTargets {
+		if c == "check" || c == "test" {
+			t.Fatalf("target %q must not be commented out in report", c)
+		}
 	}
 }
 

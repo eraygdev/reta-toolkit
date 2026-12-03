@@ -82,6 +82,7 @@ var includeNames = map[string]bool{
 	"docker-compose.yml": true, "docker-compose.yaml": true, "compose.yml": true, "compose.yaml": true,
 	"Procfile": true, "fly.toml": true, "netlify.toml": true, "vercel.json": true,
 	".dockerignore": true, ".gitignore": true, ".gitattributes": true, ".gitmodules": true,
+	"AGENTS.md": true, "CLAUDE.md": true,
 }
 
 var excludeNames = map[string]bool{
@@ -484,12 +485,13 @@ func isCodeExcluded(relPosix string, isDir bool) bool {
 	if isDir {
 		return fsutil.IsTestDir(low) || codeExcludedDirs[low]
 	}
+	if base == "AGENTS.md" || base == "CLAUDE.md" {
+		return false
+	}
 	if strings.HasPrefix(low, "readme") ||
 		strings.HasPrefix(low, "changelog") ||
 		strings.HasPrefix(low, "license") ||
-		strings.HasPrefix(low, "licence") ||
-		base == "AGENTS.md" ||
-		base == "CLAUDE.md" {
+		strings.HasPrefix(low, "licence") {
 		return true
 	}
 	return fsutil.IsTestFilename(base)
@@ -517,6 +519,10 @@ func isExcludedFile(path string) bool {
 
 func shouldIncludeFile(path string) bool {
 	name := filepath.Base(path)
+	if name == "AGENTS.md" || name == "CLAUDE.md" {
+		return true
+	}
+
 	ext := filepath.Ext(name)
 	extLower := strings.ToLower(ext)
 
@@ -652,11 +658,14 @@ func scanProject(cfg scanConfig) ([]string, []sizedPath, []sizedPath) {
 			if !entry.Type().IsRegular() || (samePath(name, skipBase) && samePath(paths.ResolveAbs(full), cfg.skipAbs)) {
 				continue
 			}
-			if cfg.codeOnly && isCodeExcluded(relPosix, false) {
-				continue
-			}
-			if matchesCompiledIgnore(relPosix, false, hiddenRules) {
-				continue
+			isMandatoryAgentDoc := name == "AGENTS.md" || name == "CLAUDE.md"
+			if !isMandatoryAgentDoc {
+				if cfg.codeOnly && isCodeExcluded(relPosix, false) {
+					continue
+				}
+				if matchesCompiledIgnore(relPosix, false, hiddenRules) {
+					continue
+				}
 			}
 			if matchesCompiledIgnore(relPosix, false, detailedRules) {
 				if info, err := entry.Info(); err == nil {
