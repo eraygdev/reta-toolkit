@@ -41,8 +41,8 @@ Compiled with `CGO_ENABLED=0` and embedded templates/Make/script assets, `reta` 
 - **Leak & pre-commit protection** — `make check-secrets` and `reta hook install` detect tracked/staged `.env` files, private keys, and hardcoded API tokens in working trees or staged git changes.
 - **Shared quality & test runners** — `lib/base.mk` provides `make check` and `make test` backed by `lib/check.sh` (Docker-aware `ruff`, `mypy`, and `TEST_CMD`) and `lib/test.sh` for Bash test suites.
 - **AI context exporter** — `make export`, `make export-code`, and `make export-c` package source code into markdown with `.exportignore` (`# DETAILED` / `# HIDDEN`) filtering, token estimates, and clipboard file copy.
-- **Interactive AI patch review (`reta apply` / `reta a`)** — parses LLM Markdown edits (`Bul:`/`Değiştir:`, `SEARCH`/`REPLACE`, unified diffs, full files) with formatting-tolerant matching, opens a local Web Diff UI with clickable editor links, and creates automatic undo backups.
-- **Reusable prompt & export clipboard (`reta c` / `reta copy`)** — store inline prompts, `--stdin` text, or live file paths and copy prompts or `exports/` files directly to the system clipboard across Linux, macOS, and Windows.
+- **Interactive AI patch review (`reta apply` / `reta a`)** — parses LLM Markdown edits (`Bul:`/`Değiştir:`, `SEARCH`/`REPLACE`, unified diffs, full files) with formatting-tolerant matching, opens a local Web Diff UI with clickable editor links, supports a background clipboard HUD popup, and maintains scoped undo/redo backups.
+- **Reusable prompt & export clipboard (`reta c` / `reta copy`)** — store inline prompts, `--stdin` text, or live file paths with optional descriptions and display order priorities, and copy prompts or `exports/` files directly to the system clipboard across Linux, macOS, and Windows.
 - **Project search & jump** — `reta search` and the `rcd` shell function discover `.retasign` projects recursively and jump between directories.
 - **Port & Docker manager** — `reta port list|kill|docker` inspects listening sockets across Linux (`ss`/`lsof`), macOS (`lsof`), and Windows (`netstat`/`tasklist`) and stops processes or containers safely.
 - **System cleanup & diagnostics** — `reta clean` reclaims OS/developer caches with before/after summaries; `reta doctor --fix` verifies paths, shell hooks, and repairs `~/.reta/lib/{base.mk,test.sh,check.sh}`.
@@ -147,6 +147,7 @@ Convert or refresh an existing `Makefile` using `~/.reta/lib/base.mk`:
 reta adopt-makefile             # Converts Makefile in-place (creates Makefile.bak)
 reta init --convert             # Scaffolds missing templates and converts Makefile
 reta init --update              # Refreshes Makefile block, .retasign, .exportignore sections, and changed agent file
+reta init --update --dry-run    # Preview --update changes without writing files (--no-backup skips Makefile.bak)
 ```
 
 #### Inspect and Sync Environment Files
@@ -197,10 +198,12 @@ reta apply --watch-fg      # Run HUD watcher in the foreground (debug)
 
 ```bash
 reta c set "test"="Write unit tests for this module"   # Save inline prompt
-reta c set review --file ~/prompts/review.md --desc "Code review checklist"
+reta c set review --file ~/prompts/review.md --desc "Code review checklist" --order 1
 reta c set notes --stdin                               # Read multi-line prompt from stdin
-reta c desc review "Updated description"               # Set or update description
+reta c desc review "Updated description"               # Set or clear ("") description
 reta c desc                                            # List names and descriptions only
+reta c order review 2                                  # Set (>=1) or clear (0/"") display order
+reta c order                                           # List prompts with display priority numbers
 reta c test                                            # Copy prompt or live file to clipboard
 reta c --file ./notes.md                               # One-off copy file without saving
 reta c export                                          # Copy project_export.md as a clipboard file (-t for text)
@@ -215,6 +218,7 @@ reta c rm test                                         # Delete saved prompt
 
 ```bash
 make export                    # Export source files to exports/project_export.md (requires .retasign)
+make clean-export              # Remove existing export file and regenerate
 make export-c                  # Export source files and copy project_export.md to clipboard
 make export-code               # Export source code only (excludes tests and README/docs)
 make export-code-c             # Export source code only and copy project_export.md to clipboard
@@ -240,7 +244,7 @@ reta-toolkit/
 ├── cmd/reta/               # CLI entrypoint and command registry
 ├── internal/
 │   ├── adopt/              # Makefile parser and converter (dynamic target matrix)
-│   ├── apply/              # AI Markdown edit parser, 4-tier matcher, and Web Diff UI
+│   ├── apply/              # AI Markdown edit parser, 4-tier matcher, Web Diff UI, and HUD watcher
 │   ├── clean/              # Cross-platform system cleanup
 │   ├── cli/                # Flag parser and exit-code error helpers
 │   ├── clip/               # Cross-platform prompt & file clipboard manager (`reta c`)
