@@ -24,6 +24,7 @@ func TestInitScaffoldsAndConverts(t *testing.T) {
 	for _, f := range []string{"Makefile", ".env.example", ".exportignore", ".gitignore", "README.md", ".retasign", "AGENTS.md"} {
 		testutil.AssertFileExists(t, filepath.Join(proj, f))
 	}
+	testutil.AssertContains(t, testutil.ReadFile(t, filepath.Join(proj, ".exportignore")), "# INCLUDE")
 	if agentsRaw := testutil.ReadFile(t, filepath.Join(proj, "AGENTS.md")); len(agentsRaw) != 0 {
 		t.Fatalf("expected empty default AGENTS.md, got len=%d", len(agentsRaw))
 	}

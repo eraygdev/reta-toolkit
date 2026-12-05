@@ -9,6 +9,7 @@ test_init_copies_templates() {
     done
     assert_contains "$(cat .exportignore)" "# DETAILED"
     assert_contains "$(cat .exportignore)" "# HIDDEN"
+    assert_contains "$(cat .exportignore)" "# INCLUDE"
 
     local mk_content item
     mk_content=$(cat Makefile)
