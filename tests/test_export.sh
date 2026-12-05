@@ -164,13 +164,15 @@ EOF
 test_make_export_code_excludes_tests_and_readme() {
     command -v make >/dev/null 2>&1 || return 0
     setup_fake_home
-    mkdir -p tests lib
+    mkdir -p tests lib templates
     write_retasign
     echo "package main" > main.go
     echo "package main" > main_test.go
     echo "echo helper" > lib/test.sh
     echo "echo test" > tests/run.sh
     echo "# Docs" > README.md
+    echo "# Template Docs" > templates/README.md
+    echo "# DETAILED" > templates/.exportignore
     cat > Makefile <<'EOF'
 RETA_BASE := $(HOME)/.reta/lib/base.mk
 include $(RETA_BASE)
@@ -182,9 +184,12 @@ EOF
     content=$(cat exports/project_export.md)
     assert_contains "$content" "main.go"
     assert_contains "$content" "lib/test.sh"
+    assert_contains "$content" "templates/README.md"
+    assert_contains "$content" "templates/.exportignore"
     assert_not_contains "$content" "main_test.go"
     assert_not_contains "$content" "tests/run.sh"
-    assert_not_contains "$content" "README.md"
+    assert_not_contains "$content" "- \`README.md\`"
+    assert_not_contains "$content" "## \`README.md\`"
 }
 
 test_make_export_code_c_exports_and_copies() {

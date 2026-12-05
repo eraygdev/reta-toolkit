@@ -80,6 +80,14 @@ exports/
 /Makefile.bak
 /AGENTS.md
 
+# reta export & .exportignore behavior:
+#   - Not full .gitignore syntax: no '!' negation or '**' recursion ('*' crosses '/').
+#   - Sections: '# DETAILED' (default; omits content, keeps name + size) and '# HIDDEN' (omits all).
+#   - Patterns: trailing '/' matches dirs only; no '/' matches path or basename; '#' starts comments.
+#   - Inclusion: extension/filename whitelist + '#!' shebangs ('.exportignore' and '.gitignore' included).
+#   - Auto-excluded: '.env*' secrets, lockfiles, binaries, hidden/build dirs, and files > --max-size (2M).
+#   - 'export-code' (--code): omits tests/docs, but keeps 'templates/', 'AGENTS.md', and 'CLAUDE.md'.
+
 # Logs
 *.log
 logs/

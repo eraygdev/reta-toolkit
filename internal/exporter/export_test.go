@@ -195,6 +195,8 @@ func TestExportIgnoreDetailedAndHiddenSections(t *testing.T) {
 	out := testutil.ReadFile(t, outPath)
 
 	testutil.AssertContains(t, out, "print('app')")
+	testutil.AssertContains(t, out, "## `.exportignore`\n")
+	testutil.AssertContains(t, out, "```bash\n# DETAILED\n")
 	testutil.AssertContains(t, out, "`detailed_file.py`")
 	testutil.AssertContains(t, out, "## `detailed_file.py`")
 	testutil.AssertNotContains(t, out, "detailed-secret")
@@ -202,7 +204,7 @@ func TestExportIgnoreDetailedAndHiddenSections(t *testing.T) {
 	testutil.AssertContains(t, out, "## `detailed_dir/`")
 	testutil.AssertNotContains(t, out, "dir-item")
 
-	for _, banned := range []string{"hidden_file.py", "hidden-secret", ".env", "logs/"} {
+	for _, banned := range []string{"hidden-secret", "SECRET=abc", "log-line", "`hidden_file.py`", "`.env`", "`logs/`"} {
 		testutil.AssertNotContains(t, out, banned)
 	}
 }
@@ -295,15 +297,18 @@ func TestEnsureExportIgnoreSectionsAndCodeFlag(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(proj, "AGENTS.md"), "# Agent Rules\n")
 	testutil.WriteFile(t, filepath.Join(proj, "CLAUDE.md"), "# Claude Rules\n")
 	testutil.WriteFile(t, filepath.Join(proj, "docs", "guide.md"), "# Guide\n")
+	testutil.WriteFile(t, filepath.Join(proj, "templates", "README.md"), "# Template Docs\n")
+	testutil.WriteFile(t, filepath.Join(proj, "templates", ".exportignore"), "# DETAILED\n")
+	testutil.WriteFile(t, filepath.Join(proj, "templates", "Makefile"), "all:\n\t@echo ok\n")
 
 	outPath := filepath.Join(proj, "exports", "project_export.md")
 	testutil.AssertExitCode(t, Run([]string{"-r", proj, "--code"}), 0)
 	codeOut := testutil.ReadFile(t, outPath)
 
-	for _, kept := range []string{"main.go", "test.go", "lib/test.sh", "AGENTS.md", "CLAUDE.md"} {
+	for _, kept := range []string{"main.go", "test.go", "lib/test.sh", "AGENTS.md", "CLAUDE.md", "templates/README.md", "templates/.exportignore", "templates/Makefile"} {
 		testutil.AssertContains(t, codeOut, kept)
 	}
-	for _, omitted := range []string{"main_test.go", "tests/run.sh", "testutil", "app.test.ts", "api.spec.js", "test_app.py", "README.md", "docs/guide.md"} {
+	for _, omitted := range []string{"main_test.go", "tests/run.sh", "testutil", "app.test.ts", "api.spec.js", "test_app.py", "- `README.md`", "## `README.md`", "docs/guide.md"} {
 		testutil.AssertNotContains(t, codeOut, omitted)
 	}
 }
@@ -458,6 +463,7 @@ func TestExporterEdgeCases(t *testing.T) {
 	}
 	testutil.WriteFile(t, filepath.Join(proj, ".github", "workflows", "ci.yml"), "name: CI\n")
 	testutil.WriteFile(t, filepath.Join(proj, ".hidden", "secret.py"), "x = 1\n")
+	testutil.WriteFile(t, filepath.Join(proj, "xbuild", "artifact.txt"), "stale build\n")
 
 	err, runOut := testutil.CaptureStdoutErr(t, func() error {
 		return Run([]string{"-r", proj, "--warn-mb", "0.000001"})
@@ -468,6 +474,7 @@ func TestExporterEdgeCases(t *testing.T) {
 	exported := testutil.ReadFile(t, filepath.Join(proj, "exports", "project_export.md"))
 	testutil.AssertContains(t, exported, ".github/workflows/ci.yml")
 	testutil.AssertNotContains(t, exported, ".hidden")
+	testutil.AssertNotContains(t, exported, "xbuild")
 
 	emptySub := filepath.Join(proj, "exports", "empty-sub")
 	if mkErr := os.MkdirAll(emptySub, 0o755); mkErr != nil {

@@ -47,6 +47,7 @@ var specialFileLanguageMap = map[string]string{
 	".env.sample":         "bash",
 	".env.template":       "bash",
 	".gitignore":          "bash",
+	".exportignore":       "bash",
 	".dockerignore":       "bash",
 	".editorconfig":       "bash",
 	".nvmrc":              "bash",

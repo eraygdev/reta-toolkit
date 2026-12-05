@@ -172,6 +172,7 @@ func TestDetectLanguageEnvHelpersAndWriteFiles(t *testing.T) {
 		{"Justfile", "", "", "makefile"},
 		{"docker-compose.yml", "", "", "yaml"},
 		{".env.example", "", "", "bash"},
+		{".exportignore", "", "", "bash"},
 		{"notes.unknown", "Rust", "plaintext", "rust"},
 		{"README", "", "plaintext", "plaintext"},
 		{"README", "", "", ""},

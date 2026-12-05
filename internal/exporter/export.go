@@ -134,7 +134,7 @@ var includeNames = map[string]bool{
 	".prettierignore": true, ".eslintrc": true, ".eslintrc.js": true, ".eslintrc.json": true, ".stylelintrc": true,
 	"docker-compose.yml": true, "docker-compose.yaml": true, "compose.yml": true, "compose.yaml": true,
 	"Procfile": true, "fly.toml": true, "netlify.toml": true, "vercel.json": true,
-	".dockerignore": true, ".gitignore": true, ".gitattributes": true, ".gitmodules": true,
+	".dockerignore": true, ".exportignore": true, ".gitignore": true, ".gitattributes": true, ".gitmodules": true,
 	"AGENTS.md": true, "CLAUDE.md": true,
 }
 
@@ -155,7 +155,7 @@ var hiddenDirs = map[string]bool{
 	".nyc_output": true, "node_modules": true, ".next": true, ".nuxt": true, ".svelte-kit": true,
 	".astro": true, "out": true, ".turbo": true, ".parcel-cache": true, ".vercel": true, ".netlify": true,
 	".cache": true, "playwright-report": true, "target": true, "vendor": true, ".gradle": true,
-	"gradle": true, ".m2": true, "Pods": true,
+	"gradle": true, ".m2": true, "Pods": true, "xbuild": true,
 }
 
 var summaryDirs = map[string]bool{
@@ -489,7 +489,15 @@ func EnsureExportIgnoreSections(content string) (string, bool) {
 	return trimmed + "\n", true
 }
 
+func isTemplatesPath(relPosix string) bool {
+	clean := strings.Trim(filepath.ToSlash(relPosix), "/")
+	return clean == "templates" || strings.HasPrefix(clean, "templates/")
+}
+
 func isCodeExcluded(relPosix string, isDir bool) bool {
+	if isTemplatesPath(relPosix) {
+		return false
+	}
 	base := filepath.Base(filepath.FromSlash(strings.TrimRight(relPosix, "/")))
 	low := strings.ToLower(base)
 	if isDir {
