@@ -27,7 +27,9 @@ const (
 	// DetailedHeading marks detailed .exportignore section.
 	DetailedHeading = "# DETAILED (omitted from content, listed with byte size)"
 	// HiddenHeading marks hidden .exportignore section.
-	HiddenHeading          = "# HIDDEN (completely omitted — no filename, no byte size)"
+	HiddenHeading = "# HIDDEN (completely omitted — no filename, no byte size)"
+	// IncludeHeading marks force-include .exportignore section.
+	IncludeHeading         = "# INCLUDE (force-included, even if unlisted extension or dot-dir)"
 	maxLatinExtRune        = 0x024F
 	emojiZWJ               = 0x200D
 	emojiVSMin             = 0xFE00
@@ -197,10 +199,11 @@ type validFile struct {
 type ExportIgnoreRules struct {
 	Detailed []string
 	Hidden   []string
+	Include  []string
 }
 
 var (
-	exportIgnoreHeadingRE = regexp.MustCompile(`(?i)^#\s*(?:===\s*)?(DETAILED|HIDDEN)(?:\s*===|\s*\(.*\)|\s*:.*)?\s*$`)
+	exportIgnoreHeadingRE = regexp.MustCompile(`(?i)^#\s*(?:===\s*)?(DETAILED|HIDDEN|INCLUDE)(?:\s*===|\s*\(.*\)|\s*:.*)?\s*$`)
 	codeExcludedDirs      = map[string]bool{
 		"docs": true,
 	}
@@ -433,9 +436,12 @@ func parseExportIgnore(raw string) ExportIgnoreRules {
 		if line == "" {
 			continue
 		}
-		if section == "HIDDEN" {
+		switch section {
+		case "HIDDEN":
 			rules.Hidden = append(rules.Hidden, line)
-		} else {
+		case "INCLUDE":
+			rules.Include = append(rules.Include, line)
+		default:
 			rules.Detailed = append(rules.Detailed, line)
 		}
 	}
@@ -457,17 +463,20 @@ func loadExportignore(root string) (ExportIgnoreRules, error) {
 // EnsureExportIgnoreSections adds missing .exportignore headings.
 func EnsureExportIgnoreSections(content string) (string, bool) {
 	normalized := fsutil.NormalizeText(content)
-	hasDetailed, hasHidden := false, false
+	hasDetailed, hasHidden, hasInclude := false, false, false
 	for _, rawLine := range strings.Split(normalized, "\n") {
 		if heading, ok := parseExportIgnoreHeading(rawLine); ok {
-			if heading == "DETAILED" {
+			switch heading {
+			case "DETAILED":
 				hasDetailed = true
-			} else if heading == "HIDDEN" {
+			case "HIDDEN":
 				hasHidden = true
+			case "INCLUDE":
+				hasInclude = true
 			}
 		}
 	}
-	if hasDetailed && hasHidden {
+	if hasDetailed && hasHidden && hasInclude {
 		return normalized, false
 	}
 
@@ -484,6 +493,13 @@ func EnsureExportIgnoreSections(content string) (string, bool) {
 			trimmed = HiddenHeading
 		} else {
 			trimmed = trimmed + "\n\n" + HiddenHeading
+		}
+	}
+	if !hasInclude {
+		if trimmed == "" {
+			trimmed = IncludeHeading
+		} else {
+			trimmed = trimmed + "\n\n" + IncludeHeading
 		}
 	}
 	return trimmed + "\n", true
@@ -619,6 +635,53 @@ func matchesCompiledInclude(relPosix string, compiled []*regexp.Regexp) bool {
 	return false
 }
 
+func hasIncludeSubpath(relPosix string, patterns []string) bool {
+	prefix := strings.TrimRight(relPosix, "/") + "/"
+	for _, pat := range patterns {
+		if strings.HasPrefix(strings.TrimLeft(pat, "/"), prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isForceIncludedFileAllowed(name string) bool {
+	if fsutil.IsEnvSecretFile(name) || fsutil.IsOSJunkFile(name) {
+		return false
+	}
+	return name != "project_export.md" && name != "project_export.txt"
+}
+
+func matchesForceIncludeFile(relPosix string, rules []compiledIgnorePattern) bool {
+	if matchesCompiledIgnore(relPosix, false, rules) {
+		return true
+	}
+	relClean := strings.TrimRight(relPosix, "/")
+	slashIdx := strings.LastIndexByte(relClean, '/')
+	if slashIdx < 0 {
+		return false
+	}
+	dirPart := relClean[:slashIdx]
+	dirSegs := strings.Split(dirPart, "/")
+	for _, rule := range rules {
+		if !rule.dirOnly {
+			continue
+		}
+		if rule.hasSlash {
+			if dirPart == rule.base || strings.HasPrefix(dirPart, rule.base+"/") {
+				return true
+			}
+			continue
+		}
+		for _, seg := range dirSegs {
+			if seg == rule.base {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func scanProject(cfg scanConfig) ([]string, []sizedPath, []sizedPath) {
 	var files []string
 	var skipped []sizedPath
@@ -626,6 +689,7 @@ func scanProject(cfg scanConfig) ([]string, []sizedPath, []sizedPath) {
 
 	hiddenRules := compileIgnorePatterns(cfg.exportignore.Hidden)
 	detailedRules := compileIgnorePatterns(cfg.exportignore.Detailed)
+	forceIncludeRules := compileIgnorePatterns(cfg.exportignore.Include)
 	includeRules := compileIncludeGlobs(cfg.include)
 	skipBase := filepath.Base(cfg.skipAbs)
 
@@ -650,23 +714,30 @@ func scanProject(cfg scanConfig) ([]string, []sizedPath, []sizedPath) {
 			relPosix := filepath.ToSlash(rel)
 
 			if entry.IsDir() {
+				if name == ".git" {
+					continue
+				}
 				if cfg.codeOnly && isCodeExcluded(relPosix, true) {
 					continue
 				}
 				if matchesCompiledIgnore(relPosix, true, hiddenRules) {
 					continue
 				}
-				if matchesCompiledIgnore(relPosix, true, detailedRules) {
-					summaries = append(summaries, sizedPath{Path: full, Size: dirTotalSize(full)})
-					continue
-				}
-				if name != ".github" {
-					if summaryDirs[name] {
+				isForceDir := matchesCompiledIgnore(relPosix, true, forceIncludeRules) ||
+					hasIncludeSubpath(relPosix, cfg.exportignore.Include)
+				if !isForceDir {
+					if matchesCompiledIgnore(relPosix, true, detailedRules) {
 						summaries = append(summaries, sizedPath{Path: full, Size: dirTotalSize(full)})
 						continue
 					}
-					if hiddenDirs[name] || strings.HasPrefix(name, ".") {
-						continue
+					if name != ".github" {
+						if summaryDirs[name] {
+							summaries = append(summaries, sizedPath{Path: full, Size: dirTotalSize(full)})
+							continue
+						}
+						if hiddenDirs[name] || strings.HasPrefix(name, ".") {
+							continue
+						}
 					}
 				}
 				stack = append(stack, full)
@@ -684,6 +755,12 @@ func scanProject(cfg scanConfig) ([]string, []sizedPath, []sizedPath) {
 				if matchesCompiledIgnore(relPosix, false, hiddenRules) {
 					continue
 				}
+			}
+			if isForceIncludedFileAllowed(name) && matchesForceIncludeFile(relPosix, forceIncludeRules) {
+				if matchesCompiledInclude(relPosix, includeRules) {
+					files = append(files, full)
+				}
+				continue
 			}
 			if matchesCompiledIgnore(relPosix, false, detailedRules) {
 				if info, err := entry.Info(); err == nil {
@@ -1175,6 +1252,11 @@ func collectValidFiles(root string, files []string, maxSize int64) ([]validFile,
 			fmt.Printf("  skipped (read): %s\n", rel)
 			continue
 		}
+		if fsutil.IsBinaryBytes(raw) {
+			oversized = append(oversized, sizedPath{Path: f, Size: info.Size()})
+			fmt.Printf("  skipped (binary): %s\n", rel)
+			continue
+		}
 		valid = append(valid, validFile{Path: f, Content: decodeText(raw)})
 	}
 	return valid, oversized
@@ -1314,10 +1396,10 @@ func Run(args []string) error {
 	fmt.Printf("Scanning: %s\n", root)
 	fmt.Printf("Output:   %s\n", output)
 	fmt.Printf("Max size: %s\n", humanSize(float64(maxSize)))
-	ruleCount := len(exportignore.Detailed) + len(exportignore.Hidden)
+	ruleCount := len(exportignore.Detailed) + len(exportignore.Hidden) + len(exportignore.Include)
 	if ruleCount > 0 {
-		fmt.Printf("Ignore:   %d rules from .exportignore (%d detailed, %d hidden)\n",
-			ruleCount, len(exportignore.Detailed), len(exportignore.Hidden))
+		fmt.Printf("Ignore:   %d rules from .exportignore (%d detailed, %d hidden, %d include)\n",
+			ruleCount, len(exportignore.Detailed), len(exportignore.Hidden), len(exportignore.Include))
 	}
 	fmt.Println()
 

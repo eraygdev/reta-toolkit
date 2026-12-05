@@ -252,20 +252,21 @@ func TestInitUpdateExportIgnoreSections(t *testing.T) {
 		check func(t *testing.T, got string)
 	}{
 		{
-			name:  "missing_both_headings",
+			name:  "missing_all_headings",
 			input: "build.log\n",
 			check: func(t *testing.T, got string) {
 				iDet := strings.Index(got, "# DETAILED")
 				iRule := strings.Index(got, "build.log")
 				iHid := strings.Index(got, "# HIDDEN")
-				if !(iDet == 0 && iDet < iRule && iRule < iHid) {
+				iInc := strings.Index(got, "# INCLUDE")
+				if !(iDet == 0 && iDet < iRule && iRule < iHid && iHid < iInc) {
 					t.Fatalf("unexpected section order:\n%s", got)
 				}
 			},
 		},
 		{
 			name:  "missing_detailed_only",
-			input: "# HIDDEN\n.env\n",
+			input: "# HIDDEN\n.env\n# INCLUDE\n*.godot\n",
 			check: func(t *testing.T, got string) {
 				if !strings.HasPrefix(got, "# DETAILED") || !strings.Contains(got, "# HIDDEN\n.env") {
 					t.Fatalf("expected # DETAILED prepended:\n%s", got)
@@ -274,10 +275,19 @@ func TestInitUpdateExportIgnoreSections(t *testing.T) {
 		},
 		{
 			name:  "missing_hidden_only",
-			input: "# DETAILED\nlogs/\n",
+			input: "# DETAILED\nlogs/\n# INCLUDE\n*.godot\n",
 			check: func(t *testing.T, got string) {
 				if !strings.HasPrefix(got, "# DETAILED\nlogs/") || !strings.Contains(got, "# HIDDEN") {
 					t.Fatalf("expected # HIDDEN appended:\n%s", got)
+				}
+			},
+		},
+		{
+			name:  "missing_include_only",
+			input: "# DETAILED\nlogs/\n# HIDDEN\n.env\n",
+			check: func(t *testing.T, got string) {
+				if !strings.HasPrefix(got, "# DETAILED\nlogs/") || !strings.Contains(got, "# INCLUDE") {
+					t.Fatalf("expected # INCLUDE appended:\n%s", got)
 				}
 			},
 		},

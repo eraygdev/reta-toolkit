@@ -136,6 +136,7 @@ func TestExportIgnoreDetailedAndHiddenSections(t *testing.T) {
 		raw          string
 		wantDetailed []string
 		wantHidden   []string
+		wantInclude  []string
 	}{
 		{
 			name:         "no_headings_defaults_to_detailed",
@@ -143,10 +144,11 @@ func TestExportIgnoreDetailedAndHiddenSections(t *testing.T) {
 			wantDetailed: []string{"foo.py", "logs/"},
 		},
 		{
-			name:         "both_sections_with_comments",
-			raw:          "#DETAILED\n# comment\na.py\ndocs/\n# HIDDEN (omit completely)\n.env\nsecret.py\n",
+			name:         "all_sections_with_comments",
+			raw:          "#DETAILED\n# comment\na.py\ndocs/\n# HIDDEN (omit completely)\n.env\nsecret.py\n# INCLUDE\n*.godot\nassets/\n",
 			wantDetailed: []string{"a.py", "docs/"},
 			wantHidden:   []string{".env", "secret.py"},
+			wantInclude:  []string{"*.godot", "assets/"},
 		},
 		{
 			name:         "hidden_then_detailed_override",
@@ -164,8 +166,9 @@ func TestExportIgnoreDetailedAndHiddenSections(t *testing.T) {
 		t.Run("parse/"+tc.name, func(t *testing.T) {
 			got := parseExportIgnore(tc.raw)
 			if strings.Join(got.Detailed, ",") != strings.Join(tc.wantDetailed, ",") ||
-				strings.Join(got.Hidden, ",") != strings.Join(tc.wantHidden, ",") {
-				t.Fatalf("parseExportIgnore() = %+v, want detailed=%v hidden=%v", got, tc.wantDetailed, tc.wantHidden)
+				strings.Join(got.Hidden, ",") != strings.Join(tc.wantHidden, ",") ||
+				strings.Join(got.Include, ",") != strings.Join(tc.wantInclude, ",") {
+				t.Fatalf("parseExportIgnore() = %+v, want detailed=%v hidden=%v include=%v", got, tc.wantDetailed, tc.wantHidden, tc.wantInclude)
 			}
 		})
 	}
@@ -180,6 +183,10 @@ func TestExportIgnoreDetailedAndHiddenSections(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(root, "detailed_dir", "item.py"), "print('dir-item')\n")
 	testutil.WriteFile(t, filepath.Join(root, ".env"), "SECRET=abc\n")
 	testutil.WriteFile(t, filepath.Join(root, "logs", "app.log"), "log-line\n")
+	testutil.WriteFile(t, filepath.Join(root, "project.godot"), "[application]\nconfig/name=\"Demo\"\n")
+	testutil.WriteFile(t, filepath.Join(root, ".custom", "meta.dat"), "custom-meta\n")
+	testutil.WriteFile(t, filepath.Join(root, "assets", "level.tscn"), "[gd_scene format=3]\n")
+	testutil.WriteFile(t, filepath.Join(root, "assets", "bin.tscn"), string([]byte{0, 1, 2}))
 	testutil.WriteFile(t, filepath.Join(root, ".exportignore"), strings.Join([]string{
 		"# DETAILED",
 		"detailed_file.py",
@@ -188,6 +195,10 @@ func TestExportIgnoreDetailedAndHiddenSections(t *testing.T) {
 		"hidden_file.py",
 		".env",
 		"logs/",
+		"# INCLUDE",
+		"*.godot",
+		".custom/",
+		"assets/*.tscn",
 	}, "\n")+"\n")
 
 	outPath := filepath.Join(root, "exports", "project_export.md")
@@ -203,6 +214,11 @@ func TestExportIgnoreDetailedAndHiddenSections(t *testing.T) {
 	testutil.AssertContains(t, out, "`detailed_dir/`")
 	testutil.AssertContains(t, out, "## `detailed_dir/`")
 	testutil.AssertNotContains(t, out, "dir-item")
+	testutil.AssertContains(t, out, "config/name=\"Demo\"")
+	testutil.AssertContains(t, out, "custom-meta")
+	testutil.AssertContains(t, out, "[gd_scene format=3]")
+	testutil.AssertContains(t, out, "## `assets/bin.tscn`\n")
+	testutil.AssertContains(t, out, "_(Content was not included by reta export)_")
 
 	for _, banned := range []string{"hidden-secret", "SECRET=abc", "log-line", "`hidden_file.py`", "`.env`", "`logs/`"} {
 		testutil.AssertNotContains(t, out, banned)
@@ -223,27 +239,28 @@ func TestEnsureExportIgnoreSectionsAndCodeFlag(t *testing.T) {
 			in:          "",
 			wantChanged: true,
 			check: func(t *testing.T, out string) {
-				if !strings.HasPrefix(out, "# DETAILED") || !strings.Contains(out, "# HIDDEN") {
+				if !strings.HasPrefix(out, "# DETAILED") || !strings.Contains(out, "# HIDDEN") || !strings.Contains(out, "# INCLUDE") {
 					t.Fatalf("unexpected output:\n%s", out)
 				}
 			},
 		},
 		{
-			name:        "missing_both_prepends_detailed_appends_hidden",
+			name:        "missing_all_prepends_detailed_appends_hidden_include",
 			in:          "foo.log\r\n",
 			wantChanged: true,
 			check: func(t *testing.T, out string) {
 				iDet := strings.Index(out, "# DETAILED")
 				iRule := strings.Index(out, "foo.log")
 				iHid := strings.Index(out, "# HIDDEN")
-				if !(iDet == 0 && iDet < iRule && iRule < iHid) {
-					t.Fatalf("expected DETAILED < foo.log < HIDDEN, got:\n%s", out)
+				iInc := strings.Index(out, "# INCLUDE")
+				if !(iDet == 0 && iDet < iRule && iRule < iHid && iHid < iInc) {
+					t.Fatalf("expected DETAILED < foo.log < HIDDEN < INCLUDE, got:\n%s", out)
 				}
 			},
 		},
 		{
 			name:        "missing_only_detailed_prepends_detailed",
-			in:          "# HIDDEN\n.env\n",
+			in:          "# HIDDEN\n.env\n# INCLUDE\n*.godot\n",
 			wantChanged: true,
 			check: func(t *testing.T, out string) {
 				if !strings.HasPrefix(out, "# DETAILED") || strings.Index(out, "# DETAILED") > strings.Index(out, "# HIDDEN") {
@@ -252,18 +269,18 @@ func TestEnsureExportIgnoreSectionsAndCodeFlag(t *testing.T) {
 			},
 		},
 		{
-			name:        "missing_only_hidden_appends_hidden",
-			in:          "# DETAILED\nfoo.log\n",
+			name:        "missing_only_include_appends_include",
+			in:          "# DETAILED\nfoo.log\n# HIDDEN\n.env\n",
 			wantChanged: true,
 			check: func(t *testing.T, out string) {
-				if !strings.HasSuffix(strings.TrimSpace(out), HiddenHeading) {
-					t.Fatalf("expected HIDDEN at end:\n%s", out)
+				if !strings.HasSuffix(strings.TrimSpace(out), IncludeHeading) {
+					t.Fatalf("expected INCLUDE at end:\n%s", out)
 				}
 			},
 		},
 		{
-			name:        "both_present_noop",
-			in:          "#DETAILED\nfoo.log\n# HIDDEN\n.env\n",
+			name:        "all_present_noop",
+			in:          "#DETAILED\nfoo.log\n# HIDDEN\n.env\n# INCLUDE\n*.godot\n",
 			wantChanged: false,
 		},
 	}
