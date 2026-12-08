@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 
+	libapply "github.com/eraygdev/reta-apply"
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/clip"
 	"github.com/eraygdev/reta-toolkit/internal/config"
@@ -15,10 +16,71 @@ import (
 
 const (
 	// FlagWatchWorker runs background clipboard watcher.
-	FlagWatchWorker = "--watch-worker"
+	FlagWatchWorker = libapply.FlagWatchWorker
 	// FlagWatchEnsure starts HUD watcher silently.
-	FlagWatchEnsure = "--watch-ensure"
+	FlagWatchEnsure = libapply.FlagWatchEnsure
 )
+
+func buildDeps() libapply.Deps {
+	return libapply.Deps{
+		ReadClipboard: clip.ReadSystemClipboard,
+		Config: func() libapply.RuntimeConfig {
+			return libapply.RuntimeConfig{
+				Editor:     config.Editor(),
+				HUDEnabled: config.HUDEnabled(),
+				HUDBrowser: config.HUDBrowser(),
+				HUDMonitor: config.HUDMonitor(),
+			}
+		},
+		IsProjectSigned: func(dir string) bool {
+			return retasign.ReadSignatureID(dir) != ""
+		},
+		RequireProjectSigned: retasign.RequireSignature,
+		CacheDir:             paths.CacheDir,
+		TerminalsDir:         paths.TerminalsDir,
+		WorkerArgs:           []string{"apply", FlagWatchWorker},
+		NotifyOK: func(msg string) {
+			ui.StatusOK(os.Stdout, msg)
+		},
+		NotifyDim: func(msg string) {
+			ui.PrintDim(os.Stdout, msg)
+		},
+	}
+}
+
+// IsWatcherRunning checks active clipboard watcher.
+func IsWatcherRunning() bool {
+	return libapply.IsWatcherRunningWithDeps(buildDeps())
+}
+
+// StartBackgroundWatch launches detached clipboard watcher.
+func StartBackgroundWatch(shouldWaitReady bool) (pid int, isStarted bool, err error) {
+	return libapply.StartBackgroundWatchWithDeps(shouldWaitReady, buildDeps())
+}
+
+// StopBackgroundWatch stops running clipboard watcher.
+func StopBackgroundWatch() (isStopped bool, pid int, err error) {
+	return libapply.StopBackgroundWatchWithDeps(buildDeps())
+}
+
+// PrintWatchStatus prints watcher runtime status.
+func PrintWatchStatus() {
+	st := libapply.GetWatchStatusWithDeps(buildDeps())
+	hudState := "off"
+	if st.HUDEnabled {
+		hudState = "on"
+	}
+	if st.IsRunning {
+		ui.StatusOK(os.Stdout, fmt.Sprintf("Clipboard HUD watcher is running (PID %d, port %d, config hud=%s, monitor=%d)",
+			st.PID, st.Port, hudState, st.Monitor))
+	} else {
+		ui.PrintDim(os.Stdout, fmt.Sprintf("Clipboard HUD watcher is stopped (config hud=%s, monitor=%d)",
+			hudState, st.Monitor))
+	}
+	if st.LogPath != "" {
+		ui.PrintDim(os.Stdout, fmt.Sprintf("Log: %s", st.LogPath))
+	}
+}
 
 type watchFlagOptions struct {
 	shouldWatch           bool
@@ -68,6 +130,7 @@ func handleWatchOptions(opts watchFlagOptions, hasNonWatchInput bool) (bool, err
 	if hasNonWatchInput {
 		return true, cli.Exit(2, "cannot combine --watch* with --undo, --redo, --stdin, or FILE")
 	}
+	deps := buildDeps()
 	if opts.shouldEnsureWatch {
 		if config.HUDEnabled() && !IsWatcherRunning() {
 			if _, _, startErr := StartBackgroundWatch(false); startErr != nil {
@@ -99,7 +162,7 @@ func handleWatchOptions(opts watchFlagOptions, hasNonWatchInput bool) (bool, err
 		return true, cli.Exit(1, "HUD clipboard watcher is disabled (enable with: reta config hud on)")
 	}
 	if opts.shouldWatchFG || opts.isWatchWorker {
-		return true, RunWatch()
+		return true, libapply.RunWatchWithDeps(deps)
 	}
 	pid, isStarted, startErr := StartBackgroundWatch(true)
 	if startErr != nil {
@@ -195,8 +258,9 @@ func Run(args []string) error {
 		return cli.Exit(1, "%s", err.Error())
 	}
 
+	deps := buildDeps()
 	if shouldUndo {
-		count, undoErr := UndoLatest(root)
+		count, undoErr := libapply.UndoLatestWithDeps(root, deps)
 		if undoErr != nil {
 			return cli.Exit(1, "%s", undoErr.Error())
 		}
@@ -204,7 +268,7 @@ func Run(args []string) error {
 		return nil
 	}
 	if shouldRedo {
-		count, redoErr := RedoLatest(root)
+		count, redoErr := libapply.RedoLatestWithDeps(root, deps)
 		if redoErr != nil {
 			return cli.Exit(1, "%s", redoErr.Error())
 		}
@@ -220,5 +284,5 @@ func Run(args []string) error {
 	if config.HUDEnabled() && !IsWatcherRunning() {
 		ui.NextSteps([]string{"reta apply --watch   Watch clipboard for AI edits in open terminals"})
 	}
-	return StartInteractiveUI(root, markdown)
+	return libapply.StartInteractiveUIWithDeps(root, markdown, deps)
 }

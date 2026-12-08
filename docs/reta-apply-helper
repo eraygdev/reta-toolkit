@@ -1,0 +1,2 @@
+go mod edit -replace github.com/eraygdev/reta-apply=/home/eray/Masaüstü/reta-apply
+go mod tidy
