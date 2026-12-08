@@ -1,2 +1,9 @@
+LOCAL DEV:
+
 go mod edit -replace github.com/eraygdev/reta-apply=/home/eray/Masaüstü/reta-apply
+go mod tidy
+
+TO PUBLISH:
+
+go get github.com/eraygdev/reta-apply@latest
 go mod tidy

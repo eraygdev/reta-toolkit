@@ -215,23 +215,13 @@ func handleConfigHUDChange(val string) {
 	}
 }
 
-func restartHUDIfRunning() {
-	if !config.HUDEnabled() || !apply.IsWatcherRunning() {
-		return
+func hasHelpFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--help" || arg == "-h" {
+			return true
+		}
 	}
-	_, oldPID, stopErr := apply.StopBackgroundWatch()
-	if stopErr != nil {
-		ui.StatusWarn(os.Stderr, fmt.Sprintf("stopping old HUD watcher (PID %d): %v", oldPID, stopErr))
-		return
-	}
-	newPID, isStarted, startErr := apply.StartBackgroundWatch(true)
-	if startErr != nil {
-		ui.StatusWarn(os.Stderr, fmt.Sprintf("starting new HUD watcher: %v", startErr))
-		return
-	}
-	if isStarted {
-		ui.StatusOK(os.Stdout, fmt.Sprintf("Clipboard HUD watcher restarted (old PID %d, new PID %d)", oldPID, newPID))
-	}
+	return false
 }
 
 func requireInternalEnv(msg string) {
@@ -370,16 +360,11 @@ func main() {
 
 	if cmd := findCommand(cmdName); cmd != nil {
 		err := cmd.Run(rest)
-		if err == nil {
-			switch cmdName {
-			case "config":
-				if len(rest) >= 2 && rest[0] == "hud" {
-					handleConfigHUDChange(rest[1])
-				} else if len(rest) == 1 && rest[0] == "--reset" {
-					handleConfigHUDChange(config.SettingOff)
-				}
-			case "update":
-				restartHUDIfRunning()
+		if err == nil && cmdName == "config" && !hasHelpFlag(rest) {
+			if len(rest) >= 2 && rest[0] == "hud" {
+				handleConfigHUDChange(rest[1])
+			} else if len(rest) == 1 && rest[0] == "--reset" {
+				handleConfigHUDChange(config.SettingOff)
 			}
 		}
 		handleExit(err)

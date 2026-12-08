@@ -4,12 +4,33 @@ set -euo pipefail
 RETA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET="$HOME/.local/bin"
 
-echo "reta installer (Go)"
-echo "Source: $RETA_DIR"
-echo ""
+if [ -z "${NO_COLOR:-}" ] && { [ -t 1 ] || [ -n "${FORCE_COLOR:-}" ] || [ -n "${CLICOLOR_FORCE:-}" ]; }; then
+    C_BOLD=$'\033[1m'
+    C_DIM=$'\033[2m'
+    C_GREEN=$'\033[32m'
+    C_YELLOW=$'\033[1;33m'
+    C_CYAN=$'\033[36m'
+    C_RED=$'\033[31m'
+    C_RESET=$'\033[0m'
+else
+    C_BOLD=""
+    C_DIM=""
+    C_GREEN=""
+    C_YELLOW=""
+    C_CYAN=""
+    C_RED=""
+    C_RESET=""
+fi
+
+status_ok()   { printf "  %s%-5s%s %s\n" "$C_GREEN" "OK" "$C_RESET" "$1"; }
+status_warn() { printf "  %s%-5s%s %s\n" "$C_YELLOW" "WARN" "$C_RESET" "$1"; }
+status_err()  { printf "  %s%-5s%s %s\n" "$C_RED" "ERR" "$C_RESET" "$1" >&2; }
+
+printf "%sreta installer (Go)%s\n" "$C_BOLD" "$C_RESET"
+printf "%sSource:%s %s\n\n" "$C_DIM" "$C_RESET" "$RETA_DIR"
 
 if ! command -v go >/dev/null 2>&1; then
-    echo "Error: 'go' is required to build from source." >&2
+    status_err "'go' is required to build from source."
     echo "Or install prebuilt binary via: curl -fsSL https://raw.githubusercontent.com/eraygdev/reta-toolkit/main/scripts/install.sh | sh" >&2
     exit 1
 fi
@@ -17,51 +38,51 @@ fi
 mkdir -p "$TARGET"
 
 if [ "$RETA_DIR" = "$HOME/.reta" ]; then
-    echo "  OK    already at ~/.reta"
+    status_ok "already at ~/.reta"
 else
     if [ -L "$HOME/.reta" ]; then
         rm -f "$HOME/.reta"
     elif [ -e "$HOME/.reta" ]; then
-        echo "  ERR   ~/.reta exists but is not a symlink." >&2
+        status_err "~/.reta exists but is not a symlink."
         exit 1
     fi
     ln -sfn "$RETA_DIR" "$HOME/.reta"
-    echo "  OK    ~/.reta -> $RETA_DIR"
+    status_ok "~/.reta -> $RETA_DIR"
 fi
 
-echo "Building Go binary..."
+printf "%sBuilding Go binary...%s\n" "$C_CYAN" "$C_RESET"
 rm -f "$TARGET/reta"
 (cd "$RETA_DIR" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$TARGET/reta" ./cmd/reta)
 chmod +x "$TARGET/reta"
-echo "  OK    installed $TARGET/reta"
+status_ok "installed $TARGET/reta"
 
 case ":$PATH:" in
     *":$TARGET:"*)
-        echo "  OK    $TARGET is on PATH"
+        status_ok "$TARGET is on PATH"
         ;;
     *)
         echo ""
-        echo "  WARN  $TARGET is not on PATH. Add to ~/.zshrc or ~/.bashrc:"
+        status_warn "$TARGET is not on PATH. Add to ~/.zshrc or ~/.bashrc:"
         echo "        export PATH=\"\$HOME/.local/bin:\$PATH\""
         ;;
 esac
 
 echo ""
-echo "Shell completion:"
+printf "%sShell completion:%s\n" "$C_BOLD" "$C_RESET"
 BASH_COMPLETION_DIR="$HOME/.local/share/bash-completion/completions"
 mkdir -p "$BASH_COMPLETION_DIR"
 rm -f "$BASH_COMPLETION_DIR/reta"
 "$TARGET/reta" completion bash > "$BASH_COMPLETION_DIR/reta"
-echo "  OK    bash: $BASH_COMPLETION_DIR/reta"
+status_ok "bash: $BASH_COMPLETION_DIR/reta"
 
 if command -v zsh >/dev/null 2>&1; then
     ZSH_COMPLETION_DIR="$HOME/.zfunc"
     mkdir -p "$ZSH_COMPLETION_DIR"
     rm -f "$ZSH_COMPLETION_DIR/_reta"
     "$TARGET/reta" completion zsh > "$ZSH_COMPLETION_DIR/_reta"
-    echo "  OK    zsh:  $ZSH_COMPLETION_DIR/_reta"
+    status_ok "zsh:  $ZSH_COMPLETION_DIR/_reta"
     if ! grep -qs "fpath.*\.zfunc" "$HOME/.zshrc" 2>/dev/null; then
-        echo "  WARN  zsh: add 'fpath+=~/.zfunc' and 'autoload -Uz compinit && compinit' to ~/.zshrc"
+        status_warn "zsh: add 'fpath+=~/.zfunc' and 'autoload -Uz compinit && compinit' to ~/.zshrc"
     fi
 fi
 
@@ -79,7 +100,7 @@ for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
             in_block && $0 == end { closed = 1; exit 0 }
             END { exit(closed ? 0 : 1) }
         ' "$rc"; then
-            echo "  WARN  found '$RCD_START' without closing '$RCD_END' in $rc; skipped"
+            status_warn "found '$RCD_START' without closing '$RCD_END' in $rc; skipped"
             continue
         fi
         tmp_rc="$(mktemp)"
@@ -90,17 +111,17 @@ for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
         ' "$rc" > "$tmp_rc"
         if ! cmp -s "$tmp_rc" "$rc"; then
             cat "$tmp_rc" > "$rc"
-            echo "  OK    updated rcd block in $rc"
+            status_ok "updated rcd block in $rc"
         else
-            echo "  OK    rcd block up to date in $rc"
+            status_ok "rcd block up to date in $rc"
         fi
         rm -f "$tmp_rc"
     else
         printf '\n%s\n' "$RCD_BLOCK" >> "$rc"
-        echo "  OK    added rcd block to $rc"
+        status_ok "added rcd block to $rc"
     fi
 done
 
 echo ""
-echo "  OK    reta installed"
+status_ok "reta installed"
 "$TARGET/reta" doctor || true
