@@ -1,8 +1,8 @@
 COMPOSE = $(eval COMPOSE := $(shell docker compose version >/dev/null 2>&1 && echo "docker compose" || echo "docker-compose"))$(COMPOSE)
 REQUIRE_COMPOSE = @if [ ! -f docker-compose.yml ] && [ ! -f docker-compose.yaml ] && [ ! -f compose.yml ] && [ ! -f compose.yaml ]; then echo "Error: No compose file found. This project is not Docker-based."; exit 1; fi
-RESOLVE_EXPORTER = if command -v reta >/dev/null 2>&1 && reta export --help >/dev/null 2>&1; then EXPORTER="reta export"; elif [ -x "$(HOME)/.reta/lib/export-context" ]; then EXPORTER="$(HOME)/.reta/lib/export-context"; else echo "Error: export-context not found"; exit 1; fi
-RUN_EXPORT = @$(RESOLVE_EXPORTER); if [ "$(SRC)" = "." ]; then $$EXPORTER --dir "$(DIR)" $(1); elif [ "$(DIR)" = "." ]; then $$EXPORTER -r "$(SRC)" -o "$(CURDIR)/project_export.md" $(1); else d="$(DIR)"; case "$$d" in ~) d="$(HOME)" ;; ~/*) d="$(HOME)/$$(printf '%s\n' "$$d" | cut -c3-)" ;; /*) ;; *) d="$(CURDIR)/$$d" ;; esac; $$EXPORTER -r "$(SRC)" -o "$$d/project_export.md" $(1); fi
-COPY_EXPORT = @if ! command -v reta >/dev/null 2>&1; then echo "Error: reta is required for clipboard copy"; exit 1; fi; if [ "$(DIR)" = "." ]; then reta c export --file "$(CURDIR)/project_export.md"; else d="$(DIR)"; case "$$d" in ~) d="$(HOME)" ;; ~/*) d="$(HOME)/$$(printf '%s\n' "$$d" | cut -c3-)" ;; /*) ;; *) d="$(CURDIR)/$$d" ;; esac; reta c export --file "$$d/project_export.md"; fi
+RESOLVE_EXPORTER = if command -v reta >/dev/null 2>&1 && reta export --help >/dev/null 2>&1; then EXPORTER="reta export"; elif [ -x "$(_RETA_HOME)/.reta/lib/export-context" ]; then EXPORTER="$(_RETA_HOME)/.reta/lib/export-context"; else echo "Error: export-context not found"; exit 1; fi
+RUN_EXPORT = @$(RESOLVE_EXPORTER); if [ "$(SRC)" = "." ]; then $$EXPORTER --dir "$(DIR)" $(1); elif [ "$(DIR)" = "." ]; then $$EXPORTER -r "$(SRC)" -o "$(CURDIR)/project_export.md" $(1); else d="$(DIR)"; case "$$d" in ~) d="$(_RETA_HOME)" ;; ~/*) d="$(_RETA_HOME)/$$(printf '%s\n' "$$d" | cut -c3-)" ;; /*) ;; *) d="$(CURDIR)/$$d" ;; esac; $$EXPORTER -r "$(SRC)" -o "$$d/project_export.md" $(1); fi
+COPY_EXPORT = @if ! command -v reta >/dev/null 2>&1; then echo "Error: reta is required for clipboard copy"; exit 1; fi; if [ "$(DIR)" = "." ]; then reta c export --file "$(CURDIR)/project_export.md"; else d="$(DIR)"; case "$$d" in ~) d="$(_RETA_HOME)" ;; ~/*) d="$(_RETA_HOME)/$$(printf '%s\n' "$$d" | cut -c3-)" ;; /*) ;; *) d="$(CURDIR)/$$d" ;; esac; reta c export --file "$$d/project_export.md"; fi
 
 # ═══════════════════════════════════════════════════════════
 # reta / lib/base.mk
@@ -10,7 +10,51 @@ COPY_EXPORT = @if ! command -v reta >/dev/null 2>&1; then echo "Error: reta is r
 # Path: ~/.reta/lib/base.mk
 # ═══════════════════════════════════════════════════════════
 
+_RETA_HOME := $(subst \,/,$(HOME))
+
+# Resolve Git Bash on native Windows make (PowerShell/CMD) before $(shell ...) runs.
+ifeq ($(OS),Windows_NT)
+ifeq ($(wildcard /bin/bash),)
+ifneq ($(filter cmd.exe CMD.EXE,$(notdir $(subst \,/,$(SHELL)))),)
+_RETA_WIN_BIN := $(shell if exist "$(ProgramFiles)\Git\usr\bin\bash.exe" (echo $(ProgramFiles)\Git\usr\bin) else if exist "$(ProgramFiles(x86))\Git\usr\bin\bash.exe" (echo $(ProgramFiles(x86))\Git\usr\bin) else if exist "$(LOCALAPPDATA)\Programs\Git\usr\bin\bash.exe" (echo $(LOCALAPPDATA)\Programs\Git\usr\bin) else if exist "$(USERPROFILE)\scoop\apps\git\current\usr\bin\bash.exe" (echo $(USERPROFILE)\scoop\apps\git\current\usr\bin) else if exist "C:\msys64\usr\bin\bash.exe" echo C:\msys64\usr\bin)
+ifeq ($(_RETA_WIN_BIN),)
+_RETA_GIT_CAND := $(patsubst %/cmd/git.exe,%/usr/bin,$(subst \,/,$(shell where git 2>nul)))
+ifneq ($(_RETA_GIT_CAND),)
+_RETA_WIN_BIN := $(shell if exist "$(subst /,\,$(_RETA_GIT_CAND))\bash.exe" echo $(subst /,\,$(_RETA_GIT_CAND)))
+endif
+endif
+ifeq ($(_RETA_WIN_BIN),)
+$(info ❌ [reta] Git Bash (bash.exe) not found for Windows make.)
+$(info Install Git for Windows (https://git-scm.com/download/win) or run inside Git Bash/WSL.)
+$(error POSIX shell missing)
+endif
+_RETA_WIN_BIN_POSIX := $(subst \,/,$(_RETA_WIN_BIN))
+SHELL := $(_RETA_WIN_BIN_POSIX)/bash.exe
+export PATH := $(_RETA_WIN_BIN);$(PATH)
+_RETA_AWK := "$(_RETA_WIN_BIN_POSIX)/awk.exe"
+_RETA_GREP := "$(_RETA_WIN_BIN_POSIX)/grep.exe"
+else
+_RETA_WIN_BASH := $(shell command -v bash 2>/dev/null)
+ifeq ($(_RETA_WIN_BASH),)
+SHELL := sh.exe
+else
+_RETA_WIN_BASH_WIN := $(shell cygpath -m "$(_RETA_WIN_BASH)" 2>/dev/null)
+SHELL := $(if $(_RETA_WIN_BASH_WIN),$(_RETA_WIN_BASH_WIN),$(_RETA_WIN_BASH))
+endif
+_RETA_AWK := awk
+_RETA_GREP := grep
+endif
+else
 SHELL := /bin/bash
+_RETA_AWK := awk
+_RETA_GREP := grep
+endif
+else
+SHELL := /bin/bash
+_RETA_AWK := awk
+_RETA_GREP := grep
+endif
+
 export RETA_INTERNAL := 1
 .DEFAULT_GOAL := help
 DIR ?= exports
@@ -18,10 +62,10 @@ SRC ?= .
 TEST_CMD ?= $(if $(wildcard tests/run.sh),bash tests/run.sh,pytest)
 
 # Skip overridden project targets.
-_RETA_TOP_MAKEFILE := $(firstword $(MAKEFILE_LIST))
-_RETA_SELF_MAKEFILE := $(lastword $(MAKEFILE_LIST))
+_RETA_TOP_MAKEFILE := $(subst \,/,$(firstword $(MAKEFILE_LIST)))
+_RETA_SELF_MAKEFILE := $(subst \,/,$(lastword $(MAKEFILE_LIST)))
 ifneq ($(abspath $(_RETA_TOP_MAKEFILE)),$(abspath $(_RETA_SELF_MAKEFILE)))
-_RETA_PROJ_OVERRIDES := $(shell awk 'function flush_pending() { pending = ""; cont = 0 } /^\t/ { if (pending != "") { out = out " " pending; flush_pending() } next } /^[ \t]*(\043.*)?$$/ { next } { line = $$0; sub(/\043.*$$/, "", line); if (cont) { cont = (line ~ /\\$$/); next } if (line ~ /^[ \t]*(override[ \t]+|export[ \t]+)?[A-Za-z0-9_.-]+[ \t]*(\+|=|:=|\?=|!=|::=)/) { flush_pending(); next } if (line ~ /^[A-Za-z0-9_-][A-Za-z0-9_.-]*([ \t]+[A-Za-z0-9_-][A-Za-z0-9_.-]*)*:[ \t]*([^=:]|$$)/) { colon = index(line, ":"); lhs = substr(line, 1, colon - 1); rhs = substr(line, colon + 1); if (rhs ~ /;/) { out = out " " lhs; flush_pending(); next } if (rhs ~ /^[ \t]*(export[ \t]+|override[ \t]+|private[ \t]+)?[A-Za-z0-9_.-]+[ \t]*(\+|=|:=|\?=|!=|::=)/) { flush_pending(); next } pending = lhs; cont = (line ~ /\\$$/); next } flush_pending() } END { print out }' "$(_RETA_TOP_MAKEFILE)" 2>/dev/null)
+_RETA_PROJ_OVERRIDES := $(shell $(_RETA_AWK) 'function flush_pending() { pending = ""; cont = 0 } { sub(/\r$$/, "") } /^\t/ { if (pending != "") { out = out " " pending; flush_pending() } next } /^[ \t]*(\043.*)?$$/ { next } { line = $$0; sub(/\043.*$$/, "", line); if (cont) { cont = (line ~ /\\$$/); next } if (line ~ /^[ \t]*(override[ \t]+|export[ \t]+)?[A-Za-z0-9_.-]+[ \t]*(\+|=|:=|\?=|!=|::=)/) { flush_pending(); next } if (line ~ /^[A-Za-z0-9_-][A-Za-z0-9_.-]*([ \t]+[A-Za-z0-9_-][A-Za-z0-9_.-]*)*:[ \t]*([^=:]|$$)/) { colon = index(line, ":"); lhs = substr(line, 1, colon - 1); rhs = substr(line, colon + 1); if (rhs ~ /;/) { out = out " " lhs; flush_pending(); next } if (rhs ~ /^[ \t]*(export[ \t]+|override[ \t]+|private[ \t]+)?[A-Za-z0-9_.-]+[ \t]*(\+|=|:=|\?=|!=|::=)/) { flush_pending(); next } pending = lhs; cont = (line ~ /\\$$/); next } flush_pending() } END { print out }' "$(_RETA_TOP_MAKEFILE)" 2>/dev/null)
 else
 _RETA_PROJ_OVERRIDES :=
 endif
@@ -30,7 +74,7 @@ ifneq ($(wildcard .retasign),)
 _RETA_TPL_CHECK := $(shell command -v reta >/dev/null 2>&1 && RETA_INTERNAL=1 reta template-check --help >/dev/null 2>&1 && RETA_INTERNAL=1 reta template-check || true)
 endif
 
-LEARN ?= $(shell if [ "$${RETA_LEARN:-}" = "on" ]; then echo on; elif [ "$${RETA_LEARN:-}" = "off" ]; then echo off; elif [ -f "$(HOME)/.config/reta/config" ] && grep -qs '^learn=on' "$(HOME)/.config/reta/config"; then echo on; else echo off; fi)
+LEARN ?= $(shell if [ "$${RETA_LEARN:-}" = "on" ]; then echo on; elif [ "$${RETA_LEARN:-}" = "off" ]; then echo off; elif [ -f "$(_RETA_HOME)/.config/reta/config" ] && $(_RETA_GREP) -qs '^learn=on' "$(_RETA_HOME)/.config/reta/config"; then echo on; else echo off; fi)
 ifeq ($(LEARN),on)
 SHOW_CMD = @printf "  \033[2mCommand: %s\033[0m\n" "$(1)"
 else
@@ -46,6 +90,7 @@ ifeq ($(filter help,$(_RETA_PROJ_OVERRIDES)),)
 help:  ## Show all targets (base + project)
 	@echo "Available targets:"
 	@awk -v dir="$(DIR)" -v overrides="$(_RETA_PROJ_OVERRIDES)" 'BEGIN {FS = ":([^=][^#]*)?## "; pending = ""; split(overrides, ov, " "); for (i in ov) if (ov[i] != "") skip[ov[i]] = 1} \
+	  { sub(/\r$$/, "") } \
 	  /^# === / { \
 	    line = $$0; \
 	    sub(/^# === /, "", line); \
@@ -63,8 +108,9 @@ help:  ## Show all targets (base + project)
 	    desc = $$2; \
 	    gsub(/\$$\(DIR\)/, dir, desc); \
 	    printf "  \033[36m%-18s\033[0m %s\n", $$1, desc \
-	  }' "$(HOME)/.reta/lib/base.mk"
+	  }' "$(_RETA_HOME)/.reta/lib/base.mk"
 	@proj=$$(awk 'BEGIN {FS = ":([^=][^#]*)?## "; pending = ""; first = 1} \
+	  { sub(/\r$$/, "") } \
 	  /^# === / { \
 	    line = $$0; \
 	    sub(/^# === /, "", line); \
@@ -83,7 +129,7 @@ help:  ## Show all targets (base + project)
 	      first = 0; \
 	    } \
 	    printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2 \
-	  }' "$(firstword $(MAKEFILE_LIST))"); \
+	  }' "$(_RETA_TOP_MAKEFILE)"); \
 	if [ -n "$$proj" ]; then \
 	  echo ""; \
 	  printf "  \033[2m────────────────────────────────────────\033[0m\n"; \
@@ -97,6 +143,7 @@ ifeq ($(filter help-base,$(_RETA_PROJ_OVERRIDES)),)
 help-base:  ## Show only base targets
 	@echo "Base targets:"
 	@awk -v dir="$(DIR)" 'BEGIN {FS = ":([^=][^#]*)?## "; pending = ""} \
+	  { sub(/\r$$/, "") } \
 	  /^# === / { \
 	    line = $$0; \
 	    sub(/^# === /, "", line); \
@@ -113,7 +160,7 @@ help-base:  ## Show only base targets
 	    desc = $$2; \
 	    gsub(/\$$\(DIR\)/, dir, desc); \
 	    printf "  \033[36m%-18s\033[0m %s\n", $$1, desc \
-	  }' "$(HOME)/.reta/lib/base.mk"
+	  }' "$(_RETA_HOME)/.reta/lib/base.mk"
 endif
 
 ifeq ($(filter help-project,$(_RETA_PROJ_OVERRIDES)),)
@@ -121,6 +168,7 @@ ifeq ($(filter help-project,$(_RETA_PROJ_OVERRIDES)),)
 help-project:  ## Show only project-specific targets
 	@echo "Project-specific targets:"
 	@awk 'BEGIN {FS = ":([^=][^#]*)?## "; pending = ""} \
+	  { sub(/\r$$/, "") } \
 	  /^# === / { \
 	    line = $$0; \
 	    sub(/^# === /, "", line); \
@@ -135,7 +183,7 @@ help-project:  ## Show only project-specific targets
 	      pending = ""; \
 	    } \
 	    printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2 \
-	  }' "$(firstword $(MAKEFILE_LIST))"
+	  }' "$(_RETA_TOP_MAKEFILE)"
 endif
 
 # === Docker ===
@@ -327,8 +375,8 @@ check-secrets:  ## Scan repo for tracked .env files and leaked secrets
 	$(call SHOW_CMD,reta check-secrets)
 	@if command -v reta >/dev/null 2>&1 && reta check-secrets --help >/dev/null 2>&1; then \
 		reta check-secrets; \
-	elif [ -x "$(HOME)/.reta/lib/check-secrets" ]; then \
-		"$(HOME)/.reta/lib/check-secrets"; \
+	elif [ -x "$(_RETA_HOME)/.reta/lib/check-secrets" ]; then \
+		"$(_RETA_HOME)/.reta/lib/check-secrets"; \
 	else \
 		echo "Error: check-secrets not found"; \
 		exit 1; \
@@ -342,18 +390,18 @@ ifeq ($(filter check,$(_RETA_PROJ_OVERRIDES)),)
 # Next 1: git status -sb     Review modified files
 # Next 2: git commit -m "..." Commit verified changes
 check:  ## Run linters (ruff, mypy) and test suite
-	$(call SHOW_CMD,$(HOME)/.reta/lib/check.sh)
-	@if [ ! -x "$(HOME)/.reta/lib/check.sh" ]; then echo "Error: ~/.reta/lib/check.sh missing. Run 'reta doctor --fix'."; exit 1; fi
-	@RETA_TEST_CMD='$(subst ','\'',$(TEST_CMD))' "$(HOME)/.reta/lib/check.sh" $(if $(SERVICE),--service "$(SERVICE)")
+	$(call SHOW_CMD,$(_RETA_HOME)/.reta/lib/check.sh)
+	@if [ ! -x "$(_RETA_HOME)/.reta/lib/check.sh" ]; then echo "Error: ~/.reta/lib/check.sh missing. Run 'reta doctor --fix'."; exit 1; fi
+	@RETA_TEST_CMD='$(subst ','\'',$(TEST_CMD))' "$(_RETA_HOME)/.reta/lib/check.sh" $(if $(SERVICE),--service "$(SERVICE)")
 	@$(NEXT)
 endif
 
 ifeq ($(filter test,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: check.sh --test-only ($(TEST_CMD))
 test:  ## Run test suite (uses TEST_CMD)
-	$(call SHOW_CMD,$(HOME)/.reta/lib/check.sh --test-only)
-	@if [ ! -x "$(HOME)/.reta/lib/check.sh" ]; then echo "Error: ~/.reta/lib/check.sh missing. Run 'reta doctor --fix'."; exit 1; fi
-	@RETA_TEST_CMD='$(subst ','\'',$(TEST_CMD))' "$(HOME)/.reta/lib/check.sh" --test-only $(if $(SERVICE),--service "$(SERVICE)")
+	$(call SHOW_CMD,$(_RETA_HOME)/.reta/lib/check.sh --test-only)
+	@if [ ! -x "$(_RETA_HOME)/.reta/lib/check.sh" ]; then echo "Error: ~/.reta/lib/check.sh missing. Run 'reta doctor --fix'."; exit 1; fi
+	@RETA_TEST_CMD='$(subst ','\'',$(TEST_CMD))' "$(_RETA_HOME)/.reta/lib/check.sh" --test-only $(if $(SERVICE),--service "$(SERVICE)")
 endif
 
 # --- PHONY ---

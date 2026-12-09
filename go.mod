@@ -9,6 +9,4 @@ require (
 
 require golang.org/x/sys v0.50.0
 
-require github.com/eraygdev/reta-apply v0.1.1
-
-replace github.com/eraygdev/reta-apply => /home/eray/Masaüstü/reta-apply
+require github.com/eraygdev/reta-apply v0.1.2

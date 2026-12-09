@@ -64,7 +64,7 @@ const fallbackHeader = `# ===RETA*===
 RETA_BASE := $(HOME)/.reta/lib/base.mk
 ifeq ($(wildcard $(RETA_BASE)),)
 $(info ❌ [reta] reta toolkit is not installed.)
-$(info Install: git clone https://github.com/eraygdev/reta-toolkit.git ~/.reta && ~/.reta/install.sh)
+$(info Install: $(if $(filter Windows_NT,$(OS)),irm https://raw.githubusercontent.com/eraygdev/reta-toolkit/main/scripts/install.ps1 | iex,curl -fsSL https://raw.githubusercontent.com/eraygdev/reta-toolkit/main/scripts/install.sh | sh))
 $(error $(RETA_BASE) missing)
 endif
 include $(RETA_BASE)
@@ -264,6 +264,7 @@ func isExpectedManagedLine(trimmed string) bool {
 		"ifeq ($(wildcard $(RETA_BASE)),)",
 		"$(info ❌ [reta] reta toolkit is not installed.)",
 		"$(info Install: git clone https://github.com/eraygdev/reta-toolkit.git ~/.reta && ~/.reta/install.sh)",
+		"$(info Install: $(if $(filter Windows_NT,$(OS)),irm https://raw.githubusercontent.com/eraygdev/reta-toolkit/main/scripts/install.ps1 | iex,curl -fsSL https://raw.githubusercontent.com/eraygdev/reta-toolkit/main/scripts/install.sh | sh))",
 		"$(error $(RETA_BASE) missing)",
 		"endif",
 		"include $(RETA_BASE)":

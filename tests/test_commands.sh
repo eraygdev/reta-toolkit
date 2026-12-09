@@ -183,7 +183,10 @@ test_hook_and_makefile_report_not_installed() {
             return 1
         fi
         assert_contains "$CAPTURED_OUT" "reta toolkit is not installed."
-        assert_contains "$CAPTURED_OUT" "git clone https://github.com/eraygdev/reta-toolkit.git ~/.reta && ~/.reta/install.sh"
+        assert_contains "$CAPTURED_OUT" "curl -fsSL https://raw.githubusercontent.com/eraygdev/reta-toolkit/main/scripts/install.sh | sh"
+
+        run_capture env HOME="$PWD/fakehome_mk" make OS=Windows_NT help
+        assert_contains "$CAPTURED_OUT" "irm https://raw.githubusercontent.com/eraygdev/reta-toolkit/main/scripts/install.ps1 | iex"
     fi
 }
 
