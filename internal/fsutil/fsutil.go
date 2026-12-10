@@ -195,13 +195,26 @@ func ParseKeyValueFile(path string) (map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
+	content := strings.TrimPrefix(string(rawBytes), UTF8BOM)
 	values := make(map[string]string)
-	for _, rawLine := range strings.Split(NormalizeText(string(rawBytes)), "\n") {
+	for len(content) > 0 {
+		nl := strings.IndexByte(content, '\n')
+		var rawLine string
+		if nl < 0 {
+			rawLine = content
+			content = ""
+		} else {
+			rawLine = content[:nl]
+			content = content[nl+1:]
+		}
 		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") || !strings.Contains(line, "=") {
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		key, val, _ := strings.Cut(line, "=")
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
 		values[strings.TrimSpace(key)] = strings.TrimSpace(val)
 	}
 	return values, nil

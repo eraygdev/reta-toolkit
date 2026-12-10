@@ -25,11 +25,12 @@ func buildDeps() libapply.Deps {
 	return libapply.Deps{
 		ReadClipboard: clip.ReadSystemClipboard,
 		Config: func() libapply.RuntimeConfig {
+			rt := config.LoadRuntime()
 			return libapply.RuntimeConfig{
-				Editor:     config.Editor(),
-				HUDEnabled: config.HUDEnabled(),
-				HUDBrowser: config.HUDBrowser(),
-				HUDMonitor: config.HUDMonitor(),
+				Editor:     rt.Editor,
+				HUDEnabled: rt.HUDEnabled,
+				HUDBrowser: rt.HUDBrowser,
+				HUDMonitor: rt.HUDMonitor,
 			}
 		},
 		IsProjectSigned: func(dir string) bool {

@@ -72,36 +72,72 @@ func jumpFile() string {
 	return p
 }
 
-func isSkippedPath(p string) bool {
-	resolved := paths.ResolveAbs(p)
-	home, err := paths.HomeDir()
-	var parts []string
-	if err == nil {
-		homeResolved := paths.ResolveAbs(home)
-		if paths.IsWithinDir(homeResolved, resolved, false) {
-			if rel, relErr := filepath.Rel(homeResolved, resolved); relErr == nil {
-				parts = strings.Split(filepath.ToSlash(rel), "/")
+func resolveHomePair() (home string, resolvedHome string, ok bool) {
+	h, err := paths.HomeDir()
+	if err != nil {
+		return "", "", false
+	}
+	return filepath.Clean(h), paths.ResolveAbs(h), true
+}
+
+func isSkippedResolvedPath(resolved, resolvedHome string, hasHome bool) bool {
+	var relPath string
+	if hasHome && paths.IsWithinDir(resolvedHome, resolved, false) {
+		if rel, relErr := filepath.Rel(resolvedHome, resolved); relErr == nil {
+			relPath = filepath.ToSlash(rel)
+		}
+	}
+	if relPath == "" {
+		relPath = strings.TrimPrefix(filepath.ToSlash(resolved), "/")
+		if strings.HasPrefix(relPath, "private/tmp/") || strings.HasPrefix(relPath, "private/var/") {
+			relPath = relPath[len("private/"):]
+		}
+		if strings.HasPrefix(relPath, "tmp/") || strings.HasPrefix(relPath, "var/") {
+			if slash := strings.IndexByte(relPath, '/'); slash >= 0 {
+				relPath = relPath[slash+1:]
 			}
 		}
 	}
-	if parts == nil {
-		slashed := filepath.ToSlash(resolved)
-		trimmed := strings.TrimPrefix(slashed, "/")
-		rawParts := strings.Split(trimmed, "/")
-		if len(rawParts) > 2 && rawParts[0] == "private" && (rawParts[1] == "tmp" || rawParts[1] == "var") {
-			parts = rawParts[2:]
-		} else if len(rawParts) > 1 && (rawParts[0] == "tmp" || rawParts[0] == "var") {
-			parts = rawParts[1:]
+	for len(relPath) > 0 {
+		slash := strings.IndexByte(relPath, '/')
+		var seg string
+		if slash < 0 {
+			seg = relPath
+			relPath = ""
 		} else {
-			parts = rawParts
+			seg = relPath[:slash]
+			relPath = relPath[slash+1:]
 		}
-	}
-	for _, part := range parts {
-		if scanSkipDirs[part] {
+		if scanSkipDirs[seg] {
 			return true
 		}
 	}
 	return false
+}
+
+func isSkippedPath(p string) bool {
+	_, resolvedHome, hasHome := resolveHomePair()
+	return isSkippedResolvedPath(paths.ResolveAbs(p), resolvedHome, hasHome)
+}
+
+func displayPathWithHome(rawPath, cleanHome, resolvedHome string, hasHome bool) string {
+	if !hasHome {
+		return rawPath
+	}
+	cleanPath := filepath.Clean(rawPath)
+	for _, candidate := range [2]string{cleanHome, resolvedHome} {
+		if candidate == "" {
+			continue
+		}
+		if cleanPath == candidate {
+			return "~"
+		}
+		prefix := candidate + string(filepath.Separator)
+		if strings.HasPrefix(cleanPath, prefix) {
+			return "~/" + filepath.ToSlash(strings.TrimPrefix(cleanPath, prefix))
+		}
+	}
+	return cleanPath
 }
 
 func saveProjects(projectPaths []string) error {
@@ -164,6 +200,7 @@ func loadAndValidateCache(shouldPromptMissing bool) ([]string, map[string]string
 	var validPaths []string
 	seen := make(map[string]bool)
 	isDirty := false
+	_, resolvedHome, hasHome := resolveHomePair()
 
 	for _, line := range rawLines {
 		stripped := strings.TrimSpace(line)
@@ -177,7 +214,7 @@ func loadAndValidateCache(shouldPromptMissing bool) ([]string, map[string]string
 			continue
 		}
 		resolved := paths.ResolveAbs(stripped)
-		if seen[resolved] || isSkippedPath(resolved) {
+		if seen[resolved] || isSkippedResolvedPath(resolved, resolvedHome, hasHome) {
 			isDirty = true
 			continue
 		}
@@ -457,10 +494,11 @@ func printProjectList(projects []string, idMap map[string]string) {
 		}
 	}
 
+	cleanHome, resolvedHome, hasHome := resolveHomePair()
 	fmt.Fprintf(os.Stderr, "%sProjects:%s\n", c.Bold, c.Reset)
 	for i, p := range projects {
 		name := filepath.Base(p)
-		rel := paths.DisplayPath(p)
+		rel := displayPathWithHome(p, cleanHome, resolvedHome, hasHome)
 		label := name
 		visLen := utf8.RuneCountInString(name)
 		if counts[name] > 1 {

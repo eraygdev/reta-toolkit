@@ -114,8 +114,7 @@ func updateProjectMakefile(opts updateOptions) (wasUpdated bool, hasBackup bool,
 
 func updateAgentsFile(opts updateOptions) (bool, error) {
 	c := ui.Colors()
-	agentsFile := config.AgentsFile()
-	agentsTemplate := config.AgentsTemplate()
+	agentsFile, agentsTemplate := config.LoadAgents()
 	if agentsFile == "" || agentsTemplate == "" {
 		return false, nil
 	}
@@ -370,8 +369,7 @@ func initTemplateEntries(targetDir string, shouldConvert, isTTY bool) (initCount
 }
 
 func initAgentsEntry(targetDir string, counts *initCounts) error {
-	agentsFile := config.AgentsFile()
-	agentsTemplate := config.AgentsTemplate()
+	agentsFile, agentsTemplate := config.LoadAgents()
 	if agentsFile == "" {
 		return nil
 	}
@@ -426,7 +424,7 @@ func printInitNextSteps(targetDir string, converted int) {
 	if fsutil.FileExists(filepath.Join(targetDir, ".env.example")) && !fsutil.FileExists(filepath.Join(targetDir, ".env")) {
 		next = append(next, "reta init-env      Generate .env from .env.example")
 	}
-	if agentsFile := config.AgentsFile(); agentsFile != "" && config.AgentsTemplate() == "" {
+	if agentsFile, agentsTemplate := config.LoadAgents(); agentsFile != "" && agentsTemplate == "" {
 		next = append(next, fmt.Sprintf("reta config agents-template <file>  Auto-fill %s on init", agentsFile))
 	}
 	if !fsutil.FileExists(filepath.Join(targetDir, ".git")) {

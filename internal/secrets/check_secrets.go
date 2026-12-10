@@ -3,11 +3,13 @@ package secrets
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unsafe"
 
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/fsutil"
@@ -50,6 +52,30 @@ var secretPatterns = []secretPattern{
 	{"AWS Access Key ID", regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)},
 	{"Slack token", regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{10,}\b`)},
 	{"Stripe live secret", regexp.MustCompile(`\bsk_live_[0-9A-Za-z]{20,}\b`)},
+}
+
+var secretPrefilters = []string{
+	"PRIVATE KEY-----",
+	"sk-",
+	"AIza",
+	"ghp_",
+	"gho_",
+	"ghu_",
+	"ghs_",
+	"ghr_",
+	"github_pat_",
+	"AKIA",
+	"xox",
+	"sk_live_",
+}
+
+func hasSecretCandidate(s string) bool {
+	for _, needle := range secretPrefilters {
+		if strings.Contains(s, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 type leakFinding struct {
@@ -189,17 +215,32 @@ func isSensitivePath(p string) bool {
 }
 
 func scanText(relPosix, text string) []leakFinding {
+	text = strings.TrimPrefix(text, fsutil.UTF8BOM)
+	if !hasSecretCandidate(text) {
+		return nil
+	}
 	var findings []leakFinding
-	lines := strings.Split(fsutil.NormalizeText(text), "\n")
-	for idx, line := range lines {
-		if strings.Contains(line, IgnoreMarker) {
+	lineNum := 0
+	for len(text) > 0 {
+		lineNum++
+		nl := strings.IndexByte(text, '\n')
+		var line string
+		if nl < 0 {
+			line = text
+			text = ""
+		} else {
+			line = text[:nl]
+			text = text[nl+1:]
+		}
+		line = strings.TrimSuffix(line, "\r")
+		if strings.Contains(line, IgnoreMarker) || !hasSecretCandidate(line) {
 			continue
 		}
 		for _, sp := range secretPatterns {
 			if sp.Pattern.MatchString(line) {
 				findings = append(findings, leakFinding{
 					Rel:   relPosix,
-					Line:  idx + 1,
+					Line:  lineNum,
 					Label: sp.Label,
 				})
 				break
@@ -209,37 +250,68 @@ func scanText(relPosix, text string) []leakFinding {
 	return findings
 }
 
+func readFileLimited(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("opening %s: %w", path, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return nil, nil
+	}
+	buf := make([]byte, info.Size()+1)
+	total := 0
+	for total < len(buf) {
+		n, readErr := f.Read(buf[total:])
+		total += n
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return nil, fmt.Errorf("reading %s: %w", path, readErr)
+		}
+	}
+	if total == len(buf) {
+		rest, readErr := io.ReadAll(io.LimitReader(f, maxBytes-int64(total)+1))
+		if readErr != nil {
+			return nil, fmt.Errorf("reading %s: %w", path, readErr)
+		}
+		buf = append(buf[:total], rest...)
+		total = len(buf)
+	}
+	if int64(total) > maxBytes {
+		return nil, nil
+	}
+	return buf[:total], nil
+}
+
+func scanNonSensitiveRel(path, relPosix string) ([]leakFinding, error) {
+	if fsutil.IsTestPath(relPosix) {
+		return nil, nil
+	}
+	fileBytes, err := readFileLimited(path, MaxScanBytes)
+	if err != nil || len(fileBytes) == 0 || fsutil.IsBinaryBytes(fileBytes) {
+		return nil, err
+	}
+	return scanText(relPosix, unsafe.String(unsafe.SliceData(fileBytes), len(fileBytes))), nil
+}
+
 func scanFile(path, root string) ([]leakFinding, error) {
-	base := filepath.Base(path)
-	if fsutil.IsExportArtifactFile(base) || fsutil.IsEnvTemplateFile(base) || isSensitivePath(path) {
+	if isSensitivePath(path) {
 		return nil, nil
 	}
 	rel, err := filepath.Rel(root, path)
 	if err != nil {
 		rel = path
 	}
-	relPosix := filepath.ToSlash(rel)
-	if fsutil.IsTestPath(relPosix) {
-		return nil, nil
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("stat %s: %w", path, err)
-	}
-	if !info.Mode().IsRegular() || info.Size() > MaxScanBytes {
-		return nil, nil
-	}
-	fileBytes, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", path, err)
-	}
-	if fsutil.IsBinaryBytes(fileBytes) {
-		return nil, nil
-	}
-	return scanText(relPosix, string(fileBytes)), nil
+	return scanNonSensitiveRel(path, filepath.ToSlash(rel))
 }
 
 func scanStagedBlob(root, relPosix string) []leakFinding {
@@ -279,14 +351,16 @@ func collectTrackedLeaks(root string) scanOutcome {
 	var out scanOutcome
 	out.scannedCount = len(tracked)
 	for _, p := range tracked {
-		if isSensitivePath(p) {
-			rel, err := filepath.Rel(root, p)
-			if err != nil {
-				rel = p
-			}
-			out.sensitive = append(out.sensitive, filepath.ToSlash(rel))
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			rel = p
 		}
-		findings, scanErr := scanFile(p, root)
+		relPosix := filepath.ToSlash(rel)
+		if isSensitivePath(p) {
+			out.sensitive = append(out.sensitive, relPosix)
+			continue
+		}
+		findings, scanErr := scanNonSensitiveRel(p, relPosix)
 		if scanErr != nil {
 			ui.StatusWarn(os.Stdout, scanErr.Error())
 			out.warnings++
@@ -308,14 +382,18 @@ func collectWorkingTreeLeaks(root string) scanOutcome {
 		out.warnings++
 	}
 	for _, p := range candidates {
-		if isSensitiveKeyFile(p) {
-			rel, err := filepath.Rel(root, p)
-			if err != nil {
-				rel = p
-			}
-			out.sensitive = append(out.sensitive, filepath.ToSlash(rel))
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			rel = p
 		}
-		findings, scanErr := scanFile(p, root)
+		relPosix := filepath.ToSlash(rel)
+		if isSensitivePath(p) {
+			if isSensitiveKeyFile(p) {
+				out.sensitive = append(out.sensitive, relPosix)
+			}
+			continue
+		}
+		findings, scanErr := scanNonSensitiveRel(p, relPosix)
 		if scanErr != nil {
 			ui.StatusWarn(os.Stdout, scanErr.Error())
 			out.warnings++

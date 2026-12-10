@@ -55,22 +55,27 @@ func GenerateSignature() (string, error) {
 	return fmt.Sprintf("RETA*rid%sr", b.String()), nil
 }
 
-func readSignLines(projectDir string) []string {
-	signFile := filepath.Join(projectDir, SignFilename)
-	info, err := os.Stat(signFile)
-	if err != nil || info.IsDir() {
-		return nil
-	}
-	signBytes, err := os.ReadFile(signFile)
+func readSignContent(projectDir string) string {
+	signBytes, err := os.ReadFile(filepath.Join(projectDir, SignFilename))
 	if err != nil {
-		return nil
+		return ""
 	}
-	return strings.Split(fsutil.NormalizeText(string(signBytes)), "\n")
+	return strings.TrimPrefix(string(signBytes), fsutil.UTF8BOM)
 }
 
 // ReadSignatureID extracts project ID.
 func ReadSignatureID(projectDir string) string {
-	for _, raw := range readSignLines(projectDir) {
+	content := readSignContent(projectDir)
+	for len(content) > 0 {
+		nl := strings.IndexByte(content, '\n')
+		var raw string
+		if nl < 0 {
+			raw = content
+			content = ""
+		} else {
+			raw = content[:nl]
+			content = content[nl+1:]
+		}
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
@@ -109,7 +114,17 @@ func RequireSignatureForPath(targetDir string) error {
 
 // ReadTemplateVersion reads .retasign template version.
 func ReadTemplateVersion(projectDir string) string {
-	for _, raw := range readSignLines(projectDir) {
+	content := readSignContent(projectDir)
+	for len(content) > 0 {
+		nl := strings.IndexByte(content, '\n')
+		var raw string
+		if nl < 0 {
+			raw = content
+			content = ""
+		} else {
+			raw = content[:nl]
+			content = content[nl+1:]
+		}
 		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, TemplateVersionPrefix) {
 			return normalizeVersion(strings.TrimPrefix(line, TemplateVersionPrefix))

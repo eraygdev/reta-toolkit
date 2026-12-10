@@ -173,6 +173,57 @@ func SearchDepth() int {
 	return DefaultSearchDepth
 }
 
+// RuntimeSettings holds HUD and editor config.
+type RuntimeSettings struct {
+	Editor     string
+	HUDEnabled bool
+	HUDBrowser string
+	HUDMonitor int
+}
+
+func editorFromConfig(cfg map[string]string) string {
+	if val := cfg[keyEditor]; val != "" {
+		return val
+	}
+	return DefaultEditor
+}
+
+func hudBrowserFromConfig(cfg map[string]string) string {
+	val := strings.ToLower(strings.TrimSpace(cfg[keyHUDBrowser]))
+	if isValidHUDBrowser(val) {
+		return val
+	}
+	return DefaultHUDBrowser
+}
+
+func hudMonitorFromConfig(cfg map[string]string) int {
+	switch cfg[keyHUDMonitor] {
+	case "-1":
+		return -1
+	case "1":
+		return 1
+	default:
+		return 0
+	}
+}
+
+// LoadRuntime reads HUD and editor settings once.
+func LoadRuntime() RuntimeSettings {
+	cfg := Load()
+	return RuntimeSettings{
+		Editor:     editorFromConfig(cfg),
+		HUDEnabled: cfg[keyHUD] != SettingOff,
+		HUDBrowser: hudBrowserFromConfig(cfg),
+		HUDMonitor: hudMonitorFromConfig(cfg),
+	}
+}
+
+// LoadAgents reads agent file and template once.
+func LoadAgents() (file, template string) {
+	cfg := Load()
+	return cfg[keyAgentsFile], cfg[keyAgentsTemplate]
+}
+
 // AgentsFile returns configured agent filename.
 func AgentsFile() string {
 	return Load()[keyAgentsFile]
@@ -185,11 +236,7 @@ func AgentsTemplate() string {
 
 // Editor returns configured code editor.
 func Editor() string {
-	val := Load()[keyEditor]
-	if val == "" {
-		return DefaultEditor
-	}
-	return val
+	return editorFromConfig(Load())
 }
 
 // HUDEnabled reports HUD enabled state.
@@ -226,23 +273,12 @@ func hasControlOrNewline(val string) bool {
 
 // HUDBrowser returns HUD browser choice.
 func HUDBrowser() string {
-	val := strings.ToLower(strings.TrimSpace(Load()[keyHUDBrowser]))
-	if isValidHUDBrowser(val) {
-		return val
-	}
-	return DefaultHUDBrowser
+	return hudBrowserFromConfig(Load())
 }
 
 // HUDMonitor returns HUD monitor offset.
 func HUDMonitor() int {
-	switch Load()[keyHUDMonitor] {
-	case "-1":
-		return -1
-	case "1":
-		return 1
-	default:
-		return 0
-	}
+	return hudMonitorFromConfig(Load())
 }
 
 func printHelp() {

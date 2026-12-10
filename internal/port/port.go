@@ -1,6 +1,7 @@
 package port
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
@@ -67,27 +69,49 @@ func printHelp() {
 	fmt.Println("  [USER]    Regular user processes")
 }
 
+var (
+	etcServicesOnce sync.Once
+	etcServicesMap  map[string]string
+)
+
+func loadEtcServices() map[string]string {
+	etcServicesOnce.Do(func() {
+		etcServicesMap = make(map[string]string)
+		if runtime.GOOS == "windows" {
+			return
+		}
+		f, err := os.Open("/etc/services")
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		scanner := bufio.NewScanner(f)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) < 2 {
+				continue
+			}
+			proto := fields[1]
+			if strings.HasSuffix(proto, "/tcp") || strings.HasSuffix(proto, "/udp") {
+				p := proto[:len(proto)-4]
+				if _, exists := etcServicesMap[p]; !exists {
+					etcServicesMap[p] = fields[0]
+				}
+			}
+		}
+	})
+	return etcServicesMap
+}
+
 func serviceNameFor(port string) string {
 	if s, ok := wellKnownServices[port]; ok {
 		return s
 	}
-	if runtime.GOOS != "windows" {
-		if servicesBytes, err := os.ReadFile("/etc/services"); err == nil {
-			tcpSuffix := port + "/tcp"
-			udpSuffix := port + "/udp"
-			for _, raw := range strings.Split(string(servicesBytes), "\n") {
-				line := strings.TrimSpace(raw)
-				if line == "" || strings.HasPrefix(line, "#") {
-					continue
-				}
-				fields := strings.Fields(line)
-				if len(fields) >= 2 && (fields[1] == tcpSuffix || fields[1] == udpSuffix) {
-					return fields[0]
-				}
-			}
-		}
-	}
-	return ""
+	return loadEtcServices()[port]
 }
 
 func portClass(port, pid string) string {
@@ -103,11 +127,9 @@ func portClass(port, pid string) string {
 	return "user"
 }
 
-func dockerAvailable() bool {
-	if _, err := exec.LookPath("docker"); err != nil {
-		return false
-	}
-	return exec.Command("docker", "info").Run() == nil
+func hasDockerBinary() bool {
+	_, err := exec.LookPath("docker")
+	return err == nil
 }
 
 func parseDockerPortMappings(raw string) map[string]string {
@@ -143,7 +165,7 @@ func parseDockerPortMappings(raw string) map[string]string {
 }
 
 func dockerPortMap() map[string]string {
-	if !dockerAvailable() {
+	if !hasDockerBinary() {
 		return make(map[string]string)
 	}
 	out, err := exec.Command("docker", "ps", "--format", "{{.Names}}|{{.Ports}}").Output()
@@ -200,11 +222,14 @@ func printGroup(label string, entries []portEntry) {
 
 func cmdDocker() error {
 	palette := ui.Colors()
-	if !dockerAvailable() {
+	if !hasDockerBinary() {
 		return cli.Exit(1, "Docker is not available or not running.")
 	}
 	out, err := exec.Command("docker", "ps", "--format", "{{.Names}}|{{.Image}}|{{.Status}}|{{.Ports}}").Output()
-	if err != nil || strings.TrimSpace(string(out)) == "" {
+	if err != nil {
+		return cli.Exit(1, "Docker is not available or not running.")
+	}
+	if strings.TrimSpace(string(out)) == "" {
 		ui.PrintDim(os.Stdout, "No running Docker containers found.")
 		return nil
 	}

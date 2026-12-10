@@ -3,6 +3,7 @@ package exporter
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/fsutil"
@@ -188,7 +190,7 @@ type sizedPath struct {
 
 type validFile struct {
 	Path    string
-	Content string
+	Content []byte
 }
 
 // ExportIgnoreRules stores .exportignore patterns.
@@ -541,35 +543,32 @@ func isExcludedFile(path string) bool {
 		excludeExt[ext]
 }
 
-func shouldIncludeFile(path string) bool {
-	name := filepath.Base(path)
+func shouldIncludeNonExcludedFile(path, name string) bool {
 	if name == "AGENTS.md" || name == "CLAUDE.md" {
 		return true
-	}
-
-	ext := filepath.Ext(name)
-	extLower := strings.ToLower(ext)
-
-	if isExcludedFile(path) {
-		return false
 	}
 	if fsutil.IsEnvTemplateFile(name) || includeNames[name] {
 		return true
 	}
-	if includeExt[ext] || includeExt[extLower] {
-		return true
+	ext := filepath.Ext(name)
+	if ext != "" {
+		return includeExt[ext] || includeExt[strings.ToLower(ext)]
 	}
-	if ext == "" {
-		f, err := os.Open(path)
-		if err != nil {
-			return false
-		}
-		defer f.Close()
-		buf := make([]byte, shebangPrefixLen)
-		n, readErr := f.Read(buf)
-		return readErr == nil && n == shebangPrefixLen && buf[0] == '#' && buf[1] == '!'
+	f, err := os.Open(path)
+	if err != nil {
+		return false
 	}
-	return false
+	defer f.Close()
+	var buf [shebangPrefixLen]byte
+	n, readErr := f.Read(buf[:])
+	return readErr == nil && n == shebangPrefixLen && buf[0] == '#' && buf[1] == '!'
+}
+
+func shouldIncludeFile(path string) bool {
+	if isExcludedFile(path) {
+		return false
+	}
+	return shouldIncludeNonExcludedFile(path, filepath.Base(path))
 }
 
 func dirTotalSize(root string) int64 {
@@ -623,9 +622,13 @@ func matchesCompiledInclude(relPosix string, compiled []*regexp.Regexp) bool {
 }
 
 func hasIncludeSubpath(relPosix string, patterns []string) bool {
-	prefix := strings.TrimRight(relPosix, "/") + "/"
+	if len(patterns) == 0 {
+		return false
+	}
+	clean := strings.TrimRight(relPosix, "/")
 	for _, pat := range patterns {
-		if strings.HasPrefix(strings.TrimLeft(pat, "/"), prefix) {
+		trimmed := strings.TrimLeft(pat, "/")
+		if len(trimmed) > len(clean) && trimmed[len(clean)] == '/' && strings.HasPrefix(trimmed, clean) {
 			return true
 		}
 	}
@@ -639,6 +642,9 @@ func isForceIncludedFileAllowed(name string) bool {
 }
 
 func matchesForceIncludeFile(relPosix string, rules []compiledIgnorePattern) bool {
+	if len(rules) == 0 {
+		return false
+	}
 	if matchesCompiledIgnore(relPosix, false, rules) {
 		return true
 	}
@@ -648,24 +654,62 @@ func matchesForceIncludeFile(relPosix string, rules []compiledIgnorePattern) boo
 		return false
 	}
 	dirPart := relClean[:slashIdx]
-	dirSegs := strings.Split(dirPart, "/")
 	for _, rule := range rules {
 		if !rule.dirOnly {
 			continue
 		}
 		if rule.hasSlash {
-			if dirPart == rule.base || strings.HasPrefix(dirPart, rule.base+"/") {
+			if dirPart == rule.base || (len(dirPart) > len(rule.base) && dirPart[len(rule.base)] == '/' && strings.HasPrefix(dirPart, rule.base)) {
 				return true
 			}
 			continue
 		}
-		for _, seg := range dirSegs {
+		for start := 0; start <= len(dirPart); {
+			relEnd := strings.IndexByte(dirPart[start:], '/')
+			var seg string
+			if relEnd < 0 {
+				seg = dirPart[start:]
+				start = len(dirPart) + 1
+			} else {
+				seg = dirPart[start : start+relEnd]
+				start += relEnd + 1
+			}
 			if seg == rule.base {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func lessFold(a, b string) bool {
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		ba, bb := a[i], b[j]
+		if ba < utf8.RuneSelf && bb < utf8.RuneSelf {
+			if ba >= 'A' && ba <= 'Z' {
+				ba += 'a' - 'A'
+			}
+			if bb >= 'A' && bb <= 'Z' {
+				bb += 'a' - 'A'
+			}
+			if ba != bb {
+				return ba < bb
+			}
+			i++
+			j++
+			continue
+		}
+		ra, sa := utf8.DecodeRuneInString(a[i:])
+		rb, sb := utf8.DecodeRuneInString(b[j:])
+		la, lb := unicode.ToLower(ra), unicode.ToLower(rb)
+		if la != lb {
+			return la < lb
+		}
+		i += sa
+		j += sb
+	}
+	return len(a[i:]) < len(b[j:])
 }
 
 func scanProject(cfg scanConfig) ([]string, []sizedPath, []sizedPath) {
@@ -760,20 +804,20 @@ func scanProject(cfg scanConfig) ([]string, []sizedPath, []sizedPath) {
 				}
 				continue
 			}
-			if matchesCompiledInclude(relPosix, includeRules) && shouldIncludeFile(full) {
+			if matchesCompiledInclude(relPosix, includeRules) && shouldIncludeNonExcludedFile(full, name) {
 				files = append(files, full)
 			}
 		}
 	}
 
 	sort.Slice(files, func(i, j int) bool {
-		return strings.ToLower(files[i]) < strings.ToLower(files[j])
+		return lessFold(files[i], files[j])
 	})
 	sort.Slice(skipped, func(i, j int) bool {
-		return strings.ToLower(skipped[i].Path) < strings.ToLower(skipped[j].Path)
+		return lessFold(skipped[i].Path, skipped[j].Path)
 	})
 	sort.Slice(summaries, func(i, j int) bool {
-		return strings.ToLower(summaries[i].Path) < strings.ToLower(summaries[j].Path)
+		return lessFold(summaries[i].Path, summaries[j].Path)
 	})
 	return files, skipped, summaries
 }
@@ -1213,37 +1257,81 @@ func relativeSlashPath(root, fullPath string) string {
 	return filepath.ToSlash(rel)
 }
 
+func readFileCapped(path string, maxSize int64) (raw []byte, size int64, isOversized bool, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, false, err
+	}
+	size = info.Size()
+	if size > maxSize {
+		return nil, size, true, nil
+	}
+	buf := make([]byte, size+1)
+	total := 0
+	for total < len(buf) {
+		n, readErr := f.Read(buf[total:])
+		total += n
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return nil, size, false, readErr
+		}
+	}
+	if total == len(buf) {
+		rest, readErr := io.ReadAll(io.LimitReader(f, maxSize-int64(total)+1))
+		if readErr != nil {
+			return nil, size, false, readErr
+		}
+		buf = append(buf[:total], rest...)
+		total = len(buf)
+	}
+	if int64(total) > maxSize {
+		return nil, int64(total), true, nil
+	}
+	return buf[:total], int64(total), false, nil
+}
+
 func collectValidFiles(root string, files []string, maxSize int64) ([]validFile, []sizedPath) {
-	var valid []validFile
+	valid := make([]validFile, 0, len(files))
 	var oversized []sizedPath
 	for _, f := range files {
-		info, err := os.Stat(f)
+		raw, size, isOversized, err := readFileCapped(f, maxSize)
 		if err != nil {
+			fmt.Printf("  skipped (read): %s\n", relativeSlashPath(root, f))
 			continue
 		}
-		rel := relativeSlashPath(root, f)
-		if info.Size() > maxSize {
-			oversized = append(oversized, sizedPath{Path: f, Size: info.Size()})
-			fmt.Printf("  skipped (size): %s\n", rel)
-			continue
-		}
-		raw, err := os.ReadFile(f)
-		if err != nil {
-			fmt.Printf("  skipped (read): %s\n", rel)
+		if isOversized {
+			oversized = append(oversized, sizedPath{Path: f, Size: size})
+			fmt.Printf("  skipped (size): %s\n", relativeSlashPath(root, f))
 			continue
 		}
 		if fsutil.IsBinaryBytes(raw) {
-			oversized = append(oversized, sizedPath{Path: f, Size: info.Size()})
-			fmt.Printf("  skipped (binary): %s\n", rel)
+			oversized = append(oversized, sizedPath{Path: f, Size: size})
+			fmt.Printf("  skipped (binary): %s\n", relativeSlashPath(root, f))
 			continue
 		}
-		valid = append(valid, validFile{Path: f, Content: decodeText(raw)})
+		content := raw
+		if !utf8.Valid(raw) {
+			content = []byte(decodeText(raw))
+		}
+		valid = append(valid, validFile{Path: f, Content: content})
 	}
 	return valid, oversized
 }
 
 func renderExportMarkdown(in exportRenderInput) ([]byte, int64) {
+	estimatedCap := 512 + (len(in.valid)+len(in.skipped)+len(in.summaries))*160
+	for _, vf := range in.valid {
+		estimatedCap += len(vf.Content)
+	}
 	var out bytes.Buffer
+	out.Grow(estimatedCap)
 	fmt.Fprintf(&out, "# Project Export — %s\n\n", filepath.Base(in.root))
 	fmt.Fprintf(&out, "**Root:** `%s`\n\n", in.root)
 	fmt.Fprintf(&out, "**Files:** %d\n\n", in.totalFiles)
@@ -1266,16 +1354,16 @@ func renderExportMarkdown(in exportRenderInput) ([]byte, int64) {
 		totalBytes += size
 		fmt.Fprintf(&out, "## `%s`\n\n", relativeSlashPath(in.root, vf.Path))
 		fmt.Fprintf(&out, "Size: %s bytes\n\n", formatCommas(size))
-		if strings.TrimSpace(vf.Content) == "" {
+		if len(bytes.TrimSpace(vf.Content)) == 0 {
 			out.WriteString("_(empty file)_\n\n")
 		}
 		fence := "```"
-		for strings.Contains(vf.Content, fence) {
+		for bytes.Contains(vf.Content, unsafe.Slice(unsafe.StringData(fence), len(fence))) {
 			fence += "`"
 		}
 		fmt.Fprintf(&out, "%s%s\n", fence, langFor(vf.Path))
-		out.WriteString(vf.Content)
-		if !strings.HasSuffix(vf.Content, "\n") {
+		out.Write(vf.Content)
+		if len(vf.Content) == 0 || vf.Content[len(vf.Content)-1] != '\n' {
 			out.WriteByte('\n')
 		}
 		fmt.Fprintf(&out, "%s\n\n---\n\n", fence)
@@ -1396,10 +1484,12 @@ func Run(args []string) error {
 
 	fmt.Printf("Found %d files (%d skipped, %d dirs summarized). Writing...\n\n", len(files), len(skipped), len(summaries))
 	valid, oversized := collectValidFiles(root, files, maxSize)
-	skipped = append(skipped, oversized...)
-	sort.Slice(skipped, func(i, j int) bool {
-		return strings.ToLower(skipped[i].Path) < strings.ToLower(skipped[j].Path)
-	})
+	if len(oversized) > 0 {
+		skipped = append(skipped, oversized...)
+		sort.Slice(skipped, func(i, j int) bool {
+			return lessFold(skipped[i].Path, skipped[j].Path)
+		})
+	}
 
 	if err := os.MkdirAll(filepath.Dir(output), fsutil.DefaultDirPerm); err != nil {
 		return cli.Wrap(1, err, "creating output dir")
@@ -1417,7 +1507,7 @@ func Run(args []string) error {
 	}
 
 	sizeMB := float64(totalBytes) / fsutil.BytesPerMB
-	est := estimateTokens(string(rendered))
+	est := estimateTokens(unsafe.String(unsafe.SliceData(rendered), len(rendered)))
 	fmt.Println("\nDone.")
 	fmt.Printf("Files:  %d included, %d skipped, %d dirs summarized, Total: %s\n",
 		len(valid), len(skipped), len(summaries), humanSize(float64(totalBytes)))
