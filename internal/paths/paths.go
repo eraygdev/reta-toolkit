@@ -24,10 +24,6 @@ const (
 	ProjectsFilename = "projects.txt"
 	// JumpFilename names jump target file.
 	JumpFilename = "last_path"
-	// WatchStateFilename names active watcher state file.
-	WatchStateFilename = "watch.json"
-	// WatchLogFilename names background watcher log file.
-	WatchLogFilename = "watch.log"
 	// TerminalsDirName names active terminal CWD cache dir.
 	TerminalsDirName = "terminals"
 )
@@ -102,24 +98,6 @@ func JumpFile() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, JumpFilename), nil
-}
-
-// WatchStateFile returns ~/.cache/reta/watch.json.
-func WatchStateFile() (string, error) {
-	dir, err := CacheDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, WatchStateFilename), nil
-}
-
-// WatchLogFile returns ~/.cache/reta/watch.log.
-func WatchLogFile() (string, error) {
-	dir, err := CacheDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, WatchLogFilename), nil
 }
 
 // TerminalsDir returns ~/.cache/reta/terminals.
@@ -208,30 +186,6 @@ func IsWithinDir(parent, child string, shouldAllowEqual bool) bool {
 		return shouldAllowEqual
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// ResolveExistingAncestor resolves nearest existing ancestor.
-func ResolveExistingAncestor(absPath string) (string, error) {
-	cur := absPath
-	var tail []string
-	for {
-		resolved, err := filepath.EvalSymlinks(cur)
-		if err == nil {
-			for i := len(tail) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, tail[i])
-			}
-			return resolved, nil
-		}
-		if !os.IsNotExist(err) {
-			return "", err
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return absPath, nil
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
-	}
 }
 
 // DisplayPath shortens home paths.

@@ -346,14 +346,6 @@ func compileGlob(pattern string) (*regexp.Regexp, error) {
 	return regexp.Compile(b.String())
 }
 
-func fnmatch(pattern, text string) bool {
-	re, err := compileGlob(pattern)
-	if err != nil {
-		return false
-	}
-	return re.MatchString(text)
-}
-
 type compiledIgnorePattern struct {
 	dirOnly  bool
 	base     string

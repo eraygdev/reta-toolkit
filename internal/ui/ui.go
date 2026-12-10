@@ -84,17 +84,6 @@ func HintsEnabled() bool {
 	return readConfigValue("hints") != "off"
 }
 
-// LearnEnabled checks learning mode setting.
-func LearnEnabled() bool {
-	switch strings.ToLower(os.Getenv("RETA_LEARN")) {
-	case "off", "false", "0", "no":
-		return false
-	case "on", "true", "1", "yes":
-		return true
-	}
-	return readConfigValue("learn") == "on"
-}
-
 // PrintDim prints dimmed line.
 func PrintDim(w io.Writer, text string) {
 	c := paletteFor(w)

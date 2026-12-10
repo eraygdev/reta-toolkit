@@ -12,7 +12,16 @@ import (
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
 )
 
-func TestParseSizeAndFnmatch(t *testing.T) {
+func matchGlobTest(t *testing.T, pattern, text string) bool {
+	t.Helper()
+	re, err := compileGlob(pattern)
+	if err != nil {
+		t.Fatalf("compileGlob(%q) failed: %v", pattern, err)
+	}
+	return re.MatchString(text)
+}
+
+func TestParseSizeAndCompileGlob(t *testing.T) {
 	sizeCases := []struct {
 		in   string
 		want int64
@@ -45,9 +54,9 @@ func TestParseSizeAndFnmatch(t *testing.T) {
 		{"neg_class_miss", "file[!0-9].txt", "file3.txt", false},
 	}
 	for _, tc := range fnCases {
-		t.Run("fnmatch/"+tc.name, func(t *testing.T) {
-			if got := fnmatch(tc.pattern, tc.text); got != tc.want {
-				t.Fatalf("fnmatch(%q, %q) = %v, want %v", tc.pattern, tc.text, got, tc.want)
+		t.Run("compileGlob/"+tc.name, func(t *testing.T) {
+			if got := matchGlobTest(t, tc.pattern, tc.text); got != tc.want {
+				t.Fatalf("compileGlob(%q).MatchString(%q) = %v, want %v", tc.pattern, tc.text, got, tc.want)
 			}
 		})
 	}
@@ -456,7 +465,7 @@ func TestExportCLIFlagsFenceEscapingAndCleanExports(t *testing.T) {
 func TestExporterEdgeCases(t *testing.T) {
 	testutil.SilenceStdio(t)
 
-	if !fnmatch("file[0.txt", "file[0.txt") || fnmatch("file[0.txt", "file0.txt") {
+	if !matchGlobTest(t, "file[0.txt", "file[0.txt") || matchGlobTest(t, "file[0.txt", "file0.txt") {
 		t.Fatal("unclosed bracket in compileGlob should match literal '['")
 	}
 

@@ -37,41 +37,35 @@ func TestColorsAndForceColor(t *testing.T) {
 	}
 }
 
-func TestHintsAndLearnConfigAndEnvOverrides(t *testing.T) {
+func TestHintsConfigAndEnvOverrides(t *testing.T) {
 	cases := []struct {
 		name      string
 		cfgBody   string
 		envHints  string
-		envLearn  string
 		wantHints bool
-		wantLearn bool
 	}{
-		{"defaults", "", "", "", true, false},
-		{"config_off_on", "hints=off\r\nlearn=on\r\n", "", "", false, true},
-		{"config_with_spaces", "hints = off\nlearn = on\n", "", "", false, true},
-		{"env_overrides_config", "hints=off\nlearn=on\n", "on", "off", true, false},
-		{"env_truthy_1", "", "1", "1", true, true},
-		{"env_truthy_true", "", "true", "true", true, true},
-		{"env_truthy_YES", "", "YES", "YES", true, true},
-		{"env_falsy_0", "", "0", "0", false, false},
-		{"env_falsy_false", "", "false", "false", false, false},
-		{"env_falsy_NO", "", "NO", "NO", false, false},
+		{"defaults", "", "", true},
+		{"config_off", "hints=off\r\n", "", false},
+		{"config_with_spaces", "hints = off\n", "", false},
+		{"env_overrides_config", "hints=off\n", "on", true},
+		{"env_truthy_1", "", "1", true},
+		{"env_truthy_true", "", "true", true},
+		{"env_truthy_YES", "", "YES", true},
+		{"env_falsy_0", "", "0", false},
+		{"env_falsy_false", "", "false", false},
+		{"env_falsy_NO", "", "NO", false},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			home := testutil.SetTempHome(t)
 			t.Setenv("RETA_HINTS", tc.envHints)
-			t.Setenv("RETA_LEARN", tc.envLearn)
 
 			if tc.cfgBody != "" {
 				testutil.WriteFile(t, filepath.Join(home, ".config", "reta", "config"), tc.cfgBody)
 			}
 			if got := HintsEnabled(); got != tc.wantHints {
 				t.Fatalf("HintsEnabled() = %v, want %v", got, tc.wantHints)
-			}
-			if got := LearnEnabled(); got != tc.wantLearn {
-				t.Fatalf("LearnEnabled() = %v, want %v", got, tc.wantLearn)
 			}
 		})
 	}

@@ -20,8 +20,6 @@ func TestAppPaths(t *testing.T) {
 		{"PromptsFile", PromptsFile, filepath.Join(home, ".config", "reta", "prompts.json")},
 		{"ProjectsFile", ProjectsFile, filepath.Join(home, ".config", "reta", "projects.txt")},
 		{"JumpFile", JumpFile, filepath.Join(home, ".cache", "reta", "last_path")},
-		{"WatchStateFile", WatchStateFile, filepath.Join(home, ".cache", "reta", "watch.json")},
-		{"WatchLogFile", WatchLogFile, filepath.Join(home, ".cache", "reta", "watch.log")},
 		{"TerminalsDir", TerminalsDir, filepath.Join(home, ".cache", "reta", "terminals")},
 		{"LocalBinFile", LocalBinFile, filepath.Join(home, ".local", "bin", "reta")},
 		{"BashCompletionFile", BashCompletionFile, filepath.Join(home, ".local", "share", "bash-completion", "completions", "reta")},
@@ -113,12 +111,5 @@ func TestExpandTildeDisplayPathAndResolveAbs(t *testing.T) {
 		if got := IsWithinDir(tc.parent, tc.child, tc.allowEqual); got != tc.want {
 			t.Fatalf("IsWithinDir(%q, %q, %v) = %v, want %v", tc.parent, tc.child, tc.allowEqual, got, tc.want)
 		}
-	}
-
-	ancRoot := ResolveAbs(t.TempDir())
-	ancTarget := filepath.Join(ancRoot, "missing-dir", "file.go")
-	gotAnc, err := ResolveExistingAncestor(ancTarget)
-	if err != nil || gotAnc != ancTarget {
-		t.Fatalf("ResolveExistingAncestor() = (%q, %v), want (%q, nil)", gotAnc, err, ancTarget)
 	}
 }
