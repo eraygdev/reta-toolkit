@@ -19,3 +19,5 @@
 .DS_Store
 Thumbs.db
 # exports/
+
+# INCLUDE (force-included, even if unlisted extension or dot-dir)

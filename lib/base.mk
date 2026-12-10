@@ -10,7 +10,7 @@ COPY_EXPORT = @if ! command -v reta >/dev/null 2>&1; then echo "Error: reta is r
 # Path: ~/.reta/lib/base.mk
 # ═══════════════════════════════════════════════════════════
 
-_RETA_HOME := $(subst \,/,$(HOME))
+_RETA_HOME := $(subst \,/,$(if $(HOME),$(HOME),$(USERPROFILE)))
 
 # Resolve Git Bash on native Windows make (PowerShell/CMD) before $(shell ...) runs.
 ifeq ($(OS),Windows_NT)
@@ -24,8 +24,8 @@ _RETA_WIN_BIN := $(shell if exist "$(subst /,\,$(_RETA_GIT_CAND))\bash.exe" echo
 endif
 endif
 ifeq ($(_RETA_WIN_BIN),)
-$(info ❌ [reta] Git Bash (bash.exe) not found for Windows make.)
-$(info Install Git for Windows (https://git-scm.com/download/win) or run inside Git Bash/WSL.)
+$(info [reta] Git Bash (bash.exe) not found for Windows make.)
+$(info Install: Git for Windows (https://git-scm.com/download/win) or run inside Git Bash/WSL.)
 $(error POSIX shell missing)
 endif
 _RETA_WIN_BIN_POSIX := $(subst \,/,$(_RETA_WIN_BIN))

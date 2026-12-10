@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -61,9 +62,10 @@ const fallbackHeader = `# ===RETA*===
 #   - Next-step hints:    Place ` + "`# Next 1: <cmd>  <desc>`" + ` (or ` + "`# Next: ...`" + `) directly above a target and
 #                         end its recipe with ` + "`@$(NEXT)`" + `. Respects ` + "`RETA_HINTS=off`" + ` and ` + "`reta config hints off`" + `.
 
-RETA_BASE := $(HOME)/.reta/lib/base.mk
+_RETA_HOME := $(subst \,/,$(if $(HOME),$(HOME),$(USERPROFILE)))
+RETA_BASE := $(_RETA_HOME)/.reta/lib/base.mk
 ifeq ($(wildcard $(RETA_BASE)),)
-$(info ❌ [reta] reta toolkit is not installed.)
+$(info [reta] reta toolkit is not installed.)
 $(info Install: $(if $(filter Windows_NT,$(OS)),irm https://raw.githubusercontent.com/eraygdev/reta-toolkit/main/scripts/install.ps1 | iex,curl -fsSL https://raw.githubusercontent.com/eraygdev/reta-toolkit/main/scripts/install.sh | sh))
 $(error $(RETA_BASE) missing)
 endif
@@ -255,14 +257,43 @@ func LoadManagedBlock() string {
 	return LoadTemplateHeader(true, false)
 }
 
+var (
+	templateManagedLinesOnce sync.Once
+	templateManagedLines     map[string]bool
+)
+
+func getTemplateManagedLines() map[string]bool {
+	templateManagedLinesOnce.Do(func() {
+		templateManagedLines = make(map[string]bool)
+		tplBytes, err := fs.ReadFile(reta.TemplatesFS, templateMakefilePath)
+		if err != nil {
+			return
+		}
+		for _, raw := range strings.Split(fsutil.NormalizeText(string(tplBytes)), "\n") {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == ManagedEndMarker {
+				break
+			}
+			if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+				templateManagedLines[trimmed] = true
+			}
+		}
+	})
+	return templateManagedLines
+}
+
 func isExpectedManagedLine(trimmed string) bool {
 	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return true
+	}
+	if getTemplateManagedLines()[trimmed] {
 		return true
 	}
 	switch trimmed {
 	case "RETA_BASE := $(HOME)/.reta/lib/base.mk",
 		"ifeq ($(wildcard $(RETA_BASE)),)",
 		"$(info ❌ [reta] reta toolkit is not installed.)",
+		"$(info [reta] reta toolkit is not installed.)",
 		"$(info Install: git clone https://github.com/eraygdev/reta-toolkit.git ~/.reta && ~/.reta/install.sh)",
 		"$(info Install: $(if $(filter Windows_NT,$(OS)),irm https://raw.githubusercontent.com/eraygdev/reta-toolkit/main/scripts/install.ps1 | iex,curl -fsSL https://raw.githubusercontent.com/eraygdev/reta-toolkit/main/scripts/install.sh | sh))",
 		"$(error $(RETA_BASE) missing)",

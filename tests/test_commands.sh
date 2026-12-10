@@ -401,6 +401,28 @@ test_clip_set_show_list_rm() {
     assert_exit_code 1 env HOME="$PWD/fakehome" "$RETA_BIN" c show test
 }
 
+test_makefile_uses_userprofile_when_home_unset() {
+    command -v make >/dev/null 2>&1 || return 0
+    setup_fake_home
+    cp "$RETA_ROOT/templates/Makefile" Makefile
+
+    local out
+    out=$(env -u HOME USERPROFILE="$PWD/fakehome" make --no-print-directory help)
+    assert_contains "$out" "Available targets:"
+}
+
+test_init_update_clean_after_fresh_init() {
+    mkdir -p fakehome
+    HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" init . >/dev/null
+
+    local out
+    out=$(HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" init . --update)
+    assert_contains "$out" "Makefile (already up to date)"
+    assert_not_contains "$out" "WARN"
+}
+
+run_test "Makefile resolves USERPROFILE when HOME unset"   test_makefile_uses_userprofile_when_home_unset
+run_test "reta init --update emits no WARN on fresh init"  test_init_update_clean_after_fresh_init
 run_test "base.mk overrides emit no make warnings"         test_base_mk_overrides_suppress_make_warnings
 run_test "check.sh fails when no checks can run"           test_check_sh_fails_when_no_tools_available
 run_test "lazy template check warns on outdated .retasign" test_lazy_template_version_warning_on_reta_and_make

@@ -92,14 +92,14 @@ func updateProjectMakefile(opts updateOptions) (wasUpdated bool, hasBackup bool,
 	if err != nil {
 		return false, false, fmt.Errorf("updating %s: %w", mkPath, err)
 	}
-	for _, w := range warnings {
-		ui.StatusWarn(os.Stdout, w)
-	}
 
 	normalizedOrig := fsutil.NormalizeText(original)
 	if updated == normalizedOrig {
 		ui.StatusSkip(os.Stdout, "Makefile (already up to date)")
 		return false, false, nil
+	}
+	for _, w := range warnings {
+		ui.StatusWarn(os.Stdout, w)
 	}
 
 	if opts.dryRun {

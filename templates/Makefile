@@ -9,9 +9,10 @@
 #   - Next-step hints:    Place `# Next 1: <cmd>  <desc>` (or `# Next: ...`) directly above a target and
 #                         end its recipe with `@$(NEXT)`. Respects `RETA_HINTS=off` and `reta config hints off`.
 
-RETA_BASE := $(HOME)/.reta/lib/base.mk
+_RETA_HOME := $(subst \,/,$(if $(HOME),$(HOME),$(USERPROFILE)))
+RETA_BASE := $(_RETA_HOME)/.reta/lib/base.mk
 ifeq ($(wildcard $(RETA_BASE)),)
-$(info ❌ [reta] reta toolkit is not installed.)
+$(info [reta] reta toolkit is not installed.)
 $(info Install: $(if $(filter Windows_NT,$(OS)),irm https://raw.githubusercontent.com/eraygdev/reta-toolkit/main/scripts/install.ps1 | iex,curl -fsSL https://raw.githubusercontent.com/eraygdev/reta-toolkit/main/scripts/install.sh | sh))
 $(error $(RETA_BASE) missing)
 endif

@@ -312,7 +312,7 @@ func TestLoadTemplateHeaderManagedBoundaries(t *testing.T) {
 		{
 			name:        "init_header_includes_boilerplate",
 			forAdopt:    false,
-			wantStrings: []string{ManagedStartMarker, ManagedEndMarker, "# Project Targets", "TEST_CMD ?="},
+			wantStrings: []string{ManagedStartMarker, ManagedEndMarker, "USERPROFILE", "# Project Targets", "TEST_CMD ?="},
 		},
 	}
 
@@ -346,6 +346,11 @@ func TestUpgradeManagedBlockMarkersAndLegacy(t *testing.T) {
 		wantStrings []string
 		banStrings  []string
 	}{
+		{
+			name:        "fresh_template_emits_no_warnings",
+			input:       LoadTemplateHeader(false, false),
+			wantStrings: []string{ManagedStartMarker, "USERPROFILE", "TEST_CMD ?="},
+		},
 		{
 			name: "markers_with_custom_line_and_preserved_check",
 			input: strings.Join([]string{

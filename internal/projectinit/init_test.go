@@ -32,6 +32,13 @@ func TestInitScaffoldsAndConverts(t *testing.T) {
 		t.Fatalf("scaffolded .retasign template version = %q, want %q", ver, retasign.CurrentTemplateVersion())
 	}
 
+	updErr, updOut := testutil.CaptureStdoutErr(t, func() error {
+		return Run([]string{proj, "--update"})
+	})
+	testutil.AssertExitCode(t, updErr, 0)
+	testutil.AssertContains(t, updOut, "Makefile (already up to date)")
+	testutil.AssertNotContains(t, updOut, "WARN")
+
 	existing := filepath.Join(t.TempDir(), "existing")
 	mkPath := testutil.WriteFile(t, filepath.Join(existing, "Makefile"), "custom:\n\techo hi\n")
 	testutil.AssertExitCode(t, Run([]string{existing}), 0)
