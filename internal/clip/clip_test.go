@@ -466,3 +466,89 @@ func TestClipRuneBoundaryTruncationAndExportsPreview(t *testing.T) {
 	}
 	testutil.AssertContains(t, expOut, "... and 1 more")
 }
+
+func TestPromptOrderSubcommandAndSorting(t *testing.T) {
+	setupClipEnv(t)
+
+	err, emptyOrderOut := testutil.CaptureStdoutErr(t, func() error { return Run([]string{"order"}) })
+	testutil.AssertExitCode(t, err, 0)
+	testutil.AssertContains(t, emptyOrderOut, "No saved prompts")
+
+	testutil.AssertExitCode(t, Run([]string{"set", "zeta=Zeta prompt"}), 0)
+	testutil.AssertExitCode(t, Run([]string{"set", "second=Second", "--order", "2"}), 0)
+	testutil.AssertExitCode(t, Run([]string{"set", "first", "First", "-o", "1"}), 0)
+	testutil.AssertExitCode(t, Run([]string{"set", "alpha=Alpha prompt"}), 0)
+
+	store, err := loadStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOrder := []string{"first", "second", "alpha", "zeta"}
+	if got := sortedNames(store); !reflect.DeepEqual(got, wantOrder) {
+		t.Fatalf("sortedNames() = %v, want %v", got, wantOrder)
+	}
+
+	err, verboseOut := testutil.CaptureStdoutErr(t, func() error { return Run([]string{"list", "-v"}) })
+	testutil.AssertExitCode(t, err, 0)
+	testutil.AssertContains(t, verboseOut, "[text #1]")
+	testutil.AssertContains(t, verboseOut, "[text #2]")
+
+	err, orderList := testutil.CaptureStdoutErr(t, func() error { return Run([]string{"order"}) })
+	testutil.AssertExitCode(t, err, 0)
+	testutil.AssertContains(t, orderList, "(unset)")
+	testutil.AssertContains(t, orderList, "1")
+
+	err, getFirst := testutil.CaptureStdoutErr(t, func() error { return Run([]string{"order", "first"}) })
+	testutil.AssertExitCode(t, err, 0)
+	if getFirst != "1\n" {
+		t.Fatalf("order first = %q, want 1\\n", getFirst)
+	}
+
+	err, getAlpha := testutil.CaptureStdoutErr(t, func() error { return Run([]string{"order", "alpha"}) })
+	testutil.AssertExitCode(t, err, 0)
+	testutil.AssertContains(t, getAlpha, "(no order)")
+
+	testutil.AssertExitCode(t, Run([]string{"order", "alpha", "3"}), 0)
+	testutil.AssertExitCode(t, Run([]string{"order", "zeta=4"}), 0)
+	testutil.AssertExitCode(t, Run([]string{"set", "zeta", "--order", "1"}), 0)
+	store, err = loadStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.Prompts["alpha"].Order != 3 || store.Prompts["zeta"].Order != 1 || store.Prompts["zeta"].Value != "Zeta prompt" {
+		t.Fatalf("unexpected store after order updates: %+v", store.Prompts)
+	}
+
+	testutil.AssertExitCode(t, Run([]string{"order", "alpha", "0"}), 0)
+	testutil.AssertExitCode(t, Run([]string{"set", "zeta", "-o", ""}), 0)
+	store, err = loadStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.Prompts["alpha"].Order != 0 || store.Prompts["zeta"].Order != 0 {
+		t.Fatalf("expected cleared orders, got alpha=%d zeta=%d", store.Prompts["alpha"].Order, store.Prompts["zeta"].Order)
+	}
+
+	errCases := []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"order_help", []string{"order", "--help"}, 0},
+		{"order_missing_prompt", []string{"order", "nope", "1"}, 1},
+		{"set_meta_missing_prompt", []string{"set", "nope", "--order", "1"}, 1},
+		{"order_zero_rejected_as_negative", []string{"order", "alpha", "-1"}, 2},
+		{"order_non_numeric", []string{"order", "alpha", "abc"}, 2},
+		{"order_equals_extra", []string{"order", "alpha=1", "extra"}, 2},
+		{"order_extra_pos", []string{"order", "alpha", "1", "extra"}, 2},
+		{"set_invalid_order", []string{"set", "bad", "text", "--order", "abc"}, 2},
+	}
+	for _, tc := range errCases {
+		t.Run(tc.name, func(t *testing.T) {
+			testutil.AssertExitCode(t, Run(tc.args), tc.code)
+		})
+	}
+	if hasStringFlag([]string{"set", "x", "--", "--order", "1"}, "order", "o") {
+		t.Fatal("hasStringFlag must stop scanning at --")
+	}
+}

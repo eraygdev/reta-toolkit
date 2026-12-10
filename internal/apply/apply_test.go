@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	libapply "github.com/eraygdev/reta-apply"
+	"github.com/eraygdev/reta-toolkit/internal/config"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
@@ -74,4 +75,37 @@ func TestApplyCLIValidationAndUndoIntegration(t *testing.T) {
 	if got := testutil.ReadFile(t, target); got != "after\n" {
 		t.Fatalf("after redo = %q, want after\\n", got)
 	}
+}
+
+func TestReadApplyMarkdownAndWatchStatusOutput(t *testing.T) {
+	dir := testutil.EnterTempDir(t)
+	testutil.SilenceStdio(t)
+
+	testutil.FeedStdin(t, "## Stdin Patch\n")
+	stdinContent, err := readApplyMarkdown(true, nil)
+	if err != nil || stdinContent != "## Stdin Patch\n" {
+		t.Fatalf("readApplyMarkdown(stdin) = (%q, %v)", stdinContent, err)
+	}
+
+	patchFile := testutil.WriteFile(t, filepath.Join(dir, "patch.md"), "## File Patch\n")
+	fileContent, err := readApplyMarkdown(false, []string{patchFile})
+	if err != nil || fileContent != "## File Patch\n" {
+		t.Fatalf("readApplyMarkdown(file) = (%q, %v)", fileContent, err)
+	}
+
+	_, missingErr := readApplyMarkdown(false, []string{filepath.Join(dir, "missing.md")})
+	testutil.AssertExitCode(t, missingErr, 1)
+
+	_, extraErr := readApplyMarkdown(false, []string{"a.md", "b.md"})
+	testutil.AssertExitCode(t, extraErr, 2)
+
+	testutil.AssertExitCode(t, Run([]string{"--watch-fg"}), 1)
+
+	stoppedOut := testutil.CaptureStdout(t, PrintWatchStatus)
+	testutil.AssertContains(t, stoppedOut, "stopped (config hud=off, monitor=0)")
+
+	testutil.AssertExitCode(t, config.Run([]string{"hud", "on"}), 0)
+	testutil.AssertExitCode(t, config.Run([]string{"--", "hud-monitor", "-1"}), 0)
+	enabledOut := testutil.CaptureStdout(t, PrintWatchStatus)
+	testutil.AssertContains(t, enabledOut, "config hud=on, monitor=-1")
 }

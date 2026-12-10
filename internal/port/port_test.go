@@ -2,7 +2,10 @@ package port
 
 import (
 	"net"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"testing"
 
@@ -240,4 +243,63 @@ func TestUnusedPortListAndKillNoOp(t *testing.T) {
 		}
 	})
 	testutil.AssertContains(t, out, "No process listening on port "+unusedPort)
+}
+
+func TestDockerSubcommandAndContainerKill(t *testing.T) {
+	testutil.SetupEnv(t)
+
+	origPath := os.Getenv("PATH")
+	t.Setenv("PATH", "")
+	testutil.AssertExitCode(t, Run([]string{"docker"}), 1)
+
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake docker script skipped on Windows")
+	}
+
+	binDir := t.TempDir()
+	dockerLog := filepath.Join(t.TempDir(), "docker.log")
+	mockScript := `#!/bin/sh
+if [ "$1" = "ps" ]; then
+  if [ "$FAKE_DOCKER_EMPTY" = "1" ]; then
+    exit 0
+  fi
+  printf '%s\n' \
+    'api|ghcr.io/org/very-long-service-image:v1|Up 2 hours (healthy)|0.0.0.0:8080->80/tcp, [::]:8080->80/tcp' \
+    'worker|alpine:latest|Up 5 minutes|'
+  exit 0
+fi
+if [ "$1" = "stop" ]; then
+  printf 'stop:%s\n' "$2" >> "` + dockerLog + `"
+  exit 0
+fi
+exit 1
+`
+	dockerPath := testutil.WriteFile(t, filepath.Join(binDir, "docker"), mockScript)
+	if err := os.Chmod(dockerPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+origPath)
+
+	t.Setenv("FAKE_DOCKER_EMPTY", "1")
+	err, emptyOut := testutil.CaptureStdoutErr(t, func() error { return Run([]string{"docker"}) })
+	testutil.AssertExitCode(t, err, 0)
+	testutil.AssertContains(t, emptyOut, "No running Docker containers found.")
+
+	t.Setenv("FAKE_DOCKER_EMPTY", "")
+	err, psOut := testutil.CaptureStdoutErr(t, func() error { return Run([]string{"ps"}) })
+	testutil.AssertExitCode(t, err, 0)
+	testutil.AssertContains(t, psOut, "ghcr.io/org/very-lo...")
+	testutil.AssertContains(t, psOut, "Up 2 h")
+	testutil.AssertContains(t, psOut, "Up 5 m")
+	testutil.AssertContains(t, psOut, "8080->80/tcp")
+
+	testutil.FeedStdin(t, "n\n")
+	testutil.AssertExitCode(t, cmdKillByPort("8080"), 0)
+	testutil.AssertFileNotExists(t, dockerLog)
+
+	testutil.FeedStdin(t, "y\n")
+	err, killOut := testutil.CaptureStdoutErr(t, func() error { return cmdKillByPort("8080") })
+	testutil.AssertExitCode(t, err, 0)
+	testutil.AssertContains(t, killOut, "stopped container api")
+	testutil.AssertContains(t, testutil.ReadFile(t, dockerLog), "stop:api")
 }

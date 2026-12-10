@@ -217,3 +217,32 @@ func TestCheckSecretsFlagsNonGitPatternsAndGitignore(t *testing.T) {
 	testutil.RunGit(t, gitSubRoot, "add", "-f", ".env.local")
 	testutil.AssertExitCode(t, Run([]string{"--staged"}), 1)
 }
+
+func TestWorkingTreeKeyFilesAndStagedSkips(t *testing.T) {
+	testutil.SilenceStdio(t)
+
+	nonGit := testutil.EnterTempDir(t)
+	if _, err := retasign.WriteSignature(nonGit); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(nonGit, ".gitignore"), ".env\n")
+	testutil.WriteFile(t, filepath.Join(nonGit, "keys", "id_rsa"), "dummy\n")
+
+	err, keyOut := testutil.CaptureStdoutErr(t, func() error { return Run(nil) })
+	testutil.AssertExitCode(t, err, 1)
+	testutil.AssertContains(t, keyOut, "Sensitive key file(s) found")
+	testutil.AssertContains(t, keyOut, "keys/id_rsa")
+
+	gitDir := testutil.EnterTempDir(t)
+	testutil.InitGitRepo(t, gitDir)
+	if _, err := retasign.WriteSignature(gitDir); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, ".gitignore", ".env\n")
+	testutil.WriteFile(t, ".env.example", "OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz1234\n")
+	testutil.WriteFile(t, "helper_test.go", "package main\nconst k = \"sk-proj-abcdefghijklmnopqrstuvwxyz1234\"\n")
+	testutil.WriteFile(t, "blob.bin", string([]byte{0, 's', 'k', '-', 'p', 'r', 'o', 'j', '-', '1', '2', '3'}))
+	testutil.RunGit(t, gitDir, "add", ".gitignore", ".env.example", "helper_test.go", "blob.bin")
+
+	testutil.AssertExitCode(t, Run([]string{"--staged"}), 0)
+}

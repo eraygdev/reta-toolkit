@@ -569,3 +569,64 @@ func TestExtensionlessEmptyFileExclusionsAndDirDotCleanExports(t *testing.T) {
 	testutil.AssertContains(t, exported, "content omitted")
 	testutil.AssertNotContains(t, exported, "plainbin")
 }
+
+func TestFormattingSizeErrorsAndSymlinkSkipping(t *testing.T) {
+	testutil.SilenceStdio(t)
+
+	if got, err := parseSize(""); err != nil || got != 0 {
+		t.Fatalf("parseSize(\"\") = (%d, %v), want (0, nil)", got, err)
+	}
+	for _, bad := range []string{"-1M", "-5", "nanM", "infG", "9999999999999G"} {
+		if _, err := parseSize(bad); err == nil {
+			t.Fatalf("expected parseSize(%q) to fail", bad)
+		}
+	}
+
+	commaCases := []struct {
+		in   int64
+		want string
+	}{
+		{0, "0"},
+		{999, "999"},
+		{1000, "1,000"},
+		{1234567, "1,234,567"},
+	}
+	for _, tc := range commaCases {
+		if got := formatCommas(tc.in); got != tc.want {
+			t.Fatalf("formatCommas(%d) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if got := humanSize(1024 * 1024 * 1024 * 1024); got != "1.0 TB" {
+		t.Fatalf("humanSize(1TB) = %q, want 1.0 TB", got)
+	}
+
+	if runtime.GOOS != "windows" {
+		proj := t.TempDir()
+		if _, err := retasign.WriteSignature(proj); err != nil {
+			t.Fatal(err)
+		}
+		realFile := testutil.WriteFile(t, filepath.Join(proj, "real.go"), "package main\n")
+		extFile := testutil.WriteFile(t, filepath.Join(t.TempDir(), "ext.go"), "package ext\n")
+		if err := os.Symlink(extFile, filepath.Join(proj, "link.go")); err != nil {
+			t.Skipf("symlink creation not permitted: %v", err)
+		}
+		expSub := filepath.Join(proj, "exports")
+		testutil.WriteFile(t, filepath.Join(expSub, "a.md"), "1234")
+		_ = os.Symlink(extFile, filepath.Join(expSub, "linked.md"))
+
+		sigSize := len(testutil.ReadFile(t, filepath.Join(proj, retasign.SignFilename)))
+		wantTotal := int64(len("package main\n") + 4 + sigSize)
+		if sz := dirTotalSize(proj); sz != wantTotal {
+			t.Fatalf("dirTotalSize() = %d, want %d (symlinks must be excluded)", sz, wantTotal)
+		}
+		cnt, expBytes := dirFileStats(expSub)
+		if cnt != 1 || expBytes != 4 {
+			t.Fatalf("dirFileStats() = (%d, %d), want (1, 4)", cnt, expBytes)
+		}
+
+		files, _, _ := scanProject(scanConfig{root: proj})
+		if len(files) != 1 || files[0] != realFile {
+			t.Fatalf("scanProject() = %v, want [%s]", files, realFile)
+		}
+	}
+}

@@ -141,3 +141,33 @@ func TestHandleConfigHUDChangeIdleAndUnknown(t *testing.T) {
 		t.Fatalf("expected silent no-op when watcher is idle, got %q", out)
 	}
 }
+
+func TestFlagHelpersAndRequireInternalEnv(t *testing.T) {
+	cases := []struct {
+		name     string
+		args     []string
+		flags    []string
+		wantFlag bool
+		wantHelp bool
+	}{
+		{"before_double_dash", []string{"--reset", "--", "hud"}, []string{"--reset"}, true, false},
+		{"after_double_dash", []string{"hud", "--", "--reset", "-h"}, []string{"--reset"}, false, false},
+		{"short_help_before_double_dash", []string{"hud", "-h", "--", "--reset"}, []string{"--reset"}, false, true},
+		{"long_help_before_double_dash", []string{"--help", "--"}, []string{"--help"}, true, true},
+		{"empty_args", nil, []string{"--reset"}, false, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasFlagBeforeDoubleDash(tc.args, tc.flags...); got != tc.wantFlag {
+				t.Fatalf("hasFlagBeforeDoubleDash(%v, %v) = %v, want %v", tc.args, tc.flags, got, tc.wantFlag)
+			}
+			if got := hasHelpFlag(tc.args); got != tc.wantHelp {
+				t.Fatalf("hasHelpFlag(%v) = %v, want %v", tc.args, got, tc.wantHelp)
+			}
+		})
+	}
+
+	t.Setenv(internalEnvVar, internalEnvEnabled)
+	requireInternalEnv("must not exit when RETA_INTERNAL=1")
+}

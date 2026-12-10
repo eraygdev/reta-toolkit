@@ -1,8 +1,13 @@
 package lifecycle
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
 )
 
@@ -296,4 +302,194 @@ func TestDownloadBytesAndWithinRoot(t *testing.T) {
 	if err := installBuiltBinary(filepath.Join(t.TempDir(), "missing"), filepath.Join(t.TempDir(), "reta")); err == nil {
 		t.Fatal("expected installBuiltBinary on missing source to fail")
 	}
+}
+
+func newReleaseTestDeps(t *testing.T, retaRoot, exePath string) (lifecycleDeps, *bytes.Buffer, *bytes.Buffer) {
+	t.Helper()
+	var stdoutBuf, stderrBuf bytes.Buffer
+	deps := defaultLifecycleDeps()
+	deps.stdout = &stdoutBuf
+	deps.stderr = &stderrBuf
+	deps.goos = "linux"
+	deps.goarch = "amd64"
+	deps.currentVersion = "0.5.0"
+	deps.retaRoot = func() (string, error) { return retaRoot, nil }
+	deps.executablePath = func() (string, error) { return exePath, nil }
+	deps.hudEnabled = func() bool { return false }
+	deps.isWatcherRunning = func() bool { return false }
+	deps.ensureBaseMK = func(string) error { return nil }
+	deps.runCmd = func(string, []string, io.Writer, io.Writer, string, ...string) error { return nil }
+	return deps, &stdoutBuf, &stderrBuf
+}
+
+func TestUpdateFromReleaseFlows(t *testing.T) {
+	testutil.SilenceStdio(t)
+
+	newBin := []byte("new-release-binary")
+	sumBytes := sha256.Sum256(newBin)
+	validSums := hex.EncodeToString(sumBytes[:]) + "  reta-linux-amd64\n"
+
+	var mode string
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest":
+			switch mode {
+			case "not_found":
+				http.NotFound(w, r)
+			case "server_err":
+				http.Error(w, "boom", http.StatusInternalServerError)
+			case "bad_json":
+				_, _ = w.Write([]byte("{bad"))
+			case "empty_tag":
+				_ = json.NewEncoder(w).Encode(githubRelease{TagName: ""})
+			case "same_ver":
+				_ = json.NewEncoder(w).Encode(githubRelease{TagName: "v0.5.0"})
+			case "missing_asset":
+				_ = json.NewEncoder(w).Encode(githubRelease{TagName: "v0.6.0"})
+			case "missing_sums":
+				_ = json.NewEncoder(w).Encode(githubRelease{
+					TagName: "v0.6.0",
+					Assets: []struct {
+						Name               string `json:"name"`
+						BrowserDownloadURL string `json:"browser_download_url"`
+					}{
+						{Name: "reta-linux-amd64", BrowserDownloadURL: srvURL + "/bin"},
+					},
+				})
+			default:
+				_ = json.NewEncoder(w).Encode(githubRelease{
+					TagName: "v0.6.0",
+					Assets: []struct {
+						Name               string `json:"name"`
+						BrowserDownloadURL string `json:"browser_download_url"`
+					}{
+						{Name: "reta-linux-amd64", BrowserDownloadURL: srvURL + "/bin"},
+						{Name: "checksums.txt", BrowserDownloadURL: srvURL + "/sums"},
+					},
+				})
+			}
+		case "/sums":
+			if mode == "bad_sum" {
+				_, _ = w.Write([]byte(strings.Repeat("0", 64) + "  reta-linux-amd64\n"))
+				return
+			}
+			_, _ = w.Write([]byte(validSums))
+		case "/bin":
+			_, _ = w.Write(newBin)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	retaRoot := t.TempDir()
+	exePath := testutil.WriteFile(t, filepath.Join(t.TempDir(), "reta"), "old-binary")
+
+	errCases := []string{"not_found", "server_err", "bad_json", "empty_tag", "missing_asset", "missing_sums", "bad_sum"}
+	for _, m := range errCases {
+		t.Run("error/"+m, func(t *testing.T) {
+			mode = m
+			deps, _, _ := newReleaseTestDeps(t, retaRoot, exePath)
+			deps.httpClient = srv.Client()
+			deps.releaseAPI = srvURL + "/latest"
+			err := updateFromReleaseWith(retaRoot, deps)
+			var exitErr *cli.ExitError
+			if !errors.As(err, &exitErr) || exitErr.Code != 1 {
+				t.Fatalf("mode=%q: got %v, want ExitError code 1", m, err)
+			}
+		})
+	}
+
+	mode = "same_ver"
+	depsUpToDate, outSame, _ := newReleaseTestDeps(t, retaRoot, exePath)
+	depsUpToDate.httpClient = srv.Client()
+	depsUpToDate.releaseAPI = srvURL + "/latest"
+	refreshedBaseMK := false
+	depsUpToDate.ensureBaseMK = func(string) error {
+		refreshedBaseMK = true
+		return nil
+	}
+	testutil.AssertExitCode(t, updateFromReleaseWith(retaRoot, depsUpToDate), 0)
+	if !refreshedBaseMK {
+		t.Fatal("expected ensureBaseMK called when already up to date")
+	}
+	testutil.AssertContains(t, outSame.String(), "Already up to date")
+
+	mode = "ok"
+	depsOK, outOK, _ := newReleaseTestDeps(t, retaRoot, exePath)
+	depsOK.httpClient = srv.Client()
+	depsOK.releaseAPI = srvURL + "/latest"
+	depsOK.hudEnabled = func() bool { return true }
+	depsOK.isWatcherRunning = func() bool { return true }
+	stoppedHUD := false
+	depsOK.stopBackgroundWatch = func() (bool, int, error) {
+		stoppedHUD = true
+		return true, 4242, nil
+	}
+	var ranCmds []string
+	depsOK.runCmd = func(_ string, _ []string, _, _ io.Writer, name string, args ...string) error {
+		ranCmds = append(ranCmds, fmt.Sprintf("%s %s", name, strings.Join(args, " ")))
+		return nil
+	}
+
+	testutil.AssertExitCode(t, runUpdateWith([]string{"--binary"}, depsOK), 0)
+	if got := testutil.ReadFile(t, exePath); got != string(newBin) {
+		t.Fatalf("updated binary = %q, want %q", got, string(newBin))
+	}
+	if !stoppedHUD {
+		t.Fatal("expected running HUD watcher to be stopped before restart")
+	}
+	joinedCmds := strings.Join(ranCmds, "\n")
+	testutil.AssertContains(t, joinedCmds, "doctor --fix")
+	testutil.AssertContains(t, joinedCmds, "apply --watch")
+	testutil.AssertContains(t, outOK.String(), "Updated reta: 0.5.0 -> 0.6.0")
+}
+
+func TestLocalReinstallAndWindowsUninstallPaths(t *testing.T) {
+	testutil.SilenceStdio(t)
+
+	retaRoot := t.TempDir()
+	binDir := t.TempDir()
+	targetBin := filepath.Join(binDir, "reta")
+	deps, _, _ := newReleaseTestDeps(t, retaRoot, targetBin)
+	deps.localBinFile = func() (string, error) { return targetBin, nil }
+
+	deps.lookPath = func(string) (string, error) { return "", errors.New("go missing") }
+	testutil.AssertExitCode(t, runUpdateWith([]string{"--local"}, deps), 1)
+
+	if err := os.MkdirAll(filepath.Join(retaRoot, "cmd", "reta"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	deps.lookPath = func(string) (string, error) { return "/usr/bin/go", nil }
+	deps.runCmd = func(_ string, _ []string, _, _ io.Writer, name string, args ...string) error {
+		if name == "go" && len(args) >= 5 && args[0] == "build" {
+			return os.WriteFile(args[4], []byte("rebuilt-bin"), 0o755)
+		}
+		return nil
+	}
+	testutil.AssertExitCode(t, runUpdateWith([]string{"--local"}, deps), 0)
+	if got := testutil.ReadFile(t, targetBin); got != "rebuilt-bin" {
+		t.Fatalf("rebuilt binary = %q, want rebuilt-bin", got)
+	}
+
+	winBinDir := t.TempDir()
+	winExe := testutil.WriteFile(t, filepath.Join(winBinDir, "reta.exe"), "win-old")
+	winTmp := testutil.WriteFile(t, filepath.Join(winBinDir, "reta.exe.new"), "win-new")
+	if err := installBuiltBinaryForOS("windows", winTmp, winExe); err != nil {
+		t.Fatalf("installBuiltBinaryForOS(windows) failed: %v", err)
+	}
+	if got := testutil.ReadFile(t, winExe); got != "win-new" {
+		t.Fatalf("winExe = %q, want win-new", got)
+	}
+	testutil.AssertFileNotExists(t, winExe+".old")
+
+	winDeps, winOut, _ := newReleaseTestDeps(t, retaRoot, winExe)
+	winDeps.goos = "windows"
+	winDeps.windowsBinDir = func() string { return winBinDir }
+	winDeps.cacheDir = func() (string, error) { return filepath.Join(t.TempDir(), "cache"), nil }
+	testutil.AssertExitCode(t, runUninstallWith([]string{"--keep"}, winDeps), 0)
+	testutil.AssertFileNotExists(t, winExe)
+	testutil.AssertContains(t, winOut.String(), "removed")
 }

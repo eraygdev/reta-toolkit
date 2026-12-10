@@ -276,4 +276,26 @@ func TestConfigHUDAndMonitorSettings(t *testing.T) {
 	err, atOut := testutil.CaptureStdoutErr(t, func() error { return Run([]string{"agents-template"}) })
 	testutil.AssertExitCode(t, err, 0)
 	testutil.AssertContains(t, atOut, "empty")
+
+	home := testutil.SetTempHome(t)
+	testutil.WriteFile(t, filepath.Join(home, ".config", "reta", "config"), "editor=vim\n")
+	if got := Editor(); got != DefaultEditor {
+		t.Fatalf("invalid persisted editor must fall back to %q, got %q", DefaultEditor, got)
+	}
+
+	extraErrCases := []struct {
+		name string
+		args []string
+		code int
+	}{
+		{"invalid_editor", []string{"editor", "vim"}, 2},
+		{"extra_arg", []string{"hints", "on", "extra"}, 2},
+		{"newline_in_value", []string{"agents-file", "AGENTS.md\nbad"}, 2},
+		{"control_char_in_value", []string{"agents-file", "AGENTS.md\x00bad"}, 2},
+	}
+	for _, tc := range extraErrCases {
+		t.Run(tc.name, func(t *testing.T) {
+			testutil.AssertExitCode(t, Run(tc.args), tc.code)
+		})
+	}
 }
