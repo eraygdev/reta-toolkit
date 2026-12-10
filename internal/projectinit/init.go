@@ -38,8 +38,6 @@ func printHelp() {
 	fmt.Println("  reta config agents-template <path>   Fill file from a local prompt file")
 }
 
-
-
 type updateOptions struct {
 	targetDir string
 	dryRun    bool
