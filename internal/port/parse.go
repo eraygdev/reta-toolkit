@@ -147,7 +147,7 @@ func parseSSListen(raw string, dkrMap map[string]string) []portEntry {
 			continue
 		}
 		p := addr[idx+1:]
-		if p == "" {
+		if _, err := strconv.Atoi(p); err != nil {
 			continue
 		}
 		proc := ""

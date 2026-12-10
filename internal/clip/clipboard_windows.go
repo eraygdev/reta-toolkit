@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"runtime"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -21,6 +22,7 @@ const (
 	dropFilesHeaderSize     = 20
 	dropFilesWideFlagOffset = 16
 	estimatedPathBytes      = 64
+	maxClipboardReadBytes   = 32 * 1024 * 1024
 )
 
 var (
@@ -35,6 +37,7 @@ var (
 	procGlobalLock   = kernel32DLL.NewProc("GlobalLock")
 	procGlobalUnlock = kernel32DLL.NewProc("GlobalUnlock")
 	procGlobalFree   = kernel32DLL.NewProc("GlobalFree")
+	procGlobalSize   = kernel32DLL.NewProc("GlobalSize")
 	procMoveMemory   = kernel32DLL.NewProc("RtlMoveMemory")
 )
 
@@ -81,8 +84,13 @@ func writeClipboardBytes(format uintptr, payload []byte) error {
 		return fmt.Errorf("GlobalLock failed: %w", lockErr)
 	}
 
-	// Avoid uintptr-to-unsafe.Pointer conversion.
-	_, _, _ = procMoveMemory.Call(memPtr, uintptr(unsafe.Pointer(&payload[0])), byteLen)
+	if err := procMoveMemory.Find(); err != nil {
+		_, _, _ = procGlobalUnlock.Call(hMem)
+		_, _, _ = procGlobalFree.Call(hMem)
+		return fmt.Errorf("RtlMoveMemory unavailable: %w", err)
+	}
+	// Resolve proc before pointer conversion.
+	_, _, _ = syscall.SyscallN(procMoveMemory.Addr(), memPtr, uintptr(unsafe.Pointer(&payload[0])), byteLen)
 	runtime.KeepAlive(payload)
 	_, _, _ = procGlobalUnlock.Call(hMem)
 
@@ -103,15 +111,33 @@ func readSystemClipboard() (string, error) {
 	if hMem == 0 {
 		return "", nil
 	}
+	sizeBytes, _, sizeErr := procGlobalSize.Call(hMem)
+	if sizeBytes == 0 {
+		return "", fmt.Errorf("GlobalSize failed: %w", sizeErr)
+	}
+	readBytes := sizeBytes
+	if readBytes > maxClipboardReadBytes {
+		readBytes = maxClipboardReadBytes
+	}
+	if readBytes < 2 {
+		return "", nil
+	}
 	ptr, _, lockErr := procGlobalLock.Call(hMem)
 	if ptr == 0 {
 		return "", fmt.Errorf("GlobalLock failed: %w", lockErr)
 	}
 	defer procGlobalUnlock.Call(hMem)
 
-	var u16 []uint16
-	for p := ptr; ; p += 2 {
-		val := *(*uint16)(unsafe.Pointer(p))
+	if err := procMoveMemory.Find(); err != nil {
+		return "", fmt.Errorf("RtlMoveMemory unavailable: %w", err)
+	}
+	buf := make([]byte, readBytes)
+	_, _, _ = syscall.SyscallN(procMoveMemory.Addr(), uintptr(unsafe.Pointer(&buf[0])), ptr, readBytes)
+	runtime.KeepAlive(buf)
+
+	u16 := make([]uint16, 0, len(buf)/2)
+	for i := 0; i+1 < len(buf); i += 2 {
+		val := binary.LittleEndian.Uint16(buf[i : i+2])
 		if val == 0 {
 			break
 		}

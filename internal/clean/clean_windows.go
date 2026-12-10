@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -53,9 +54,12 @@ func windowsDiskStats(path string) (usedGB, availGB float64, availKB, totalKB ui
 func windowsMemStats() (usedMB, availMB int64) {
 	k32 := windows.NewLazySystemDLL("kernel32.dll")
 	proc := k32.NewProc("GlobalMemoryStatusEx")
+	if err := proc.Find(); err != nil {
+		return 0, 0
+	}
 	var ms memoryStatusEx
 	ms.dwLength = uint32(unsafe.Sizeof(ms))
-	ret, _, _ := proc.Call(uintptr(unsafe.Pointer(&ms)))
+	ret, _, _ := syscall.SyscallN(proc.Addr(), uintptr(unsafe.Pointer(&ms)))
 	if ret == 0 {
 		return 0, 0
 	}

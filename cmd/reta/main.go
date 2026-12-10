@@ -215,13 +215,22 @@ func handleConfigHUDChange(val string) {
 	}
 }
 
-func hasHelpFlag(args []string) bool {
+func hasFlagBeforeDoubleDash(args []string, flags ...string) bool {
 	for _, arg := range args {
-		if arg == "--help" || arg == "-h" {
-			return true
+		if arg == "--" {
+			break
+		}
+		for _, f := range flags {
+			if arg == f {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func hasHelpFlag(args []string) bool {
+	return hasFlagBeforeDoubleDash(args, "--help", "-h")
 }
 
 func requireInternalEnv(msg string) {
@@ -360,10 +369,10 @@ func main() {
 	if cmd := findCommand(cmdName); cmd != nil {
 		err := cmd.Run(rest)
 		if err == nil && cmdName == "config" && !hasHelpFlag(rest) {
-			if len(rest) >= 2 && rest[0] == "hud" {
-				handleConfigHUDChange(rest[1])
-			} else if len(rest) == 1 && rest[0] == "--reset" {
+			if hasFlagBeforeDoubleDash(rest, "--reset") {
 				handleConfigHUDChange(config.SettingOff)
+			} else if len(rest) >= 2 && rest[0] == "hud" {
+				handleConfigHUDChange(rest[1])
 			}
 		}
 		handleExit(err)

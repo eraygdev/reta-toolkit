@@ -333,8 +333,16 @@ run_tests() {
         printf "  %s[3/3] Running tests...%s\n" "$C_CYAN" "$C_RESET"
     fi
 
-    local -a test_parts
-    read -r -a test_parts <<< "$TEST_CMD"
+    local -a test_parts=()
+    if command -v python3 >/dev/null 2>&1; then
+        while IFS= read -r line; do
+            [ -n "$line" ] && test_parts+=("$line")
+        done < <(python3 -c 'import shlex,sys
+for a in shlex.split(sys.argv[1]): print(a)' "$TEST_CMD" 2>/dev/null || true)
+    fi
+    if [ "${#test_parts[@]}" -eq 0 ]; then
+        read -r -a test_parts <<< "$TEST_CMD"
+    fi
     local test_bin="${test_parts[0]}"
     local arg1="${test_parts[1]:-}"
     local arg2="${test_parts[2]:-}"

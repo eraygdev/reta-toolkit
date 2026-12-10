@@ -225,9 +225,6 @@ func tryInstallScript(retaRoot, targetBin string, deps lifecycleDeps) (string, b
 	}
 	installSh := filepath.Join(retaRoot, "install.sh")
 	if _, statErr := os.Stat(installSh); statErr != nil {
-		installSh = "install.sh"
-	}
-	if _, statErr := os.Stat(installSh); statErr != nil {
 		return "", false
 	}
 
@@ -448,7 +445,7 @@ func fetchLatestRelease(deps lifecycleDeps) (githubRelease, error) {
 	if resp.StatusCode != http.StatusOK {
 		return rel, cli.Exit(1, "GitHub API returned status %d", resp.StatusCode)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxChecksumBytes)).Decode(&rel); err != nil {
 		return rel, cli.Wrap(1, err, "parsing release metadata")
 	}
 	return rel, nil
@@ -483,14 +480,17 @@ func resolveCurrentExePath(deps lifecycleDeps) (string, error) {
 }
 
 func updateFromReleaseWith(retaRoot string, deps lifecycleDeps) error {
-	curVer := strings.TrimPrefix(deps.currentVersion, "v")
+	curVer := strings.TrimPrefix(strings.TrimPrefix(deps.currentVersion, "v"), "V")
 	rel, err := fetchLatestRelease(deps)
 	if err != nil {
 		return err
 	}
 
-	latestVer := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
-	if latestVer == "" || retasign.CompareSemver(curVer, latestVer) >= 0 {
+	latestVer := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v"), "V")
+	if latestVer == "" {
+		return cli.Exit(1, "Release metadata is missing tag_name.")
+	}
+	if curVer != "" && curVer != "unknown" && retasign.CompareSemver(curVer, latestVer) >= 0 {
 		ui.StatusOK(deps.stdout, fmt.Sprintf("Already up to date (%s).", curVer))
 		if baseErr := deps.ensureBaseMK(retaRoot); baseErr != nil {
 			ui.StatusWarn(deps.stdout, fmt.Sprintf("failed to refresh base.mk: %v", baseErr))

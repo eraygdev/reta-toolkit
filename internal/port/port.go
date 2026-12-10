@@ -227,7 +227,7 @@ func cmdDocker() error {
 			{"hours", "h"}, {"hour", "h"},
 			{"days", "d"}, {"day", "d"},
 			{"seconds", "s"}, {"second", "s"},
-			{"About an", "~"}, {"an ", "1 "},
+			{"About an ", "~ "}, {"Up an ", "Up 1 "},
 		} {
 			status = strings.ReplaceAll(status, rep[0], rep[1])
 		}

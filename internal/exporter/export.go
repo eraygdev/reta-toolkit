@@ -3,6 +3,7 @@ package exporter
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -292,12 +293,20 @@ func parseSize(s string) (int64, error) {
 	last := s[len(s)-1]
 	if m, ok := mult[last]; ok {
 		v, err := strconv.ParseFloat(s[:len(s)-1], 64)
-		if err != nil {
-			return 0, err
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return 0, fmt.Errorf("invalid non-negative size %q", s)
 		}
-		return int64(v * m), nil
+		scaled := v * m
+		if math.IsInf(scaled, 0) || scaled > float64(math.MaxInt64) {
+			return 0, fmt.Errorf("size %q overflows max int64", s)
+		}
+		return int64(scaled), nil
 	}
-	return strconv.ParseInt(s, 10, 64)
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || v < 0 {
+		return 0, fmt.Errorf("invalid non-negative size %q", s)
+	}
+	return v, nil
 }
 
 func compileGlob(pattern string) (*regexp.Regexp, error) {
@@ -1323,7 +1332,7 @@ func Run(args []string) error {
 	}
 
 	warnMB, err := strconv.ParseFloat(warnMBStr, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(warnMB) || math.IsInf(warnMB, 0) || warnMB < 0 {
 		return cli.Exit(2, "invalid --warn-mb value: %s", warnMBStr)
 	}
 

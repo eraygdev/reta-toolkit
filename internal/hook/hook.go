@@ -17,12 +17,17 @@ CHECK_SECRETS="$HOME/.reta/lib/check-secrets"
 
 run_reta_check() {
     local bin="$1"
-    if RETA_INTERNAL=1 "$bin" check-secrets --staged >/dev/null 2>&1; then
+    local out
+    if out=$(RETA_INTERNAL=1 "$bin" check-secrets --staged 2>&1); then
         exit 0
     fi
-    echo "❌ [reta] Secret or sensitive file detected in commit!"
-    echo "       Run 'make check-secrets' to inspect details."
-    echo "       Use '# check-secrets: ignore' in-line to bypass false positives."
+    if printf '%s\n' "$out" | grep -q "not initialized with reta"; then
+        echo "❌ [reta] Project is not initialized with reta. Run 'reta init' first."
+    else
+        echo "❌ [reta] Secret or sensitive file detected in commit!"
+        echo "       Run 'make check-secrets' to inspect details."
+        echo "       Use '# check-secrets: ignore' in-line to bypass false positives."
+    fi
     exit 1
 }
 

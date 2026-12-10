@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/fsutil"
@@ -120,6 +121,10 @@ func Load() map[string]string {
 			if cleaned, valErr := validateAgentsFileName(v); valErr == nil {
 				cfg[k] = cleaned
 			}
+		case keyEditor:
+			if v == "" || isValidEditor(v) {
+				cfg[k] = strings.ToLower(strings.TrimSpace(v))
+			}
 		case keyHUD:
 			if v == SettingOn || v == SettingOff {
 				cfg[k] = v
@@ -199,6 +204,24 @@ func isValidHUDBrowser(val string) bool {
 	default:
 		return false
 	}
+}
+
+func isValidEditor(val string) bool {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "code", "code-insiders", "cursor", "zed", "zeditor":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasControlOrNewline(val string) bool {
+	for _, r := range val {
+		if r == '\r' || r == '\n' || unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
 }
 
 // HUDBrowser returns HUD browser choice.
@@ -323,6 +346,9 @@ func printSingleSetting(cfg map[string]string, key string) {
 }
 
 func validateSettingValue(key, rawVal string) (string, error) {
+	if hasControlOrNewline(rawVal) {
+		return "", cli.Exit(2, "invalid value for '%s' (control characters or newlines are not allowed).", key)
+	}
 	switch key {
 	case keyHints, keyLearn, keyHUD:
 		if rawVal != SettingOn && rawVal != SettingOff {
@@ -352,6 +378,15 @@ func validateSettingValue(key, rawVal string) (string, error) {
 			return "", cli.Exit(2, "invalid value '%s' for 'agents-file' (%v).", rawVal, err)
 		}
 		return cleaned, nil
+	case keyEditor:
+		normalized := strings.ToLower(strings.TrimSpace(rawVal))
+		if normalized == "" {
+			return "", nil
+		}
+		if !isValidEditor(normalized) {
+			return "", cli.Exit(2, "invalid value '%s' for 'editor' (code, code-insiders, cursor, zed, zeditor).", normalized)
+		}
+		return normalized, nil
 	case keyAgentsTemplate:
 		trimmed := strings.TrimSpace(rawVal)
 		if trimmed == "" {
@@ -468,6 +503,9 @@ func Run(args []string) error {
 	if len(pos) == 1 {
 		printSingleSetting(cfg, key)
 		return nil
+	}
+	if len(pos) > 2 {
+		return cli.Exit(2, "unexpected argument: %s", pos[2])
 	}
 
 	val, valErr := validateSettingValue(key, pos[1])

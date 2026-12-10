@@ -166,15 +166,26 @@ func checkGitignore(root string, isRepo bool) (bool, string) {
 	return false, ".env is not listed in .gitignore"
 }
 
+func isSensitiveKeyFile(p string) bool {
+	base := filepath.Base(p)
+	if fsutil.IsExportArtifactFile(base) || fsutil.IsEnvTemplateFile(base) {
+		return false
+	}
+	if sensitiveKeyFilenames[base] {
+		return true
+	}
+	return sensitiveExts[strings.ToLower(filepath.Ext(base))]
+}
+
 func isSensitivePath(p string) bool {
 	base := filepath.Base(p)
 	if fsutil.IsExportArtifactFile(base) || fsutil.IsEnvTemplateFile(base) {
 		return false
 	}
-	if sensitiveKeyFilenames[base] || fsutil.IsEnvSecretFile(base) {
+	if fsutil.IsEnvSecretFile(base) {
 		return true
 	}
-	return sensitiveExts[strings.ToLower(filepath.Ext(base))]
+	return isSensitiveKeyFile(p)
 }
 
 func scanText(relPosix, text string) []leakFinding {
@@ -297,6 +308,13 @@ func collectWorkingTreeLeaks(root string) scanOutcome {
 		out.warnings++
 	}
 	for _, p := range candidates {
+		if isSensitiveKeyFile(p) {
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				rel = p
+			}
+			out.sensitive = append(out.sensitive, filepath.ToSlash(rel))
+		}
 		findings, scanErr := scanFile(p, root)
 		if scanErr != nil {
 			ui.StatusWarn(os.Stdout, scanErr.Error())
@@ -401,6 +419,13 @@ func Run(args []string) error {
 		failures += printSensitiveResult(outcome.sensitive, false)
 	default:
 		outcome = collectWorkingTreeLeaks(root)
+		if len(outcome.sensitive) > 0 {
+			ui.StatusFail(os.Stdout, fmt.Sprintf("Sensitive key file(s) found (%d):", len(outcome.sensitive)))
+			for _, rel := range outcome.sensitive {
+				fmt.Printf("        - %s%s%s\n", palette.Cyan, rel, palette.Reset)
+			}
+			failures += len(outcome.sensitive)
+		}
 	}
 	warnings += outcome.warnings
 

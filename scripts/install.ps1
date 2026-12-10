@@ -32,6 +32,16 @@ try {
     if ($ActualHash -ne $ExpectedHash) {
         throw "Checksum mismatch for $Asset (expected $ExpectedHash, got $ActualHash)."
     }
+    if (Test-Path $BinPath) {
+        & $BinPath apply --watch-stop 2>$null | Out-Null
+        $OldBin = "$BinPath.old"
+        Remove-Item -Force $OldBin -ErrorAction SilentlyContinue
+        try {
+            Move-Item -Force -Path $BinPath -Destination $OldBin -ErrorAction Stop
+        } catch {
+            # Ignore rename failure; overwrite directly.
+        }
+    }
     Move-Item -Force -Path $TempBin -Destination $BinPath
 } finally {
     Remove-Item -Force $TempBin, $ChecksumPath -ErrorAction SilentlyContinue
