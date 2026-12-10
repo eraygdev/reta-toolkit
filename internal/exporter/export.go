@@ -141,23 +141,18 @@ var includeNames = map[string]bool{
 }
 
 var excludeNames = map[string]bool{
-	".env": true, ".env.local": true, ".env.production": true, ".env.prod": true,
-	".env.dev": true, ".env.test": true, ".env.staging": true, ".env.development": true,
 	"package-lock.json": true, "yarn.lock": true, "pnpm-lock.yaml": true, "bun.lockb": true,
 	"poetry.lock": true, "Pipfile.lock": true, "uv.lock": true, "Cargo.lock": true,
 	"composer.lock": true, "Gemfile.lock": true, "go.sum": true,
-	"project_export.md": true, "project_export.txt": true,
 }
 
 var hiddenDirs = map[string]bool{
-	".git": true, ".hg": true, ".svn": true, ".vscode": true, ".idea": true, ".fleet": true, ".nova": true,
-	"__pycache__": true, "venv": true, ".venv": true, "env": true, ".env": true,
-	".pytest_cache": true, ".mypy_cache": true, ".ruff_cache": true, ".tox": true, ".nox": true,
-	".eggs": true, ".coverage": true, "build": true, "dist": true, "htmlcov": true, "coverage": true,
-	".nyc_output": true, "node_modules": true, ".next": true, ".nuxt": true, ".svelte-kit": true,
-	".astro": true, "out": true, ".turbo": true, ".parcel-cache": true, ".vercel": true, ".netlify": true,
-	".cache": true, "playwright-report": true, "target": true, "vendor": true, ".gradle": true,
-	"gradle": true, ".m2": true, "Pods": true, "xbuild": true,
+	".vscode": true, ".idea": true, ".fleet": true, ".nova": true, ".env": true,
+	".tox": true, ".nox": true, ".eggs": true, ".coverage": true, "htmlcov": true, "coverage": true,
+	".nyc_output": true, ".svelte-kit": true, ".astro": true, "out": true, ".turbo": true,
+	".parcel-cache": true, ".vercel": true, ".netlify": true, ".cache": true,
+	"playwright-report": true, "vendor": true, ".gradle": true, "gradle": true, ".m2": true,
+	"Pods": true, "xbuild": true,
 }
 
 var summaryDirs = map[string]bool{
@@ -253,10 +248,10 @@ func printHelp() {
 
 func humanSize(n float64) string {
 	for _, unit := range []string{"B", "KB", "MB", "GB"} {
-		if n < bytesPerKiB {
+		if n < fsutil.BytesPerKB {
 			return fmt.Sprintf("%.1f %s", n, unit)
 		}
-		n /= bytesPerKiB
+		n /= fsutil.BytesPerKB
 	}
 	return fmt.Sprintf("%.1f TB", n)
 }
@@ -289,9 +284,9 @@ func parseSize(s string) (int64, error) {
 		return 0, nil
 	}
 	mult := map[byte]float64{
-		'K': bytesPerKiB,
-		'M': bytesPerKiB * bytesPerKiB,
-		'G': bytesPerKiB * bytesPerKiB * bytesPerKiB,
+		'K': fsutil.BytesPerKB,
+		'M': fsutil.BytesPerMB,
+		'G': fsutil.BytesPerGB,
 		'B': 1,
 	}
 	last := s[len(s)-1]
@@ -523,24 +518,18 @@ func isCodeExcluded(relPosix string, isDir bool) bool {
 	return fsutil.IsTestFilename(base)
 }
 
-func samePath(a, b string) bool {
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		return strings.EqualFold(a, b)
-	}
-	return a == b
-}
-
 func isExportsDirName(name string) bool {
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		return strings.EqualFold(name, "exports")
-	}
-	return name == "exports"
+	return paths.EqualFoldOS(name, "exports")
 }
 
 func isExcludedFile(path string) bool {
 	name := filepath.Base(path)
 	ext := strings.ToLower(filepath.Ext(name))
-	return excludeNames[name] || excludeExt[ext] || fsutil.IsOSJunkFile(name)
+	return fsutil.IsEnvSecretFile(name) ||
+		fsutil.IsExportArtifactFile(name) ||
+		fsutil.IsOSJunkFile(name) ||
+		excludeNames[name] ||
+		excludeExt[ext]
 }
 
 func shouldIncludeFile(path string) bool {
@@ -552,14 +541,11 @@ func shouldIncludeFile(path string) bool {
 	ext := filepath.Ext(name)
 	extLower := strings.ToLower(ext)
 
-	if excludeNames[name] || excludeExt[extLower] || fsutil.IsOSJunkFile(name) {
+	if isExcludedFile(path) {
 		return false
 	}
 	if fsutil.IsEnvTemplateFile(name) || includeNames[name] {
 		return true
-	}
-	if fsutil.IsEnvSecretFile(name) {
-		return false
 	}
 	if includeExt[ext] || includeExt[extLower] {
 		return true
@@ -638,10 +624,9 @@ func hasIncludeSubpath(relPosix string, patterns []string) bool {
 }
 
 func isForceIncludedFileAllowed(name string) bool {
-	if fsutil.IsEnvSecretFile(name) || fsutil.IsOSJunkFile(name) {
-		return false
-	}
-	return name != "project_export.md" && name != "project_export.txt"
+	return !fsutil.IsEnvSecretFile(name) &&
+		!fsutil.IsOSJunkFile(name) &&
+		!fsutil.IsExportArtifactFile(name)
 }
 
 func matchesForceIncludeFile(relPosix string, rules []compiledIgnorePattern) bool {
@@ -727,7 +712,7 @@ func scanProject(cfg scanConfig) ([]string, []sizedPath, []sizedPath) {
 							summaries = append(summaries, sizedPath{Path: full, Size: dirTotalSize(full)})
 							continue
 						}
-						if hiddenDirs[name] || strings.HasPrefix(name, ".") {
+						if fsutil.IsIgnoredVCSOrBuildDir(name) || hiddenDirs[name] || strings.HasPrefix(name, ".") {
 							continue
 						}
 					}
@@ -736,7 +721,7 @@ func scanProject(cfg scanConfig) ([]string, []sizedPath, []sizedPath) {
 				continue
 			}
 
-			if !entry.Type().IsRegular() || (samePath(name, skipBase) && samePath(paths.ResolveAbs(full), cfg.skipAbs)) {
+			if !entry.Type().IsRegular() || (paths.EqualFoldOS(name, skipBase) && paths.EqualFoldOS(paths.ResolveAbs(full), cfg.skipAbs)) {
 				continue
 			}
 			isMandatoryAgentDoc := name == "AGENTS.md" || name == "CLAUDE.md"
@@ -803,13 +788,7 @@ func isDangerousPath(p string) bool {
 	clean := filepath.Clean(p)
 	resolved := paths.ResolveAbs(p)
 	if home, err := paths.HomeDir(); err == nil {
-		homeClean := filepath.Clean(home)
-		homeResolved := paths.ResolveAbs(home)
-		if runtime.GOOS == "windows" {
-			if strings.EqualFold(clean, homeClean) || strings.EqualFold(resolved, homeResolved) {
-				return true
-			}
-		} else if clean == homeClean || resolved == homeResolved {
+		if paths.EqualPath(clean, home) || paths.EqualPath(resolved, paths.ResolveAbs(home)) {
 			return true
 		}
 	}
@@ -868,7 +847,7 @@ func cleanExportsDir(root, targetDir string) error {
 	if isExportsDirName(filepath.Base(rootResolved)) {
 		return cli.Exit(1, "Refusing to bulk-delete: project root directory '%s' is named 'exports'.", rootResolved)
 	}
-	if samePath(targetResolved, rootResolved) {
+	if paths.EqualFoldOS(targetResolved, rootResolved) {
 		return cli.Exit(1, "Refusing to bulk-delete project root directory. Use 'make clean-export' to remove only project_export.md.")
 	}
 	if !isExportsDirName(filepath.Base(targetResolved)) {
@@ -1413,7 +1392,7 @@ func Run(args []string) error {
 		return strings.ToLower(skipped[i].Path) < strings.ToLower(skipped[j].Path)
 	})
 
-	if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(output), fsutil.DefaultDirPerm); err != nil {
 		return cli.Wrap(1, err, "creating output dir")
 	}
 
@@ -1424,11 +1403,11 @@ func Run(args []string) error {
 		skipped:    skipped,
 		summaries:  summaries,
 	})
-	if err := os.WriteFile(output, rendered, 0o644); err != nil {
+	if err := os.WriteFile(output, rendered, fsutil.DefaultFilePerm); err != nil {
 		return cli.Wrap(1, err, "writing %s", output)
 	}
 
-	sizeMB := float64(totalBytes) / (bytesPerKiB * bytesPerKiB)
+	sizeMB := float64(totalBytes) / fsutil.BytesPerMB
 	est := estimateTokens(string(rendered))
 	fmt.Println("\nDone.")
 	fmt.Printf("Files:  %d included, %d skipped, %d dirs summarized, Total: %s\n",

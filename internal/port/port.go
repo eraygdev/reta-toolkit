@@ -168,7 +168,7 @@ func parsePositivePID(raw string) (int, bool) {
 func validatePort(port string) error {
 	p, err := strconv.Atoi(port)
 	if err != nil || p < minValidPort || p > maxValidPort {
-		return fmt.Errorf("Invalid port: %s (must be %d-%d)", port, minValidPort, maxValidPort)
+		return fmt.Errorf("invalid port '%s' (must be %d-%d)", port, minValidPort, maxValidPort)
 	}
 	return nil
 }
@@ -263,7 +263,7 @@ func cmdList(args []string) error {
 	if len(args) > 0 {
 		filter = args[0]
 		if err := validatePort(filter); err != nil {
-			return cli.Wrap(1, err, "")
+			return cli.Exit(1, "%s", err.Error())
 		}
 	}
 	entries, err := collectPorts()
@@ -297,7 +297,7 @@ func cmdList(args []string) error {
 
 func cmdKillByPort(port string) error {
 	if err := validatePort(port); err != nil {
-		return cli.Wrap(1, err, "")
+		return cli.Exit(1, "%s", err.Error())
 	}
 	dkrMap := dockerPortMap()
 	if container, ok := dkrMap[port]; ok {
@@ -538,8 +538,7 @@ func Run(args []string) error {
 		printHelp()
 		return nil
 	default:
-		ui.StatusErr(os.Stderr, fmt.Sprintf("Unknown subcommand: %s", sub))
-		fmt.Println("Run: reta port help")
+		ui.PrintCommandError(os.Stderr, fmt.Sprintf("unknown subcommand '%s'", sub), "Run: reta port help")
 		return cli.Exit(1, "")
 	}
 }

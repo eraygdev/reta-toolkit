@@ -42,10 +42,6 @@ func hashPassword(password string) (string, error) {
 	return string(h), nil
 }
 
-func isStdinTTY() bool {
-	return term.IsTerminal(int(os.Stdin.Fd()))
-}
-
 func readPasswordPrompt(prompt string) (string, error) {
 	fmt.Print(prompt)
 	pwBytes, err := term.ReadPassword(int(os.Stdin.Fd()))

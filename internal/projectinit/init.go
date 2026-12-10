@@ -19,7 +19,6 @@ import (
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/search"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
-	"golang.org/x/term"
 )
 
 func printHelp() {
@@ -39,14 +38,7 @@ func printHelp() {
 	fmt.Println("  reta config agents-template <path>   Fill file from a local prompt file")
 }
 
-func isInteractive() bool {
-	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
-}
 
-func fileExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
-}
 
 type updateOptions struct {
 	targetDir string
@@ -61,17 +53,14 @@ type initCounts struct {
 }
 
 func updateProjectMakefile(opts updateOptions) (wasUpdated bool, hasBackup bool, err error) {
-	c := ui.Colors()
 	mkPath := filepath.Join(opts.targetDir, "Makefile")
-	if !fileExists(mkPath) {
+	if !fsutil.FileExists(mkPath) {
 		fresh := adopt.LoadTemplateHeader(false, false)
 		if opts.dryRun {
-			fmt.Printf("%s--- dry run: Makefile (create) ---%s\n", c.Dim, c.Reset)
-			fmt.Print(fresh)
-			fmt.Printf("%s--- end ---%s\n", c.Dim, c.Reset)
+			ui.PrintDryRun(os.Stdout, "Makefile (create)", fresh)
 			return true, false, nil
 		}
-		if wErr := os.WriteFile(mkPath, []byte(fresh), 0o644); wErr != nil {
+		if wErr := os.WriteFile(mkPath, []byte(fresh), fsutil.DefaultFilePerm); wErr != nil {
 			return false, false, fmt.Errorf("writing %s: %w", mkPath, wErr)
 		}
 		ui.StatusOK(os.Stdout, "Makefile (created)")
@@ -103,20 +92,18 @@ func updateProjectMakefile(opts updateOptions) (wasUpdated bool, hasBackup bool,
 	}
 
 	if opts.dryRun {
-		fmt.Printf("%s--- dry run: Makefile ---%s\n", c.Dim, c.Reset)
-		fmt.Print(updated)
-		fmt.Printf("%s--- end ---%s\n", c.Dim, c.Reset)
+		ui.PrintDryRun(os.Stdout, "Makefile", updated)
 		return true, false, nil
 	}
 
 	if !opts.noBackup {
 		backupPath := mkPath + ".bak"
-		if bErr := os.WriteFile(backupPath, raw, 0o644); bErr != nil {
+		if bErr := os.WriteFile(backupPath, raw, fsutil.DefaultFilePerm); bErr != nil {
 			return false, false, fmt.Errorf("writing backup %s: %w", backupPath, bErr)
 		}
 		hasBackup = true
 	}
-	if wErr := os.WriteFile(mkPath, []byte(updated), 0o644); wErr != nil {
+	if wErr := os.WriteFile(mkPath, []byte(updated), fsutil.DefaultFilePerm); wErr != nil {
 		return false, false, fmt.Errorf("writing %s: %w", mkPath, wErr)
 	}
 	if hasBackup {
@@ -178,7 +165,7 @@ func updateAgentsFile(opts updateOptions) (bool, error) {
 
 	ui.StatusWarn(os.Stdout, fmt.Sprintf("%s differs from template (%s)", agentsFile, tplPath))
 	confirmed := ui.ConfirmYes(os.Stdout, fmt.Sprintf("  Update %s from template? [y/N] ", agentsFile))
-	if !isInteractive() {
+	if !ui.IsInteractiveTTY() {
 		fmt.Println("")
 	}
 	if !confirmed {
@@ -186,7 +173,7 @@ func updateAgentsFile(opts updateOptions) (bool, error) {
 		return false, nil
 	}
 
-	if err := os.WriteFile(agentsDst, tplData, 0o644); err != nil {
+	if err := os.WriteFile(agentsDst, tplData, fsutil.DefaultFilePerm); err != nil {
 		return false, fmt.Errorf("writing %s: %w", agentsDst, err)
 	}
 	ui.StatusOK(os.Stdout, fmt.Sprintf("updated %s", agentsFile))
@@ -194,20 +181,17 @@ func updateAgentsFile(opts updateOptions) (bool, error) {
 }
 
 func updateExportIgnore(opts updateOptions) (bool, error) {
-	c := ui.Colors()
 	dst := filepath.Join(opts.targetDir, ".exportignore")
-	if !fileExists(dst) {
+	if !fsutil.FileExists(dst) {
 		tplBytes, err := fs.ReadFile(reta.TemplatesFS, "templates/.exportignore")
 		if err != nil {
 			return false, fmt.Errorf("reading template .exportignore: %w", err)
 		}
 		if opts.dryRun {
-			fmt.Printf("%s--- dry run: .exportignore (create) ---%s\n", c.Dim, c.Reset)
-			fmt.Print(string(tplBytes))
-			fmt.Printf("%s--- end ---%s\n", c.Dim, c.Reset)
+			ui.PrintDryRun(os.Stdout, ".exportignore (create)", string(tplBytes))
 			return true, nil
 		}
-		if err := os.WriteFile(dst, tplBytes, 0o644); err != nil {
+		if err := os.WriteFile(dst, tplBytes, fsutil.DefaultFilePerm); err != nil {
 			return false, fmt.Errorf("writing %s: %w", dst, err)
 		}
 		ui.StatusOK(os.Stdout, ".exportignore (created)")
@@ -224,12 +208,10 @@ func updateExportIgnore(opts updateOptions) (bool, error) {
 		return false, nil
 	}
 	if opts.dryRun {
-		fmt.Printf("%s--- dry run: .exportignore ---%s\n", c.Dim, c.Reset)
-		fmt.Print(updated)
-		fmt.Printf("%s--- end ---%s\n", c.Dim, c.Reset)
+		ui.PrintDryRun(os.Stdout, ".exportignore", updated)
 		return true, nil
 	}
-	if err := os.WriteFile(dst, []byte(updated), 0o644); err != nil {
+	if err := os.WriteFile(dst, []byte(updated), fsutil.DefaultFilePerm); err != nil {
 		return false, fmt.Errorf("writing %s: %w", dst, err)
 	}
 	ui.StatusOK(os.Stdout, "updated .exportignore")
@@ -368,7 +350,7 @@ func initTemplateEntries(targetDir string, shouldConvert, isTTY bool) (initCount
 
 		if name == "Makefile" {
 			content := adopt.LoadTemplateHeader(false, false)
-			if err := os.WriteFile(dst, []byte(content), 0o644); err != nil {
+			if err := os.WriteFile(dst, []byte(content), fsutil.DefaultFilePerm); err != nil {
 				return counts, cli.Wrap(1, err, "writing %s", dst)
 			}
 			ui.StatusOK(os.Stdout, fmt.Sprintf("%s (dynamic)", name))
@@ -380,7 +362,7 @@ func initTemplateEntries(targetDir string, shouldConvert, isTTY bool) (initCount
 		if err != nil {
 			return counts, cli.Wrap(1, err, "reading template %s", name)
 		}
-		if err := os.WriteFile(dst, tplBytes, 0o644); err != nil {
+		if err := os.WriteFile(dst, tplBytes, fsutil.DefaultFilePerm); err != nil {
 			return counts, cli.Wrap(1, err, "writing %s", dst)
 		}
 		ui.StatusOK(os.Stdout, name)
@@ -396,12 +378,12 @@ func initAgentsEntry(targetDir string, counts *initCounts) error {
 		return nil
 	}
 	agentsDst := filepath.Join(targetDir, filepath.FromSlash(agentsFile))
-	if fileExists(agentsDst) {
+	if fsutil.FileExists(agentsDst) {
 		ui.StatusSkip(os.Stdout, fmt.Sprintf("%s (exists)", agentsFile))
 		counts.skipped++
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(agentsDst), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(agentsDst), fsutil.DefaultDirPerm); err != nil {
 		return cli.Wrap(1, err, "creating directory for %s", agentsDst)
 	}
 	var content []byte
@@ -416,7 +398,7 @@ func initAgentsEntry(targetDir string, counts *initCounts) error {
 			note = ""
 		}
 	}
-	if err := os.WriteFile(agentsDst, content, 0o644); err != nil {
+	if err := os.WriteFile(agentsDst, content, fsutil.DefaultFilePerm); err != nil {
 		return cli.Wrap(1, err, "writing %s", agentsDst)
 	}
 	if note != "" {
@@ -428,7 +410,7 @@ func initAgentsEntry(targetDir string, counts *initCounts) error {
 
 func initSignatureEntry(targetDir string, counts *initCounts) error {
 	signPath := filepath.Join(targetDir, retasign.SignFilename)
-	if fileExists(signPath) {
+	if fsutil.FileExists(signPath) {
 		ui.StatusSkip(os.Stdout, fmt.Sprintf("%s (exists)", retasign.SignFilename))
 		counts.skipped++
 		return nil
@@ -443,23 +425,23 @@ func initSignatureEntry(targetDir string, counts *initCounts) error {
 
 func printInitNextSteps(targetDir string, converted int) {
 	var next []string
-	if fileExists(filepath.Join(targetDir, ".env.example")) && !fileExists(filepath.Join(targetDir, ".env")) {
+	if fsutil.FileExists(filepath.Join(targetDir, ".env.example")) && !fsutil.FileExists(filepath.Join(targetDir, ".env")) {
 		next = append(next, "reta init-env      Generate .env from .env.example")
 	}
 	if agentsFile := config.AgentsFile(); agentsFile != "" && config.AgentsTemplate() == "" {
 		next = append(next, fmt.Sprintf("reta config agents-template <file>  Auto-fill %s on init", agentsFile))
 	}
-	if !fileExists(filepath.Join(targetDir, ".git")) {
+	if !fsutil.FileExists(filepath.Join(targetDir, ".git")) {
 		next = append(next, "git init           Initialize a git repository")
 	}
 	mkPath := filepath.Join(targetDir, "Makefile")
-	if fileExists(mkPath) {
+	if fsutil.FileExists(mkPath) {
 		if converted > 0 {
 			next = append(next, "make help                Verify converted targets and headings")
 			if data, err := os.ReadFile(mkPath); err == nil && strings.Contains(string(data), "EDIT_HERE") {
 				next = append(next, "grep EDIT_HERE Makefile  Review marked items")
 			}
-			if fileExists(filepath.Join(targetDir, "Makefile.bak")) {
+			if fsutil.FileExists(filepath.Join(targetDir, "Makefile.bak")) {
 				next = append(next, "rm Makefile.bak          Remove backup once verified")
 			}
 		} else {
@@ -530,7 +512,7 @@ func Run(args []string) error {
 	fmt.Printf("Target: %s\n", targetDir)
 	fmt.Println("")
 
-	counts, err := initTemplateEntries(targetDir, shouldConvert, isInteractive())
+	counts, err := initTemplateEntries(targetDir, shouldConvert, ui.IsInteractiveTTY())
 	if err != nil {
 		return err
 	}

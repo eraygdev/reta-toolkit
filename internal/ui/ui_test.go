@@ -172,4 +172,29 @@ func TestStatusPrintersAndPrintError(t *testing.T) {
 			}
 		})
 	}
+
+	var cmdErrBuf bytes.Buffer
+	PrintCommandError(&cmdErrBuf, "unknown command 'foo'", "Try: reta help")
+	if got := cmdErrBuf.String(); got != "Error: unknown command 'foo'\nTry: reta help\n" {
+		t.Fatalf("PrintCommandError() = %q", got)
+	}
+
+	var dryBuf bytes.Buffer
+	PrintDryRun(&dryBuf, "Makefile", "all:\n\techo ok")
+	if got := dryBuf.String(); got != "--- dry run: Makefile ---\nall:\n\techo ok\n--- end ---\n" {
+		t.Fatalf("PrintDryRun() = %q", got)
+	}
+
+	testutil.SetTempHome(t)
+	t.Setenv("RETA_HINTS", "on")
+	var stepsBuf bytes.Buffer
+	NextStepsTo(&stepsBuf, []string{"reta init"})
+	testutil.AssertContains(t, stepsBuf.String(), "Next steps:")
+	testutil.AssertContains(t, stepsBuf.String(), "reta init")
+
+	testutil.FeedStdinEOF(t)
+	confirmed, eof := ConfirmYesEOF(io.Discard, "")
+	if confirmed || !eof {
+		t.Fatalf("ConfirmYesEOF(EOF) = (%v, %v), want (false, true)", confirmed, eof)
+	}
 }

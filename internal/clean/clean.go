@@ -14,9 +14,6 @@ import (
 )
 
 const (
-	bytesPerKB        = 1024
-	bytesPerMB        = 1024 * 1024
-	bytesPerGB        = 1024 * 1024 * 1024
 	kbPerMB           = 1024
 	percentMultiplier = 100
 )

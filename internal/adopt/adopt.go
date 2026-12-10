@@ -38,7 +38,6 @@ const (
 	headingStartPrefix    = "# === "
 	headingEndSuffix      = " ==="
 	backupExt             = ".bak"
-	defaultFilePerm       = 0o644
 )
 
 // AdoptResult summarizes file conversion outcome.
@@ -1020,12 +1019,12 @@ func AdoptFile(targetPath string, opts Options) (AdoptResult, error) {
 
 	backupPath := targetPath + backupExt
 	if !opts.NoBackup {
-		if bErr := os.WriteFile(backupPath, rawBytes, defaultFilePerm); bErr != nil {
+		if bErr := os.WriteFile(backupPath, rawBytes, fsutil.DefaultFilePerm); bErr != nil {
 			return AdoptResult{}, fmt.Errorf("writing backup %s: %w", backupPath, bErr)
 		}
 		result.HasBackup = true
 	}
-	if wErr := os.WriteFile(targetPath, []byte(converted), defaultFilePerm); wErr != nil {
+	if wErr := os.WriteFile(targetPath, []byte(converted), fsutil.DefaultFilePerm); wErr != nil {
 		return AdoptResult{}, fmt.Errorf("writing %s: %w", targetPath, wErr)
 	}
 
@@ -1050,9 +1049,7 @@ func printAdoptResult(result AdoptResult, opts Options) {
 	}
 
 	if opts.DryRun {
-		fmt.Printf("%s--- dry run: %s ---%s\n", palette.Dim, result.TargetPath, palette.Reset)
-		fmt.Print(result.Preview)
-		fmt.Printf("%s--- end ---%s\n", palette.Dim, palette.Reset)
+		ui.PrintDryRun(os.Stdout, result.TargetPath, result.Preview)
 	} else if !opts.SummaryOnly {
 		ui.StatusOK(os.Stdout, fmt.Sprintf("converted %s", name))
 		if result.HasBackup {

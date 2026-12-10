@@ -325,8 +325,7 @@ func main() {
 		if cmd := findCommand(rest[0]); cmd != nil {
 			handleExit(cmd.Run([]string{"--help"}))
 		}
-		fmt.Printf("reta: unknown command '%s'\n", rest[0])
-		fmt.Println("Try: reta help")
+		ui.PrintCommandError(os.Stderr, fmt.Sprintf("unknown command '%s'", rest[0]), "Try: reta help")
 		os.Exit(1)
 	}
 
@@ -370,7 +369,6 @@ func main() {
 		handleExit(err)
 	}
 
-	fmt.Printf("reta: unknown command '%s'\n", cmdName)
-	fmt.Println("Try: reta help")
+	ui.PrintCommandError(os.Stderr, fmt.Sprintf("unknown command '%s'", cmdName), "Try: reta help")
 	os.Exit(1)
 }

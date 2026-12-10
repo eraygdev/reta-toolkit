@@ -12,6 +12,7 @@ import (
 	"github.com/eraygdev/reta-toolkit/internal/adopt"
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/clip"
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
@@ -44,36 +45,23 @@ func printHelp() {
 }
 
 func isOnPath(dir string) bool {
-	pathEnv := os.Getenv("PATH")
-	cleanDir := filepath.Clean(dir)
-	for _, entry := range filepath.SplitList(pathEnv) {
-		cleaned := filepath.Clean(entry)
-		if runtime.GOOS == "windows" {
-			if strings.EqualFold(cleaned, cleanDir) {
-				return true
-			}
-		} else if cleaned == cleanDir {
+	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
+		if paths.EqualPath(entry, dir) {
 			return true
 		}
 	}
 	return false
 }
 
-const (
-	defaultDirPerm  = 0o755
-	defaultFilePerm = 0o644
-	defaultExecPerm = 0o755
-)
-
 // EnsureBaseMK writes embedded assets.
 func EnsureBaseMK(retaRoot string) error {
 	gitDir := filepath.Join(retaRoot, ".git")
-	if _, err := os.Stat(gitDir); err == nil {
+	if fsutil.FileExists(gitDir) {
 		// Keep git working copy intact.
 		return nil
 	}
 	libDir := filepath.Join(retaRoot, "lib")
-	if err := os.MkdirAll(libDir, defaultDirPerm); err != nil {
+	if err := os.MkdirAll(libDir, fsutil.DefaultDirPerm); err != nil {
 		return fmt.Errorf("creating %s: %w", libDir, err)
 	}
 	assets := []struct {
@@ -81,9 +69,9 @@ func EnsureBaseMK(retaRoot string) error {
 		content string
 		perm    os.FileMode
 	}{
-		{"base.mk", reta.BaseMK, defaultFilePerm},
-		{"test.sh", reta.TestSH, defaultExecPerm},
-		{"check.sh", reta.CheckSH, defaultExecPerm},
+		{"base.mk", reta.BaseMK, fsutil.DefaultFilePerm},
+		{"test.sh", reta.TestSH, fsutil.DefaultExecPerm},
+		{"check.sh", reta.CheckSH, fsutil.DefaultExecPerm},
 	}
 	for _, asset := range assets {
 		dst := filepath.Join(libDir, asset.name)

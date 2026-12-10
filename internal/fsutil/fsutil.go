@@ -10,10 +10,22 @@ import (
 
 const (
 	// UTF8BOM marks UTF-8 byte order.
-	UTF8BOM          = "\xef\xbb\xbf"
+	UTF8BOM = "\xef\xbb\xbf"
+	// DefaultDirPerm sets standard directory permissions.
+	DefaultDirPerm os.FileMode = 0o755
+	// DefaultFilePerm sets standard file permissions.
+	DefaultFilePerm os.FileMode = 0o644
+	// DefaultExecPerm sets executable file permissions.
+	DefaultExecPerm os.FileMode = 0o755
+	// PrivateFilePerm restricts file to owner.
+	PrivateFilePerm os.FileMode = 0o600
+	// BytesPerKB represents one kilobyte.
+	BytesPerKB = 1024
+	// BytesPerMB represents one megabyte.
+	BytesPerMB = 1024 * 1024
+	// BytesPerGB represents one gigabyte.
+	BytesPerGB       = 1024 * 1024 * 1024
 	binaryProbeLimit = 4096
-	defaultDirPerm   = 0o755
-	privateFilePerm  = 0o600
 )
 
 var gitignoreEnvRules = map[string]bool{
@@ -38,9 +50,61 @@ var envTemplateFiles = map[string]bool{
 	".env.template": true,
 }
 
+var exportArtifactFiles = map[string]bool{
+	"project_export.md":  true,
+	"project_export.txt": true,
+}
+
+var ignoredVCSAndBuildDirs = map[string]bool{
+	".git":          true,
+	".hg":           true,
+	".svn":          true,
+	"__pycache__":   true,
+	"venv":          true,
+	".venv":         true,
+	"env":           true,
+	"node_modules":  true,
+	"dist":          true,
+	"build":         true,
+	"target":        true,
+	".next":         true,
+	".nuxt":         true,
+	".pytest_cache": true,
+	".mypy_cache":   true,
+	".ruff_cache":   true,
+}
+
 // IsEnvTemplateFile detects .env template files.
 func IsEnvTemplateFile(name string) bool {
 	return envTemplateFiles[name]
+}
+
+// IsExportArtifactFile detects generated export files.
+func IsExportArtifactFile(name string) bool {
+	return exportArtifactFiles[name]
+}
+
+// IsIgnoredVCSOrBuildDir detects VCS and build dirs.
+func IsIgnoredVCSOrBuildDir(name string) bool {
+	return ignoredVCSAndBuildDirs[name]
+}
+
+// FileExists reports path existence.
+func FileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// IsRegularFile reports regular file status.
+func IsRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// IsDir reports directory status.
+func IsDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 // IsEnvSecretFile detects secret .env files.
@@ -146,7 +210,7 @@ func ParseKeyValueFile(path string) (map[string]string, error) {
 // WriteFileWithDir creates parent and writes.
 func WriteFileWithDir(path string, content []byte, perm os.FileMode) error {
 	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, defaultDirPerm); err != nil {
+		if err := os.MkdirAll(dir, DefaultDirPerm); err != nil {
 			return fmt.Errorf("creating directory for %s: %w", path, err)
 		}
 	}
@@ -158,10 +222,10 @@ func WriteFileWithDir(path string, content []byte, perm os.FileMode) error {
 
 // WritePrivateFile writes owner-only file.
 func WritePrivateFile(path string, content []byte) error {
-	if err := WriteFileWithDir(path, content, privateFilePerm); err != nil {
+	if err := WriteFileWithDir(path, content, PrivateFilePerm); err != nil {
 		return err
 	}
-	if err := os.Chmod(path, privateFilePerm); err != nil {
+	if err := os.Chmod(path, PrivateFilePerm); err != nil {
 		return fmt.Errorf("setting permissions on %s: %w", path, err)
 	}
 	return nil

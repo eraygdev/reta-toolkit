@@ -50,10 +50,7 @@ func registryFile() string {
 	return p
 }
 
-const (
-	defaultProjectColWidth = 20
-	defaultFilePerm        = 0o644
-)
+const defaultProjectColWidth = 20
 
 func slicesEqual(first, second []string) bool {
 	if len(first) != len(second) {
@@ -126,20 +123,18 @@ func saveProjects(projectPaths []string) error {
 	if len(unique) > 0 {
 		content += "\n"
 	}
-	return fsutil.WriteFileWithDir(rf, []byte(content), 0o644)
+	return fsutil.WriteFileWithDir(rf, []byte(content), fsutil.DefaultFilePerm)
 }
 
 func promptAddSignature(dir string) (sigID string, isEOF bool, err error) {
 	c := ui.Colors()
 	ui.StatusWarn(os.Stderr, fmt.Sprintf("%s missing .retasign", dir))
-	fmt.Fprint(os.Stderr, "[y/N] Add signature? (No removes from cache) ")
-	ans, readErr := ui.ReadLine()
-	if readErr != nil && ans == "" {
+	confirmed, eof := ui.ConfirmYesEOF(os.Stderr, "[y/N] Add signature? (No removes from cache) ")
+	if eof {
 		fmt.Fprintln(os.Stderr, "")
 		return "", true, nil
 	}
-	ans = strings.ToLower(strings.TrimSpace(ans))
-	if ans == "y" || ans == "yes" {
+	if confirmed {
 		newSig, wErr := retasign.WriteSignature(dir)
 		if wErr != nil {
 			return "", false, wErr
@@ -350,7 +345,7 @@ func removeFromCache(target string) error {
 	if len(kept) > 0 {
 		content += "\n"
 	}
-	if err := os.WriteFile(rf, []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(rf, []byte(content), fsutil.DefaultFilePerm); err != nil {
 		return fmt.Errorf("writing %s: %w", rf, err)
 	}
 	return nil
@@ -380,7 +375,7 @@ func ensureInCache(target string) error {
 	}
 	lines = append(lines, resolved)
 	sort.Strings(lines)
-	return fsutil.WriteFileWithDir(rf, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	return fsutil.WriteFileWithDir(rf, []byte(strings.Join(lines, "\n")+"\n"), fsutil.DefaultFilePerm)
 }
 
 func clearJump() error {
@@ -432,7 +427,7 @@ func writeJump(target string) error {
 	if jf == "" {
 		return cli.Exit(1, "resolving jump file path")
 	}
-	if err := fsutil.WriteFileWithDir(jf, []byte(resolved), defaultFilePerm); err != nil {
+	if err := fsutil.WriteFileWithDir(jf, []byte(resolved), fsutil.DefaultFilePerm); err != nil {
 		return cli.Wrap(1, err, "writing jump file %s", jf)
 	}
 	fmt.Printf("Jumping to %s\n", resolved)
@@ -619,6 +614,5 @@ func Run(args []string) error {
 		}
 	}
 
-	fmt.Fprintln(os.Stderr, "Invalid selection.")
-	return cli.Exit(1, "")
+	return cli.Exit(1, "invalid selection")
 }

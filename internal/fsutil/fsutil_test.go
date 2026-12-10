@@ -1,6 +1,7 @@
 package fsutil
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -220,5 +221,47 @@ func TestDetectLanguageEnvHelpersAndWriteFiles(t *testing.T) {
 	}
 	if got := testutil.ReadFile(t, privPath); got != "secret" {
 		t.Fatalf("priv.txt = %q, want secret", got)
+	}
+}
+
+func TestSharedPathChecksAndGitHelpers(t *testing.T) {
+	if !IsExportArtifactFile("project_export.md") || !IsExportArtifactFile("project_export.txt") || IsExportArtifactFile("README.md") {
+		t.Fatal("unexpected IsExportArtifactFile result")
+	}
+	if !IsIgnoredVCSOrBuildDir(".git") || !IsIgnoredVCSOrBuildDir("node_modules") || IsIgnoredVCSOrBuildDir("src") {
+		t.Fatal("unexpected IsIgnoredVCSOrBuildDir result")
+	}
+
+	dir := t.TempDir()
+	file := testutil.WriteFile(t, filepath.Join(dir, "sample.txt"), "ok")
+	if !FileExists(file) || !IsRegularFile(file) || IsDir(file) {
+		t.Fatalf("unexpected file status helpers for %s", file)
+	}
+	if !FileExists(dir) || !IsDir(dir) || IsRegularFile(dir) {
+		t.Fatalf("unexpected dir status helpers for %s", dir)
+	}
+	missing := filepath.Join(dir, "missing")
+	if FileExists(missing) || IsRegularFile(missing) || IsDir(missing) {
+		t.Fatalf("expected missing path %s to return false", missing)
+	}
+
+	if IsGitRepo(dir) {
+		t.Fatal("plain temp dir must not report as git repo")
+	}
+	testutil.InitGitRepo(t, dir)
+	sub := filepath.Join(dir, "nested", "pkg")
+	if err := os.MkdirAll(sub, DefaultDirPerm); err != nil {
+		t.Fatal(err)
+	}
+	if !IsGitRepo(sub) {
+		t.Fatal("nested dir inside git repo must report true")
+	}
+	top, ok := GitToplevel(sub)
+	if !ok || top == "" {
+		t.Fatalf("GitToplevel(%s) = (%q, %v)", sub, top, ok)
+	}
+	gitDir, ok := GitCommonDir(sub)
+	if !ok || gitDir == "" {
+		t.Fatalf("GitCommonDir(%s) = (%q, %v)", sub, gitDir, ok)
 	}
 }

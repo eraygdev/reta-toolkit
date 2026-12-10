@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -169,6 +170,19 @@ func ResolveAbs(rawPath string) string {
 		return resolved
 	}
 	return abs
+}
+
+// EqualFoldOS compares names using OS casing.
+func EqualFoldOS(a, b string) bool {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// EqualPath compares cleaned paths using OS casing.
+func EqualPath(a, b string) bool {
+	return EqualFoldOS(filepath.Clean(a), filepath.Clean(b))
 }
 
 // IsWithinDir checks child containment.

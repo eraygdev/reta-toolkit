@@ -55,7 +55,6 @@ const (
 	keyHUDMonitor     = "hud-monitor"
 	keyLearn          = "learn"
 	keySearchDepth    = "search-depth"
-	defaultFilePerm   = 0o644
 )
 
 var defaults = map[string]string{
@@ -157,7 +156,7 @@ func Save(cfg map[string]string) error {
 	for _, k := range keys {
 		fmt.Fprintf(&b, "%s=%s\n", k, cfg[k])
 	}
-	return fsutil.WriteFileWithDir(cfgPath, []byte(b.String()), defaultFilePerm)
+	return fsutil.WriteFileWithDir(cfgPath, []byte(b.String()), fsutil.DefaultFilePerm)
 }
 
 // SearchDepth returns configured search depth.
@@ -463,8 +462,7 @@ func Run(args []string) error {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
-		ui.PrintError(os.Stderr, fmt.Sprintf("unknown setting '%s'.", key))
-		fmt.Fprintf(os.Stderr, "Valid: %s\n", strings.Join(keys, ", "))
+		ui.PrintCommandError(os.Stderr, fmt.Sprintf("unknown setting '%s'.", key), "Valid: "+strings.Join(keys, ", "))
 		return cli.Exit(1, "")
 	}
 	if len(pos) == 1 {

@@ -5,6 +5,8 @@ package clean
 import (
 	"syscall"
 	"time"
+
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
 )
 
 const (
@@ -22,10 +24,10 @@ func unixDiskStats(path string) (usedGB, availGB float64, availKB, totalKB uint6
 	totalBytes := st.Blocks * bsize
 	availBytes := st.Bavail * bsize
 	usedBytes := (st.Blocks - st.Bfree) * bsize
-	totalKB = totalBytes / bytesPerKB
-	availKB = availBytes / bytesPerKB
-	usedGB = float64(usedBytes) / bytesPerGB
-	availGB = float64(availBytes) / bytesPerGB
+	totalKB = totalBytes / fsutil.BytesPerKB
+	availKB = availBytes / fsutil.BytesPerKB
+	usedGB = float64(usedBytes) / fsutil.BytesPerGB
+	availGB = float64(availBytes) / fsutil.BytesPerGB
 	pctUsed = (float64(usedBytes) / float64(totalBytes)) * 100
 	return
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/config"
 	"github.com/eraygdev/reta-toolkit/internal/doctor"
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
@@ -27,10 +28,8 @@ import (
 const (
 	latestReleaseAPI   = "https://api.github.com/repos/eraygdev/reta-toolkit/releases/latest"
 	releaseHTTPTimeout = 20 * time.Second
-	maxBinarySizeBytes = 100 * 1024 * 1024
-	maxChecksumBytes   = 1024 * 1024
-	defaultExecPerm    = 0o755
-	defaultDirPerm     = 0o755
+	maxBinarySizeBytes = 100 * fsutil.BytesPerMB
+	maxChecksumBytes   = fsutil.BytesPerMB
 )
 
 type githubRelease struct {
@@ -82,7 +81,7 @@ func installBuiltBinary(tmpPath, exePath string) error {
 
 func replaceBinary(exePath string, newBytes []byte) error {
 	newPath := exePath + ".new"
-	if err := os.WriteFile(newPath, newBytes, defaultExecPerm); err != nil {
+	if err := os.WriteFile(newPath, newBytes, fsutil.DefaultExecPerm); err != nil {
 		return err
 	}
 	return installBuiltBinary(newPath, exePath)
@@ -169,7 +168,7 @@ func localReinstallAction() (string, error) {
 	}
 
 	fmt.Printf("%sRebuilding binary locally...%s\n", palette.Cyan, palette.Reset)
-	if err := os.MkdirAll(filepath.Dir(targetBin), defaultDirPerm); err != nil {
+	if err := os.MkdirAll(filepath.Dir(targetBin), fsutil.DefaultDirPerm); err != nil {
 		return "", cli.Wrap(1, err, "creating binary directory")
 	}
 	tmpBin := targetBin + ".new"

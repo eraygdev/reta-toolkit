@@ -24,7 +24,6 @@ const (
 	signatureDigitCount   = 12
 	signatureDigitBase    = 10
 	maxSemverParts        = 3
-	defaultFilePerm       = 0o644
 )
 
 var signPattern = regexp.MustCompile(`^RETA\*rid([0-9]+)r$`)
@@ -145,7 +144,7 @@ func WriteSignatureWithVersion(projectDir, version string) (string, error) {
 	}
 	sigID := "rid" + m[1] + "r"
 	signFile := filepath.Join(projectDir, SignFilename)
-	if err := os.WriteFile(signFile, []byte(formatSignFileContent(sigID, version)), defaultFilePerm); err != nil {
+	if err := os.WriteFile(signFile, []byte(formatSignFileContent(sigID, version)), fsutil.DefaultFilePerm); err != nil {
 		return "", fmt.Errorf("writing %s: %w", signFile, err)
 	}
 	return sigID, nil
@@ -174,7 +173,7 @@ func UpdateSignatureVersion(projectDir, version string) (sigID string, prevVersi
 	}
 
 	signFile := filepath.Join(projectDir, SignFilename)
-	if wErr := os.WriteFile(signFile, []byte(formatSignFileContent(existingID, cleanVer)), defaultFilePerm); wErr != nil {
+	if wErr := os.WriteFile(signFile, []byte(formatSignFileContent(existingID, cleanVer)), fsutil.DefaultFilePerm); wErr != nil {
 		return "", prevVersion, false, fmt.Errorf("updating %s: %w", signFile, wErr)
 	}
 	return existingID, prevVersion, true, nil

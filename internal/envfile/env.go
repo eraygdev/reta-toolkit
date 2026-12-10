@@ -32,13 +32,8 @@ func printEnvHelp() {
 }
 
 func dieMissing(path string, hints []string) {
-	c := ui.Colors()
 	ui.PrintError(os.Stderr, fmt.Sprintf("%s not found.", path))
-	fmt.Fprintln(os.Stderr, "")
-	fmt.Fprintln(os.Stderr, "Next steps:")
-	for _, h := range hints {
-		fmt.Fprintf(os.Stderr, "  %s%s%s\n", c.Bold, h, c.Reset)
-	}
+	ui.NextStepsTo(os.Stderr, hints)
 }
 
 const minMaskThresholdLen = 3
@@ -213,7 +208,7 @@ func cmdSync(opts syncOptions) error {
 		return nil
 	}
 
-	isTTY := isStdinTTY()
+	isTTY := ui.IsStdinTTY()
 	newLines := make([]string, 0, len(missing))
 	for _, k := range missing {
 		val := opts.example.RawValues[k]
@@ -231,11 +226,8 @@ func cmdSync(opts syncOptions) error {
 	}
 
 	if opts.isDryRun {
-		fmt.Printf("\n%s--- dry run, would append to %s: ---%s\n", palette.Dim, opts.envPath, palette.Reset)
-		for _, ln := range newLines {
-			fmt.Println(ln)
-		}
-		fmt.Printf("%s--- end ---%s\n", palette.Dim, palette.Reset)
+		fmt.Println()
+		ui.PrintDryRun(os.Stdout, opts.envPath, strings.Join(newLines, "\n")+"\n")
 		return nil
 	}
 

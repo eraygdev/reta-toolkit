@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"github.com/eraygdev/reta-toolkit/internal/cli"
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 	"golang.org/x/sys/windows"
@@ -41,10 +42,10 @@ func windowsDiskStats(path string) (usedGB, availGB float64, availKB, totalKB ui
 		return
 	}
 	usedBytes := totalBytes - availBytes
-	totalKB = totalBytes / bytesPerKB
-	availKB = freeBytes / bytesPerKB
-	usedGB = float64(usedBytes) / bytesPerGB
-	availGB = float64(freeBytes) / bytesPerGB
+	totalKB = totalBytes / fsutil.BytesPerKB
+	availKB = freeBytes / fsutil.BytesPerKB
+	usedGB = float64(usedBytes) / fsutil.BytesPerGB
+	availGB = float64(freeBytes) / fsutil.BytesPerGB
 	pctUsed = (float64(usedBytes) / float64(totalBytes)) * 100
 	return
 }
@@ -58,8 +59,8 @@ func windowsMemStats() (usedMB, availMB int64) {
 	if ret == 0 {
 		return 0, 0
 	}
-	availMB = int64(ms.ullAvailPhys / bytesPerMB)
-	usedMB = int64((ms.ullTotalPhys - ms.ullAvailPhys) / bytesPerMB)
+	availMB = int64(ms.ullAvailPhys / fsutil.BytesPerMB)
+	usedMB = int64((ms.ullTotalPhys - ms.ullAvailPhys) / fsutil.BytesPerMB)
 	return usedMB, availMB
 }
 

@@ -79,7 +79,7 @@ func RunInitEnv(args []string) error {
 	rawLines := strings.Split(text, "\n")
 	outputLines := make([]string, 0, len(rawLines))
 	secretCount, hashCount, promptCount, skipCount := 0, 0, 0, 0
-	isTTY := isStdinTTY()
+	isTTY := ui.IsStdinTTY()
 
 	for _, rawLine := range rawLines {
 		stripped := strings.TrimSpace(rawLine)
@@ -129,9 +129,8 @@ func RunInitEnv(args []string) error {
 
 	result := strings.Join(outputLines, "\n") + "\n"
 	if isDryRun {
-		fmt.Printf("\n%s--- dry run, would write: ---%s\n", c.Dim, c.Reset)
-		fmt.Print(result)
-		fmt.Printf("%s--- end ---%s\n", c.Dim, c.Reset)
+		fmt.Println()
+		ui.PrintDryRun(os.Stdout, outputPath, result)
 		return nil
 	}
 

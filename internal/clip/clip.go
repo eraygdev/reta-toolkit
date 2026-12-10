@@ -30,9 +30,8 @@ const (
 	KindFile = "file"
 	// MaxPromptNameLength limits prompt name length.
 	MaxPromptNameLength = 12
-	bytesPerMB          = 1024 * 1024
 	// MaxPromptFileBytes limits prompt file size.
-	MaxPromptFileBytes     = 10 * bytesPerMB
+	MaxPromptFileBytes     = 10 * fsutil.BytesPerMB
 	nameColumnWidth        = 12
 	minDisplayWidth        = 16
 	previewMaxRunes        = 48
@@ -215,7 +214,7 @@ func readPromptFile(rawPath string) (string, string, error) {
 		return "", absPath, fmt.Errorf("path is a directory: %s", absPath)
 	}
 	if info.Size() > MaxPromptFileBytes {
-		return "", absPath, fmt.Errorf("file %s exceeds max size (%d MB)", absPath, MaxPromptFileBytes/bytesPerMB)
+		return "", absPath, fmt.Errorf("file %s exceeds max size (%d MB)", absPath, MaxPromptFileBytes/fsutil.BytesPerMB)
 	}
 	rawBytes, err := os.ReadFile(absPath)
 	if err != nil {
@@ -947,8 +946,7 @@ func resolveExportFilePath(explicitFile string) (string, error) {
 		if err != nil {
 			absPath = expanded
 		}
-		info, err := os.Stat(absPath)
-		if err != nil || !info.Mode().IsRegular() {
+		if !fsutil.IsRegularFile(absPath) {
 			return "", fmt.Errorf("export file not found: %s (run 'make export' first)", paths.DisplayPath(absPath))
 		}
 		return absPath, nil
@@ -959,7 +957,7 @@ func resolveExportFilePath(explicitFile string) (string, error) {
 		if err != nil {
 			absPath = candidate
 		}
-		if info, err := os.Stat(absPath); err == nil && info.Mode().IsRegular() {
+		if fsutil.IsRegularFile(absPath) {
 			return absPath, nil
 		}
 	}
@@ -1064,8 +1062,7 @@ func runCopyExports(args []string) error {
 	if err != nil {
 		exportsDir = "exports"
 	}
-	info, err := os.Stat(exportsDir)
-	if err != nil || !info.IsDir() {
+	if !fsutil.IsDir(exportsDir) {
 		return cli.Exit(1, "exports/ directory not found (run 'make export' first)")
 	}
 

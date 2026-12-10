@@ -126,16 +126,50 @@ func PrintError(w io.Writer, msg string) {
 	fmt.Fprintf(w, "%sError:%s %s\n", c.Red, c.Reset, msg)
 }
 
-// NextSteps prints follow-up hints.
-func NextSteps(steps []string) {
+// PrintCommandError prints error and hint.
+func PrintCommandError(w io.Writer, msg, hint string) {
+	PrintError(w, msg)
+	if hint != "" {
+		fmt.Fprintln(w, hint)
+	}
+}
+
+// PrintDryRun prints dry-run preview block.
+func PrintDryRun(w io.Writer, label, content string) {
+	c := paletteFor(w)
+	fmt.Fprintf(w, "%s--- dry run: %s ---%s\n", c.Dim, label, c.Reset)
+	fmt.Fprint(w, content)
+	if content != "" && !strings.HasSuffix(content, "\n") {
+		fmt.Fprintln(w)
+	}
+	fmt.Fprintf(w, "%s--- end ---%s\n", c.Dim, c.Reset)
+}
+
+// NextStepsTo writes follow-up hints.
+func NextStepsTo(w io.Writer, steps []string) {
 	if len(steps) == 0 || !HintsEnabled() {
 		return
 	}
-	c := Colors()
-	fmt.Printf("\n%sNext steps:%s\n", c.Bold, c.Reset)
+	c := paletteFor(w)
+	fmt.Fprintf(w, "\n%sNext steps:%s\n", c.Bold, c.Reset)
 	for _, step := range steps {
-		fmt.Printf("  → %s\n", step)
+		fmt.Fprintf(w, "  → %s\n", step)
 	}
+}
+
+// NextSteps prints follow-up hints.
+func NextSteps(steps []string) {
+	NextStepsTo(os.Stdout, steps)
+}
+
+// IsStdinTTY reports interactive stdin terminal.
+func IsStdinTTY() bool {
+	return term.IsTerminal(int(os.Stdin.Fd()))
+}
+
+// IsInteractiveTTY reports interactive stdin/stdout.
+func IsInteractiveTTY() bool {
+	return IsStdinTTY() && term.IsTerminal(int(os.Stdout.Fd()))
 }
 
 // ReadLine reads single stdin line.
@@ -159,15 +193,21 @@ func ReadLine() (string, error) {
 	}
 }
 
-// ConfirmYes prompts yes/no confirmation.
-func ConfirmYes(w io.Writer, prompt string) bool {
+// ConfirmYesEOF prompts confirmation and reports EOF.
+func ConfirmYesEOF(w io.Writer, prompt string) (confirmed bool, isEOF bool) {
 	if prompt != "" {
 		fmt.Fprint(w, prompt)
 	}
 	line, err := ReadLine()
 	if err != nil && line == "" {
-		return false
+		return false, true
 	}
 	ans := strings.ToLower(strings.TrimSpace(line))
-	return ans == "y" || ans == "yes"
+	return ans == "y" || ans == "yes", false
+}
+
+// ConfirmYes prompts yes/no confirmation.
+func ConfirmYes(w io.Writer, prompt string) bool {
+	confirmed, _ := ConfirmYesEOF(w, prompt)
+	return confirmed
 }

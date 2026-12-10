@@ -2,6 +2,7 @@ package paths
 
 import (
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
@@ -111,5 +112,13 @@ func TestExpandTildeDisplayPathAndResolveAbs(t *testing.T) {
 		if got := IsWithinDir(tc.parent, tc.child, tc.allowEqual); got != tc.want {
 			t.Fatalf("IsWithinDir(%q, %q, %v) = %v, want %v", tc.parent, tc.child, tc.allowEqual, got, tc.want)
 		}
+	}
+
+	wantFold := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+	if got := EqualFoldOS("Exports", "exports"); got != wantFold {
+		t.Fatalf("EqualFoldOS(Exports, exports) = %v, want %v", got, wantFold)
+	}
+	if !EqualPath(filepath.Join(root, "a", "..", "b"), filepath.Join(root, "b")) {
+		t.Fatal("EqualPath must normalize relative segments")
 	}
 }

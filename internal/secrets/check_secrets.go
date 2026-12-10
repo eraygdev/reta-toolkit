@@ -20,21 +20,13 @@ const (
 	// IgnoreMarker skips inline false positives.
 	IgnoreMarker = "check-secrets: ignore"
 	// MaxScanBytes limits scanned file size.
-	MaxScanBytes = 1024 * 1024
+	MaxScanBytes = fsutil.BytesPerMB
 )
 
-var sensitiveFilenames = map[string]bool{
-	".env":             true,
-	".env.local":       true,
-	".env.production":  true,
-	".env.prod":        true,
-	".env.staging":     true,
-	".env.development": true,
-	".env.dev":         true,
-	".env.test":        true,
-	"id_rsa":           true,
-	"id_ed25519":       true,
-	"id_ecdsa":         true,
+var sensitiveKeyFilenames = map[string]bool{
+	"id_rsa":     true,
+	"id_ed25519": true,
+	"id_ecdsa":   true,
 }
 
 var sensitiveExts = map[string]bool{
@@ -42,33 +34,6 @@ var sensitiveExts = map[string]bool{
 	".key": true,
 	".p12": true,
 	".pfx": true,
-}
-
-var skipFiles = map[string]bool{
-	".env.example":       true,
-	".env.sample":        true,
-	".env.template":      true,
-	"project_export.md":  true,
-	"project_export.txt": true,
-}
-
-var skipDirs = map[string]bool{
-	".git":          true,
-	".hg":           true,
-	".svn":          true,
-	"__pycache__":   true,
-	"venv":          true,
-	".venv":         true,
-	"env":           true,
-	"node_modules":  true,
-	"dist":          true,
-	"build":         true,
-	"target":        true,
-	".next":         true,
-	".nuxt":         true,
-	".pytest_cache": true,
-	".mypy_cache":   true,
-	".ruff_cache":   true,
 }
 
 type secretPattern struct {
@@ -104,25 +69,12 @@ func printHelp() {
 }
 
 func isGitRepo(root string) bool {
-	if _, err := os.Stat(filepath.Join(root, ".git")); err == nil {
-		return true
-	}
-	cmd := exec.Command("git", "-C", root, "rev-parse", "--is-inside-work-tree")
-	out, err := cmd.Output()
-	return err == nil && strings.TrimSpace(string(out)) == "true"
+	return fsutil.IsGitRepo(root)
 }
 
 func gitToplevel(root string) string {
-	cmd := exec.Command("git", "-C", root, "rev-parse", "--show-toplevel")
-	out, err := cmd.Output()
-	if err == nil {
-		trimmed := strings.TrimSpace(string(out))
-		if trimmed != "" {
-			if abs, err := filepath.Abs(trimmed); err == nil {
-				return abs
-			}
-			return trimmed
-		}
+	if top, ok := fsutil.GitToplevel(root); ok {
+		return top
 	}
 	return root
 }
@@ -179,7 +131,7 @@ func walkProjectFiles(root string) ([]string, []string) {
 			return nil
 		}
 		if d.IsDir() {
-			if p != root && (skipDirs[d.Name()] || fsutil.IsTestDir(d.Name())) {
+			if p != root && (fsutil.IsIgnoredVCSOrBuildDir(d.Name()) || fsutil.IsTestDir(d.Name())) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -216,10 +168,10 @@ func checkGitignore(root string, isRepo bool) (bool, string) {
 
 func isSensitivePath(p string) bool {
 	base := filepath.Base(p)
-	if skipFiles[base] || fsutil.IsEnvTemplateFile(base) {
+	if fsutil.IsExportArtifactFile(base) || fsutil.IsEnvTemplateFile(base) {
 		return false
 	}
-	if sensitiveFilenames[base] || fsutil.IsEnvSecretFile(base) {
+	if sensitiveKeyFilenames[base] || fsutil.IsEnvSecretFile(base) {
 		return true
 	}
 	return sensitiveExts[strings.ToLower(filepath.Ext(base))]
@@ -248,7 +200,7 @@ func scanText(relPosix, text string) []leakFinding {
 
 func scanFile(path, root string) ([]leakFinding, error) {
 	base := filepath.Base(path)
-	if skipFiles[base] || isSensitivePath(path) {
+	if fsutil.IsExportArtifactFile(base) || fsutil.IsEnvTemplateFile(base) || isSensitivePath(path) {
 		return nil, nil
 	}
 	rel, err := filepath.Rel(root, path)
@@ -281,7 +233,7 @@ func scanFile(path, root string) ([]leakFinding, error) {
 
 func scanStagedBlob(root, relPosix string) []leakFinding {
 	base := filepath.Base(filepath.FromSlash(relPosix))
-	if skipFiles[base] || isSensitivePath(relPosix) || fsutil.IsTestPath(relPosix) {
+	if fsutil.IsExportArtifactFile(base) || fsutil.IsEnvTemplateFile(base) || isSensitivePath(relPosix) || fsutil.IsTestPath(relPosix) {
 		return nil
 	}
 	raw, ok := readStagedBlob(root, relPosix)

@@ -3,11 +3,11 @@ package hook
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/eraygdev/reta-toolkit/internal/cli"
+	"github.com/eraygdev/reta-toolkit/internal/fsutil"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
@@ -70,37 +70,16 @@ func printHelp() {
 }
 
 func resolveGitPaths(cwd string) (toplevel, gitDir string, ok bool) {
-	topCmd := exec.Command("git", "-C", cwd, "rev-parse", "--show-toplevel")
-	topOut, err := topCmd.Output()
-	if err != nil {
+	toplevel, ok = fsutil.GitToplevel(cwd)
+	if !ok {
 		return "", "", false
 	}
-	dirCmd := exec.Command("git", "-C", cwd, "rev-parse", "--git-common-dir")
-	dirOut, err := dirCmd.Output()
-	if err != nil {
+	gitDir, ok = fsutil.GitCommonDir(cwd)
+	if !ok {
 		return "", "", false
-	}
-	topRaw := strings.TrimSpace(string(topOut))
-	dirRaw := strings.TrimSpace(string(dirOut))
-	if topRaw == "" || dirRaw == "" {
-		return "", "", false
-	}
-	toplevel, err = filepath.Abs(topRaw)
-	if err != nil {
-		toplevel = topRaw
-	}
-	if !filepath.IsAbs(dirRaw) {
-		gitDir = filepath.Clean(filepath.Join(cwd, dirRaw))
-	} else {
-		gitDir = filepath.Clean(dirRaw)
 	}
 	return toplevel, gitDir, true
 }
-
-const (
-	defaultDirPerm  = 0o755
-	defaultExecPerm = 0o755
-)
 
 func installHook(toplevel, hookFile string) error {
 	if hookBytes, err := os.ReadFile(hookFile); err == nil && !strings.Contains(string(hookBytes), "check-secrets") {
@@ -110,10 +89,10 @@ func installHook(toplevel, hookFile string) error {
 			return nil
 		}
 	}
-	if err := os.WriteFile(hookFile, []byte(hookScript), defaultExecPerm); err != nil {
+	if err := os.WriteFile(hookFile, []byte(hookScript), fsutil.DefaultExecPerm); err != nil {
 		return cli.Wrap(1, err, "writing %s", hookFile)
 	}
-	if err := os.Chmod(hookFile, defaultExecPerm); err != nil {
+	if err := os.Chmod(hookFile, fsutil.DefaultExecPerm); err != nil {
 		return cli.Wrap(1, err, "setting permissions on %s", hookFile)
 	}
 	displayPath := hookFile
@@ -188,7 +167,7 @@ func Run(args []string) error {
 	}
 
 	hooksDir := filepath.Join(gitDir, "hooks")
-	if err := os.MkdirAll(hooksDir, defaultDirPerm); err != nil {
+	if err := os.MkdirAll(hooksDir, fsutil.DefaultDirPerm); err != nil {
 		return cli.Wrap(1, err, "creating hooks directory %s", hooksDir)
 	}
 	hookFile := filepath.Join(hooksDir, "pre-commit")
