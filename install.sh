@@ -50,11 +50,56 @@ else
     status_ok "~/.reta -> $RETA_DIR"
 fi
 
+if [ -f "$RETA_DIR/go.mod" ]; then
+    while IFS= read -r rep_target; do
+        [ -n "$rep_target" ] || continue
+        case "$rep_target" in
+            /*) abs_target="$rep_target" ;;
+            *) abs_target="$RETA_DIR/$rep_target" ;;
+        esac
+        if [ ! -f "$abs_target/go.mod" ]; then
+            status_err "missing local go.mod replace target: $rep_target"
+            echo "Clone sibling repositories beside $RETA_DIR or install prebuilt binaries via scripts/install.sh." >&2
+            exit 1
+        fi
+    done < <(awk '
+        function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+        {
+            sub(/[ \t]*\/\/.*$/, "")
+            line = trim($0)
+            if (line == "") next
+            if (in_block) {
+                if (line == ")") { in_block = 0; next }
+            } else if (line ~ /^replace[ \t]*\($/) {
+                in_block = 1; next
+            } else if (line ~ /^replace[ \t]+/) {
+                sub(/^replace[ \t]+/, "", line)
+            } else {
+                next
+            }
+            idx = index(line, "=>")
+            if (idx > 0) {
+                rhs = trim(substr(line, idx + 2))
+                gsub(/^["`]|["`]$/, "", rhs)
+                if (rhs ~ /^(\.\.?\/|\/)/) print rhs
+            }
+        }
+    ' "$RETA_DIR/go.mod")
+fi
+
 printf "%sBuilding Go binary...%s\n" "$C_CYAN" "$C_RESET"
 rm -f "$TARGET/reta"
 (cd "$RETA_DIR" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$TARGET/reta" ./cmd/reta)
 chmod +x "$TARGET/reta"
 status_ok "installed $TARGET/reta"
+
+if ! "$TARGET/reta" port --help >/dev/null 2>&1 \
+    || ! "$TARGET/reta" clean --help >/dev/null 2>&1 \
+    || ! RETA_INTERNAL=1 "$TARGET/reta" export --help >/dev/null 2>&1; then
+    status_err "built binary failed integration checks (port, clean, export)"
+    exit 1
+fi
+status_ok "verified reta-system (port, clean) and reta-export (export)"
 
 case ":$PATH:" in
     *":$TARGET:"*)

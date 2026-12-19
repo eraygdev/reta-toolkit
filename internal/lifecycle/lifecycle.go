@@ -30,6 +30,7 @@ const (
 	releaseHTTPTimeout = 20 * time.Second
 	maxBinarySizeBytes = 100 * fsutil.BytesPerMB
 	maxChecksumBytes   = fsutil.BytesPerMB
+	goModFilename      = "go.mod"
 )
 
 type httpDoer interface {
@@ -219,6 +220,86 @@ func refreshAssetsWithBinaryDeps(binPath, retaRoot string, deps lifecycleDeps) {
 	}
 }
 
+func resolveGoModTargetDir(baseDir, rawTarget string) string {
+	if filepath.IsAbs(rawTarget) {
+		return rawTarget
+	}
+	return filepath.Clean(filepath.Join(baseDir, filepath.FromSlash(rawTarget)))
+}
+
+func validateLocalGoModReplaces(buildDir string) error {
+	goModPath := filepath.Join(buildDir, goModFilename)
+	if !fsutil.FileExists(goModPath) {
+		return nil
+	}
+	replaces, err := fsutil.ParseLocalGoModReplaces(goModPath)
+	if err != nil {
+		return cli.Wrap(1, err, "reading %s", goModPath)
+	}
+	for _, rep := range replaces {
+		targetDir := resolveGoModTargetDir(buildDir, rep.TargetPath)
+		if !fsutil.FileExists(filepath.Join(targetDir, goModFilename)) {
+			return cli.Exit(1, "local module replace for %s not found at %s (clone sibling repo or run 'reta update --binary')", rep.ModulePath, targetDir)
+		}
+	}
+	return nil
+}
+
+func syncLocalModuleRepos(retaRoot string, deps lifecycleDeps) {
+	resolvedRoot := retaRoot
+	if evalRoot, err := filepath.EvalSymlinks(retaRoot); err == nil {
+		resolvedRoot = evalRoot
+	}
+	goModPath := filepath.Join(resolvedRoot, goModFilename)
+	if !fsutil.FileExists(goModPath) {
+		return
+	}
+	replaces, err := fsutil.ParseLocalGoModReplaces(goModPath)
+	if err != nil {
+		return
+	}
+	for _, rep := range replaces {
+		targetDir := resolveGoModTargetDir(resolvedRoot, rep.TargetPath)
+		if !fsutil.FileExists(filepath.Join(targetDir, ".git")) {
+			continue
+		}
+		name := filepath.Base(rep.ModulePath)
+		if status := gitOutputTrimmed(deps, "-C", targetDir, "status", "--porcelain"); status != "" {
+			ui.StatusWarn(deps.stdout, fmt.Sprintf("skipping pull for local module %s (uncommitted changes)", name))
+			continue
+		}
+		if upstream := gitOutputTrimmed(deps, "-C", targetDir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); upstream == "" {
+			continue
+		}
+		if pullErr := deps.runCmd("", nil, deps.stdout, deps.stderr, "git", "-C", targetDir, "pull", "--rebase"); pullErr != nil {
+			ui.StatusWarn(deps.stdout, fmt.Sprintf("could not pull local module %s; using current checkout", name))
+			continue
+		}
+		ui.StatusOK(deps.stdout, fmt.Sprintf("synced local module %s", name))
+	}
+}
+
+func verifyIntegratedCommandsDeps(binPath string, deps lifecycleDeps) {
+	checks := []struct {
+		name string
+		env  []string
+		args []string
+	}{
+		{"port", nil, []string{"port", "--help"}},
+		{"clean", nil, []string{"clean", "--help"}},
+		{"export", []string{"RETA_INTERNAL=1"}, []string{"export", "--help"}},
+	}
+	baseEnv := append(os.Environ(), "NO_COLOR=1")
+	for _, chk := range checks {
+		env := append(append([]string{}, baseEnv...), chk.env...)
+		if err := deps.runCmd("", env, io.Discard, io.Discard, binPath, chk.args...); err != nil {
+			ui.StatusWarn(deps.stderr, fmt.Sprintf("integration check failed for 'reta %s': %v", chk.name, err))
+			return
+		}
+	}
+	ui.StatusOK(deps.stdout, "Verified integrations (port, clean, export)")
+}
+
 func tryInstallScript(retaRoot, targetBin string, deps lifecycleDeps) (string, bool) {
 	if deps.goos == "windows" {
 		return "", false
@@ -254,6 +335,9 @@ func resolveLocalBuildDir(retaRoot string) (string, error) {
 func buildAndInstallBinary(buildDir, targetBin string, deps lifecycleDeps) error {
 	if _, goErr := deps.lookPath("go"); goErr != nil {
 		return cli.Exit(1, "'go' is required for --local rebuild")
+	}
+	if err := validateLocalGoModReplaces(buildDir); err != nil {
+		return err
 	}
 
 	palette := ui.Colors()
@@ -293,6 +377,7 @@ func localReinstallActionWith(deps lifecycleDeps) (string, error) {
 	if err := buildAndInstallBinary(buildDir, targetBin, deps); err != nil {
 		return "", err
 	}
+	refreshAssetsWithBinaryDeps(targetBin, retaRoot, deps)
 	return targetBin, nil
 }
 
@@ -357,6 +442,7 @@ func updateFromGitRepoWith(retaRoot string, isPullOnly bool, deps lifecycleDeps)
 	if err := pullGitRepo(retaRoot, deps); err != nil {
 		return err
 	}
+	syncLocalModuleRepos(retaRoot, deps)
 	if isPullOnly {
 		ui.StatusOK(deps.stdout, "Pull completed successfully.")
 		return nil
@@ -367,6 +453,7 @@ func updateFromGitRepoWith(retaRoot string, isPullOnly bool, deps lifecycleDeps)
 	if err != nil {
 		return err
 	}
+	verifyIntegratedCommandsDeps(binPath, deps)
 	restartHUDWithBinaryDeps(binPath, deps)
 	return nil
 }
@@ -528,6 +615,7 @@ func updateFromReleaseWith(retaRoot string, deps lifecycleDeps) error {
 
 	ui.StatusOK(deps.stdout, fmt.Sprintf("Updated reta: %s -> %s", curVer, latestVer))
 	refreshAssetsWithBinaryDeps(exePath, retaRoot, deps)
+	verifyIntegratedCommandsDeps(exePath, deps)
 	restartHUDWithBinaryDeps(exePath, deps)
 	return nil
 }
@@ -574,6 +662,7 @@ func runUpdateWith(args []string, deps lifecycleDeps) error {
 		if localErr != nil {
 			return localErr
 		}
+		verifyIntegratedCommandsDeps(binPath, deps)
 		restartHUDWithBinaryDeps(binPath, deps)
 		return nil
 	}

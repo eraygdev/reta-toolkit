@@ -265,3 +265,42 @@ func TestSharedPathChecksAndGitHelpers(t *testing.T) {
 		t.Fatalf("GitCommonDir(%s) = (%q, %v)", sub, gitDir, ok)
 	}
 }
+
+func TestParseLocalGoModReplaces(t *testing.T) {
+	dir := t.TempDir()
+	goModPath := testutil.WriteFile(t, filepath.Join(dir, "go.mod"), strings.Join([]string{
+		"module example.com/app",
+		"",
+		"replace (",
+		"\tgithub.com/eraygdev/reta-apply => ../reta-apply // local dev",
+		"\tgithub.com/eraygdev/reta-export => ../reta-export",
+		"\tgithub.com/eraygdev/reta-system => ../reta-system",
+		"\tgithub.com/other/remote v1.0.0 => github.com/other/fork v1.1.0",
+		")",
+		"",
+		`replace github.com/eraygdev/quoted => "../my dir/mod"`,
+	}, "\n"))
+
+	replaces, err := ParseLocalGoModReplaces(goModPath)
+	if err != nil {
+		t.Fatalf("ParseLocalGoModReplaces failed: %v", err)
+	}
+	if len(replaces) != 4 {
+		t.Fatalf("got %d local replaces, want 4: %+v", len(replaces), replaces)
+	}
+	want := []LocalModuleReplace{
+		{ModulePath: "github.com/eraygdev/reta-apply", TargetPath: "../reta-apply"},
+		{ModulePath: "github.com/eraygdev/reta-export", TargetPath: "../reta-export"},
+		{ModulePath: "github.com/eraygdev/reta-system", TargetPath: "../reta-system"},
+		{ModulePath: "github.com/eraygdev/quoted", TargetPath: "../my dir/mod"},
+	}
+	for i := range want {
+		if replaces[i] != want[i] {
+			t.Fatalf("replaces[%d] = %+v, want %+v", i, replaces[i], want[i])
+		}
+	}
+
+	if _, err := ParseLocalGoModReplaces(filepath.Join(dir, "missing.mod")); err == nil {
+		t.Fatal("expected error for missing go.mod")
+	}
+}

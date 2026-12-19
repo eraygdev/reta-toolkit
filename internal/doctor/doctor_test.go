@@ -135,3 +135,47 @@ func TestDoctorDetectsShellHookInBashrc(t *testing.T) {
 	_, out := testutil.CaptureStdoutErr(t, func() error { return Run(nil) })
 	testutil.AssertContains(t, out, "rcd hook configured in .bashrc")
 }
+
+func TestDoctorCheckIntegrationsLocalModulesAndParity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX wrapper script test skipped on Windows")
+	}
+	testutil.SetupEnv(t)
+
+	ws := t.TempDir()
+	retaRoot := filepath.Join(ws, "reta-toolkit")
+	sysDir := filepath.Join(ws, "reta-system")
+	testutil.WriteFile(t, filepath.Join(sysDir, "go.mod"), "module github.com/eraygdev/reta-system\n")
+	testutil.WriteFile(t, filepath.Join(retaRoot, "go.mod"), strings.Join([]string{
+		"module github.com/eraygdev/reta-toolkit",
+		"replace (",
+		"\tgithub.com/eraygdev/reta-system => ../reta-system",
+		"\tgithub.com/eraygdev/reta-export => ../reta-export",
+		")",
+	}, "\n"))
+
+	binPath := testutil.WriteFile(t, filepath.Join(t.TempDir(), "reta"), strings.Join([]string{
+		"#!/bin/sh",
+		`case "$1" in`,
+		`  port|clean) exit 0 ;;`,
+		`  export) [ "${RETA_INTERNAL:-}" = "1" ] && exit 0 || exit 1 ;;`,
+		`  *) exit 1 ;;`,
+		"esac",
+	}, "\n"))
+	if err := os.Chmod(binPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var dc doctorCounter
+	out := testutil.CaptureStdout(t, func() {
+		checkIntegrations(&dc, retaRoot, binPath)
+	})
+	testutil.AssertContains(t, out, "local module reta-system -> ../reta-system")
+	testutil.AssertContains(t, out, "local module reta-export missing")
+	testutil.AssertContains(t, out, "port wrapper parity (reta-system)")
+	testutil.AssertContains(t, out, "clean wrapper parity (reta-system)")
+	testutil.AssertContains(t, out, "export wrapper parity (reta-export)")
+	if dc.fail != 1 {
+		t.Fatalf("expected exactly 1 failure for missing ../reta-export, got ok=%d warn=%d fail=%d", dc.ok, dc.warn, dc.fail)
+	}
+}

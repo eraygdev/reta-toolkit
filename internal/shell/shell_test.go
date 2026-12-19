@@ -40,9 +40,9 @@ func TestRunCompletionOutputs(t *testing.T) {
 		want       string
 		extraFlags []string
 	}{
-		{"bash", "_reta_completions", []string{"hud-monitor", "--watch", "--watch-stop", "--watch-status", "--redo"}},
-		{"zsh", "#compdef reta", []string{"hud-monitor", "--watch", "--watch-stop", "--watch-status", "--redo"}},
-		{"powershell", "Register-ArgumentCompleter", nil},
+		{"bash", "_reta_completions", []string{"hud-monitor", "--watch", "--watch-stop", "--watch-status", "--redo", "clean)", "list kill docker ps help"}},
+		{"zsh", "#compdef reta", []string{"hud-monitor", "--watch", "--watch-stop", "--watch-status", "--redo", "clean)", "list kill docker ps help"}},
+		{"powershell", "Register-ArgumentCompleter", []string{"'port'", "'clean'", "'list'", "'kill'", "'docker'"}},
 	}
 
 	for _, tc := range cases {

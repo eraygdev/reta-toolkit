@@ -104,6 +104,17 @@ try {
         $listener.Stop()
     }
 
+    & $BinPath port --help | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "reta port --help failed" }
+    & $BinPath clean --help | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "reta clean --help failed" }
+    $psComp = (& $BinPath completion powershell | Out-String)
+    foreach ($token in @("'port'", "'clean'", "'docker'")) {
+        if ($psComp -notmatch [regex]::Escape($token)) {
+            throw "PowerShell completion missing $token"
+        }
+    }
+
     & $BinPath doctor --fix | Out-Null
     $baseMK = Join-Path $FakeHome ".reta\lib\base.mk"
     if (-not (Test-Path $baseMK)) {

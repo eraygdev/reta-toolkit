@@ -422,6 +422,26 @@ test_init_update_clean_after_fresh_init() {
 }
 
 run_test "Makefile resolves USERPROFILE when HOME unset"   test_makefile_uses_userprofile_when_home_unset
+test_wrapper_parity_smoke() {
+    local shell_name comp_out
+    for sub in "port --help" "port help" "clean --help" "clean -h"; do
+        # shellcheck disable=SC2086
+        assert_exit_code 0 env NO_COLOR=1 "$RETA_BIN" $sub
+    done
+    assert_exit_code 1 env NO_COLOR=1 "$RETA_BIN" port invalid-subcmd
+    assert_exit_code 2 env NO_COLOR=1 "$RETA_BIN" clean --unknown
+    assert_exit_code 0 env RETA_INTERNAL=1 NO_COLOR=1 "$RETA_BIN" export --help
+    assert_exit_code 2 env RETA_INTERNAL=1 NO_COLOR=1 "$RETA_BIN" export --unknown
+
+    for shell_name in bash zsh powershell; do
+        comp_out=$(NO_COLOR=1 "$RETA_BIN" completion "$shell_name")
+        assert_contains "$comp_out" "port"
+        assert_contains "$comp_out" "clean"
+        assert_contains "$comp_out" "docker"
+    done
+}
+
+run_test "wrapper parity smoke: port, clean, export, completions" test_wrapper_parity_smoke
 run_test "reta init --update emits no WARN on fresh init"  test_init_update_clean_after_fresh_init
 run_test "base.mk overrides emit no make warnings"         test_base_mk_overrides_suppress_make_warnings
 run_test "check.sh fails when no checks can run"           test_check_sh_fails_when_no_tools_available

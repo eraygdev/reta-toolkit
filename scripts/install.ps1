@@ -55,7 +55,31 @@ if (-not ($UserPath -split ";" | Where-Object { $_ -eq $InstallDir })) {
     Write-Host "Added $InstallDir to User PATH"
 }
 
+& $BinPath --version | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Installed binary failed '--version' check." }
+& $BinPath port --help | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Installed binary failed 'port' integration check." }
+& $BinPath clean --help | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Installed binary failed 'clean' integration check." }
+$OrigInternal = $env:RETA_INTERNAL
+try {
+    $env:RETA_INTERNAL = "1"
+    & $BinPath export --help | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Installed binary failed 'export' integration check." }
+} finally {
+    if ($null -eq $OrigInternal) {
+        Remove-Item Env:RETA_INTERNAL -ErrorAction SilentlyContinue
+    } else {
+        $env:RETA_INTERNAL = $OrigInternal
+    }
+}
+
 & $BinPath doctor --fix | Out-Null
+$global:LASTEXITCODE = 0
+$BaseMK = Join-Path $env:USERPROFILE ".reta\lib\base.mk"
+if (-not (Test-Path $BaseMK)) {
+    Write-Host "Warning: $BaseMK was not created; run 'reta doctor --fix'." -ForegroundColor Yellow
+}
 
 $ProfileDir = Split-Path -Parent $PROFILE
 if ($ProfileDir -and -not (Test-Path $ProfileDir)) {

@@ -443,8 +443,36 @@ func TestUpdateFromReleaseFlows(t *testing.T) {
 	}
 	joinedCmds := strings.Join(ranCmds, "\n")
 	testutil.AssertContains(t, joinedCmds, "doctor --fix")
+	testutil.AssertContains(t, joinedCmds, "port --help")
+	testutil.AssertContains(t, joinedCmds, "clean --help")
+	testutil.AssertContains(t, joinedCmds, "export --help")
 	testutil.AssertContains(t, joinedCmds, "apply --watch")
 	testutil.AssertContains(t, outOK.String(), "Updated reta: 0.5.0 -> 0.6.0")
+	testutil.AssertContains(t, outOK.String(), "Verified integrations (port, clean, export)")
+}
+
+func TestValidateLocalGoModReplaces(t *testing.T) {
+	ws := t.TempDir()
+	buildDir := filepath.Join(ws, "reta-toolkit")
+	sysDir := filepath.Join(ws, "reta-system")
+	testutil.WriteFile(t, filepath.Join(sysDir, "go.mod"), "module github.com/eraygdev/reta-system\n")
+	testutil.WriteFile(t, filepath.Join(buildDir, "go.mod"), strings.Join([]string{
+		"module github.com/eraygdev/reta-toolkit",
+		"replace (",
+		"\tgithub.com/eraygdev/reta-system => ../reta-system",
+		"\tgithub.com/eraygdev/reta-export => ../reta-export",
+		")",
+	}, "\n"))
+
+	err := validateLocalGoModReplaces(buildDir)
+	testutil.AssertExitCode(t, err, 1)
+	testutil.AssertContains(t, err.Error(), "reta-export")
+
+	expDir := filepath.Join(ws, "reta-export")
+	testutil.WriteFile(t, filepath.Join(expDir, "go.mod"), "module github.com/eraygdev/reta-export\n")
+	if err := validateLocalGoModReplaces(buildDir); err != nil {
+		t.Fatalf("expected nil after creating ../reta-export, got %v", err)
+	}
 }
 
 func TestLocalReinstallAndWindowsUninstallPaths(t *testing.T) {

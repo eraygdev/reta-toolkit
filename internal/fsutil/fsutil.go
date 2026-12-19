@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -265,4 +266,123 @@ func WritePrivateFile(path string, content []byte) error {
 		return fmt.Errorf("setting permissions on %s: %w", path, err)
 	}
 	return nil
+}
+
+// LocalModuleReplace describes a local go.mod replace entry.
+type LocalModuleReplace struct {
+	ModulePath string
+	TargetPath string
+}
+
+func stripGoModComment(line string) string {
+	inDouble := false
+	inBacktick := false
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if ch == '\\' && inDouble && i+1 < len(line) {
+			i++
+			continue
+		}
+		if ch == '"' && !inBacktick {
+			inDouble = !inDouble
+			continue
+		}
+		if ch == '`' && !inDouble {
+			inBacktick = !inBacktick
+			continue
+		}
+		if !inDouble && !inBacktick && ch == '/' && i+1 < len(line) && line[i+1] == '/' {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+func isLocalGoModPath(target string) bool {
+	if target == "" {
+		return false
+	}
+	if target == "." || target == ".." || strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../") ||
+		strings.HasPrefix(target, `.\`) || strings.HasPrefix(target, `..\`) ||
+		strings.HasPrefix(target, "/") || strings.HasPrefix(target, `\`) {
+		return true
+	}
+	if len(target) >= 2 && target[1] == ':' {
+		return true
+	}
+	return filepath.IsAbs(target)
+}
+
+func parseGoModReplaceEntry(entry string) (LocalModuleReplace, bool) {
+	left, right, ok := strings.Cut(entry, "=>")
+	if !ok {
+		return LocalModuleReplace{}, false
+	}
+	leftFields := strings.Fields(left)
+	if len(leftFields) == 0 {
+		return LocalModuleReplace{}, false
+	}
+	modPath := strings.Trim(leftFields[0], "\"`")
+
+	target := strings.TrimSpace(right)
+	if strings.HasPrefix(target, `"`) || strings.HasPrefix(target, "`") {
+		unquoted, err := strconv.Unquote(target)
+		if err != nil {
+			return LocalModuleReplace{}, false
+		}
+		target = unquoted
+	} else {
+		rightFields := strings.Fields(target)
+		if len(rightFields) != 1 {
+			return LocalModuleReplace{}, false
+		}
+		target = rightFields[0]
+	}
+
+	if !isLocalGoModPath(target) {
+		return LocalModuleReplace{}, false
+	}
+	return LocalModuleReplace{
+		ModulePath: modPath,
+		TargetPath: target,
+	}, true
+}
+
+// ParseLocalGoModReplaces extracts local path replace directives.
+func ParseLocalGoModReplaces(goModPath string) ([]LocalModuleReplace, error) {
+	rawBytes, err := os.ReadFile(goModPath)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", goModPath, err)
+	}
+	content := NormalizeText(string(rawBytes))
+	var replaces []LocalModuleReplace
+	inReplaceBlock := false
+
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(stripGoModComment(rawLine))
+		if line == "" {
+			continue
+		}
+		if inReplaceBlock {
+			if line == ")" {
+				inReplaceBlock = false
+				continue
+			}
+			if rep, ok := parseGoModReplaceEntry(line); ok {
+				replaces = append(replaces, rep)
+			}
+			continue
+		}
+		if line == "replace (" || strings.HasPrefix(line, "replace(") {
+			inReplaceBlock = true
+			continue
+		}
+		if strings.HasPrefix(line, "replace ") || strings.HasPrefix(line, "replace\t") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "replace"))
+			if rep, ok := parseGoModReplaceEntry(rest); ok {
+				replaces = append(replaces, rep)
+			}
+		}
+	}
+	return replaces, nil
 }

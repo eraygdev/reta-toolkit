@@ -193,6 +193,9 @@ func RunCompletion(args []string) error {
         apply|a)
             COMPREPLY=($(compgen -f -W "--undo --redo --stdin --watch -w --watch-fg --watch-stop --watch-status -h --help" -- "$cur"))
             ;;
+        clean)
+            COMPREPLY=($(compgen -W "-h --help" -- "$cur"))
+            ;;
         port)
             [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "list kill docker ps help -h --help" -- "$cur"))
             ;;
@@ -236,7 +239,8 @@ _reta() {
                 env) _values 'env' check list diff sync --show -n --dry-run --env --example ;;
                 config) _values 'config' agents-file agents-template editor hints hud hud-browser hud-monitor learn search-depth --reset ;;
                 apply|a) _arguments '--undo[revert latest apply]' '--redo[re-apply reverted changes]' '--stdin[read markdown from stdin]' '(-w --watch)'{-w,--watch}'[start background clipboard watcher]' '--watch-fg[run clipboard watcher in foreground]' '--watch-stop[stop background clipboard watcher]' '--watch-status[show clipboard watcher status]' '1:file:_files' ;;
-                port) _values 'port' list kill docker ps help ;;
+                clean) _values 'clean' -h --help ;;
+                port) _values 'port' list kill docker ps help -h --help ;;
                 hook) _values 'hook' install remove status ;;
                 c|copy) _values 'c' set desc order list ls show get rm remove delete export exports help -f --file -d --desc -o --order -v --verbose -t --text --stdin ;;
                 completion|shell-init) _values 'shell' bash zsh powershell ;;
@@ -252,14 +256,32 @@ _reta "$@"
 		for i, c := range allCommands {
 			quoted[i] = "'" + c + "'"
 		}
+		joined := strings.Join(quoted, ", ")
 		fmt.Printf(`Register-ArgumentCompleter -Native -CommandName reta -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
-    $cmds = @(%s)
-    $cmds | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+    $tokens = @($commandAst.CommandElements | ForEach-Object { $_.Extent.Text })
+    $hasTrailingSpace = $commandAst.Extent.EndOffset -lt $cursorPosition
+    $argIndex = if ($hasTrailingSpace) { $tokens.Count } else { $tokens.Count - 1 }
+    $candidates = @()
+    if ($argIndex -le 1) {
+        $candidates = @(%s, '--version', '--help', '-v', '-h')
+    } else {
+        switch ($tokens[1]) {
+            'help' { if ($argIndex -eq 2) { $candidates = @(%s) } }
+            'port' { if ($argIndex -eq 2) { $candidates = @('list', 'kill', 'docker', 'ps', 'help', '-h', '--help') } }
+            'clean' { $candidates = @('-h', '--help') }
+            'hook' { if ($argIndex -eq 2) { $candidates = @('install', 'remove', 'status', '-h', '--help') } }
+            'env' { if ($argIndex -eq 2) { $candidates = @('check', 'list', 'diff', 'sync', '--env', '--example', '-h', '--help') } else { $candidates = @('--show', '-n', '--dry-run', '--env', '--example', '-h', '--help') } }
+            'config' { if ($argIndex -eq 2) { $candidates = @('agents-file', 'agents-template', 'editor', 'hints', 'hud', 'hud-browser', 'hud-monitor', 'learn', 'search-depth', '--reset', '-h', '--help') } }
+            { $_ -in 'c', 'copy' } { if ($argIndex -eq 2) { $candidates = @('set', 'desc', 'order', 'list', 'ls', 'show', 'get', 'rm', 'remove', 'delete', 'export', 'exports', 'help', '-f', '--file', '-v', '--verbose', '-h', '--help') } }
+            { $_ -in 'completion', 'shell-init' } { if ($argIndex -eq 2) { $candidates = @('bash', 'zsh', 'powershell', '-h', '--help') } }
+        }
+    }
+    $candidates | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
     }
 }
-`, strings.Join(quoted, ", "))
+`, joined, joined)
 	}
 	return nil
 }

@@ -76,7 +76,18 @@ if [ "$OS" = "darwin" ] && command -v xattr >/dev/null 2>&1; then
     xattr -d com.apple.quarantine "$BIN_PATH" 2>/dev/null || true
 fi
 
+if ! "$BIN_PATH" --version >/dev/null 2>&1 \
+    || ! "$BIN_PATH" port --help >/dev/null 2>&1 \
+    || ! "$BIN_PATH" clean --help >/dev/null 2>&1 \
+    || ! RETA_INTERNAL=1 "$BIN_PATH" export --help >/dev/null 2>&1; then
+    echo "Error: installed binary failed integration checks (port, clean, export)." >&2
+    exit 1
+fi
+
 "$BIN_PATH" doctor --fix >/dev/null 2>&1 || true
+if [ ! -f "$HOME/.reta/lib/base.mk" ]; then
+    echo "Warning: ~/.reta/lib/base.mk was not created; run 'reta doctor --fix'." >&2
+fi
 
 BLOCK_START="# ===RETA*==="
 BLOCK_END="# ==========="

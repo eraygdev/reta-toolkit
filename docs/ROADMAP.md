@@ -22,7 +22,7 @@
 - [x] Git `pre-commit` hook management (`reta hook install|remove|status`) supporting subdirectories and worktrees (`internal/hook/hook.go`)
 
 ## AI Context Export, Code Apply & Clipboard
-- [x] AI context Markdown exporter (`reta export`) with `.exportignore` (`# DETAILED`, `# HIDDEN`, `# INCLUDE`) rules, `--code` filtering, `--clean-exports`, and ChatGPT/Gemini/Claude token estimation (`internal/exporter/export.go`)
+- [x] AI context Markdown exporter (`reta export`) wrapper via `reta-export` with `.exportignore` (`# DETAILED`, `# HIDDEN`, `# INCLUDE`) rules, `--code` filtering, `--clean-exports`, and ChatGPT/Gemini/Claude token estimation (`internal/exporter/export.go`)
 - [x] Interactive AI patch review, Web Diff UI, background clipboard HUD watcher, and `--undo`/`--redo` integration via `reta-apply` (`internal/apply/apply.go`)
 - [x] Reusable prompt store and export clipboard commands (`reta c set|desc|order|list|show|rm|export|exports`) (`internal/clip/clip.go`)
 - [x] Cross-platform clipboard text and file-object copy/paste for Linux (`wl-copy`/`xclip`/`xsel`), macOS (`pbcopy`/`pbpaste`/`osascript`), and Windows Win32 API (`internal/clip/clipboard_linux.go`, `internal/clip/clipboard_darwin.go`, `internal/clip/clipboard_windows.go`)
@@ -33,8 +33,8 @@
 - [x] `rcd` shell hook (`reta shell-init`) and command completion scripts (`reta completion`) for Bash, Zsh, and PowerShell (`internal/shell/shell.go`)
 
 ## System Utilities, Diagnostics & Lifecycle
-- [x] Cross-platform listening port inspector, process killer, and Docker container listing/stopping (`reta port list|kill|docker`) (`internal/port/port.go`, `internal/port/parse.go`, `internal/port/port_linux.go`, `internal/port/port_darwin.go`, `internal/port/port_windows.go`, `internal/port/port_unix.go`)
-- [x] Cross-platform cache and system cleanup (`reta clean`) with before/after disk and RAM summaries (`internal/clean/clean.go`, `internal/clean/clean_unix.go`, `internal/clean/clean_linux.go`, `internal/clean/clean_darwin.go`, `internal/clean/clean_windows.go`)
+- [x] Cross-platform listening port inspector, process killer, and Docker container listing/stopping (`reta port list|kill|docker`) wrapper via `reta-system` (`internal/port/port.go`)
+- [x] Cross-platform cache and system cleanup (`reta clean`) wrapper via `reta-system` with before/after disk and RAM summaries (`internal/clean/clean.go`)
 - [x] Installation diagnostics and auto-repair (`reta doctor --fix`) restoring `~/.reta/lib/` assets and checking tools/hooks (`internal/doctor/doctor.go`)
 - [x] Self-update (`reta update` via git rebase or SHA-256 verified GitHub release binaries with HUD restart) and uninstaller (`reta uninstall`) (`internal/lifecycle/lifecycle.go`)
 
@@ -69,5 +69,6 @@
 ### Tech Debt / Hardening
 - [x] Migrate `port` and `clean` Go unit/simulation tests (`internal/port/*_test.go`, `internal/clean/*_test.go`) and OS-specific integration suites (`tests/test_*.sh`, `tests/test_windows.ps1`) to `reta-system` CI workflows
 - [x] Migrate exporter Go unit tests and integration suites to `reta-export` CI workflows and verify end-to-end `reta c export|exports` clipboard pipeline
-- [ ] Update `internal/doctor/doctor.go`, `internal/lifecycle/lifecycle.go`, and installers (`install.sh`, `scripts/install.sh`, `scripts/install.ps1`) to validate and maintain `reta-system` and `reta-export` integrations
-- [ ] Update `internal/shell/shell.go` completions (`bash`, `zsh`, `powershell`) for `reta port`/`clean` wrapper parity and dynamic `reta export-<profile>` completion
+- [x] Update `internal/doctor/doctor.go`, `internal/lifecycle/lifecycle.go`, and installers (`install.sh`, `scripts/install.sh`, `scripts/install.ps1`) to validate and maintain `reta-system` and `reta-export` integrations (supporting `go.mod` local sibling `replace` directives in `../reta-apply`, `../reta-export`, `../reta-system`)
+- [x] Verify and update `internal/shell/shell.go` completions (`bash`, `zsh`, `powershell`) for `reta port`/`clean` wrapper parity
+- [ ] Add dynamic `reta export-<profile>` completion in `internal/shell/shell.go` alongside Phase 2 `.retaexport` profile support

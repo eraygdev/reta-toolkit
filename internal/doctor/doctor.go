@@ -1,12 +1,15 @@
 package doctor
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
+	"time"
 
 	reta "github.com/eraygdev/reta-toolkit"
 	"github.com/eraygdev/reta-toolkit/internal/adopt"
@@ -16,6 +19,18 @@ import (
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
+
+const (
+	goModFilename        = "go.mod"
+	integrationTimeout   = 5 * time.Second
+	mainBinaryImportPath = "github.com/eraygdev/reta-toolkit/cmd/reta"
+)
+
+var integratedModules = []string{
+	"github.com/eraygdev/reta-system",
+	"github.com/eraygdev/reta-export",
+	"github.com/eraygdev/reta-apply",
+}
 
 type doctorCounter struct {
 	ok   int
@@ -102,13 +117,15 @@ func runAutoFix(retaRoot string) {
 	fmt.Println("")
 }
 
-func checkBinaryAndPaths(dc *doctorCounter, retaRoot string) {
+func checkBinaryAndPaths(dc *doctorCounter, retaRoot string) string {
 	fmt.Println("Binary & Paths:")
 	if exePath, err := os.Executable(); err == nil {
 		dc.okMsg(fmt.Sprintf("executable: %s", exePath))
 	}
+	resolvedBin := ""
 	if resolved, err := exec.LookPath("reta"); err == nil {
 		dc.okMsg(fmt.Sprintf("reta on PATH (%s)", resolved))
+		resolvedBin = resolved
 	} else if runtime.GOOS == "windows" {
 		localBin := paths.WindowsBinDir()
 		if isOnPath(localBin) {
@@ -161,6 +178,94 @@ func checkBinaryAndPaths(dc *doctorCounter, retaRoot string) {
 			dc.okMsg(filepath.ToSlash(asset.rel))
 		} else {
 			dc.warnMsg(asset.hint)
+		}
+	}
+	return resolvedBin
+}
+
+func formatBuildModuleLabel(mod *debug.Module) string {
+	if mod.Replace != nil {
+		if mod.Replace.Version != "" && mod.Replace.Version != "(devel)" {
+			return fmt.Sprintf("%s -> %s", mod.Replace.Path, mod.Replace.Version)
+		}
+		return fmt.Sprintf("%s -> %s", mod.Version, mod.Replace.Path)
+	}
+	return mod.Version
+}
+
+func runParityProbe(binPath string, extraEnv []string, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), integrationTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binPath, args...)
+	cmd.Env = append(os.Environ(), "NO_COLOR=1")
+	if len(extraEnv) > 0 {
+		cmd.Env = append(cmd.Env, extraEnv...)
+	}
+	return cmd.Run()
+}
+
+func checkIntegrations(dc *doctorCounter, retaRoot, retaBin string) {
+	fmt.Println("")
+	fmt.Println("Integrations:")
+
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		depMap := make(map[string]*debug.Module, len(bi.Deps))
+		for _, dep := range bi.Deps {
+			depMap[dep.Path] = dep
+		}
+		isMainBinary := bi.Path == mainBinaryImportPath
+		for _, modPath := range integratedModules {
+			name := filepath.Base(modPath)
+			if dep, found := depMap[modPath]; found {
+				dc.okMsg(fmt.Sprintf("%s linked (%s)", name, formatBuildModuleLabel(dep)))
+			} else if isMainBinary {
+				dc.failMsg(fmt.Sprintf("%s missing from binary build info", name))
+			}
+		}
+	}
+
+	resolvedRoot := retaRoot
+	if evalRoot, err := filepath.EvalSymlinks(retaRoot); err == nil {
+		resolvedRoot = evalRoot
+	}
+	goModPath := filepath.Join(resolvedRoot, goModFilename)
+	if fsutil.FileExists(goModPath) {
+		replaces, err := fsutil.ParseLocalGoModReplaces(goModPath)
+		if err != nil {
+			dc.warnMsg(fmt.Sprintf("could not parse %s: %v", goModPath, err))
+		} else {
+			for _, rep := range replaces {
+				targetDir := rep.TargetPath
+				if !filepath.IsAbs(targetDir) {
+					targetDir = filepath.Clean(filepath.Join(resolvedRoot, filepath.FromSlash(rep.TargetPath)))
+				}
+				name := filepath.Base(rep.ModulePath)
+				if fsutil.FileExists(filepath.Join(targetDir, goModFilename)) {
+					dc.okMsg(fmt.Sprintf("local module %s -> %s", name, rep.TargetPath))
+				} else {
+					dc.failMsg(fmt.Sprintf("local module %s missing at %s (source rebuilds will fail)", name, targetDir))
+				}
+			}
+		}
+	}
+
+	if retaBin == "" {
+		return
+	}
+	parityChecks := []struct {
+		label string
+		env   []string
+		args  []string
+	}{
+		{"port wrapper parity (reta-system)", nil, []string{"port", "--help"}},
+		{"clean wrapper parity (reta-system)", nil, []string{"clean", "--help"}},
+		{"export wrapper parity (reta-export)", []string{"RETA_INTERNAL=1"}, []string{"export", "--help"}},
+	}
+	for _, chk := range parityChecks {
+		if err := runParityProbe(retaBin, chk.env, chk.args...); err == nil {
+			dc.okMsg(chk.label)
+		} else {
+			dc.failMsg(fmt.Sprintf("%s failed (run 'reta update --local' or reinstall)", chk.label))
 		}
 	}
 }
@@ -314,7 +419,8 @@ func Run(args []string) error {
 	}
 
 	var dc doctorCounter
-	checkBinaryAndPaths(&dc, retaRoot)
+	resolvedBin := checkBinaryAndPaths(&dc, retaRoot)
+	checkIntegrations(&dc, retaRoot, resolvedBin)
 	checkShellIntegration(&dc, home)
 	checkEnvironmentTools(&dc)
 
