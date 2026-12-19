@@ -1,72 +1,45 @@
 # Project Roadmap
 
-## CLI & Core Infrastructure
-- [x] Command dispatcher, alias routing, `RETA_INTERNAL=1` gating, outdated template checks, and HUD watcher config hooks (`cmd/reta/main.go`)
-- [x] Embedded `VERSION`, `templates/`, `lib/base.mk`, `lib/test.sh`, and `lib/check.sh` assets (`assets.go`)
-- [x] POSIX/GNU flag parser supporting bool, string, repeatable string-slice flags, `--` separator, and typed exit errors (`internal/cli/cli.go`)
-- [x] Centralized config, cache, binary, and completion path helpers with tilde expansion and OS-aware path checks (`internal/paths/paths.go`)
-- [x] File, text normalization (BOM/CRLF), binary detection, atomic file writes, git repository helpers, and language detection (`internal/fsutil/fsutil.go`, `internal/fsutil/git.go`, `internal/fsutil/lang.go`)
-- [x] Terminal ANSI palette (`NO_COLOR`/`FORCE_COLOR`), status printers, dry-run formatting, hint gating, interactive prompts, and Windows UTF-8/VT console setup (`internal/ui/ui.go`, `internal/ui/console_windows.go`)
+## CLI Core & Subsystem Adapters
+- [x] **Static Asset Embedding**: Embeds `VERSION`, `templates/*`, `lib/base.mk`, `lib/test.sh`, and `lib/check.sh` into the compiled `CGO_ENABLED=0` binary so scaffolding and repairs work without external template files (`assets.go`).
+- [x] **Command Dispatcher & Internal Gate**: Routes core commands, `help <cmd>`, `--version`/`-v`, and subsystem commands while blocking internal commands (`check-secrets`, `hint`, `template-check`, `export*`) unless `RETA_INTERNAL=1` is set (`cmd/reta/main.go`).
+- [x] **Outdated Template & HUD Hooks**: Prints outdated `.retasign` warnings to `stderr` for project commands (skipping help, internal, and watch worker invocations) and propagates `reta config hud` or `--reset` changes to active watchers (`cmd/reta/main.go`).
+- [x] **POSIX/GNU Flag Parser**: Parses boolean flags (rejecting `=value`), string flags (`--flag=val` or `--flag val`), repeatable string slices, and `--` end-of-options markers, returning `ExitError` code `2` on invalid usage (`internal/cli/cli.go`).
+- [x] **Subsystem Registry & Parity Probes**: Registers `clean`, `port`, `apply`, and `export` descriptors with exact, alias, and prefix (`export-`) matching plus a 5-second timeout `RunParityProbe` running with `NO_COLOR=1` (`internal/subsystem/subsystem.go`, `internal/modules/modules.go`).
+- [x] **External Module Adapters**: Integrates `reta-apply` (alias `a`), `reta-export` (`Hidden`, `InternalOnly`), and `reta-system` (`clean`, `port`) by injecting host I/O, `paths.HomeDir`, clipboard callbacks, `.retasign` guards, and UI formatters (`internal/apply/apply.go`, `internal/exporter/export.go`, `internal/clean/clean.go`, `internal/port/port.go`).
 
-## Project Scaffolding, Signatures & Makefile Adoption
-- [x] `.retasign` project signature generation, template version tracking, semver comparison, and outdated template notices (`internal/retasign/retasign.go`)
-- [x] Project scaffolding (`reta init`), existing Makefile conversion (`--convert`), and incremental updates (`--update`) with dry-run and agent file confirmation (`internal/projectinit/init.go`)
-- [x] Existing Makefile migration (`reta adopt-makefile`) with target collision detection, description extraction, `EDIT_HERE` markers, dynamic `BASE_MATRIX`, and managed block upgrades (`internal/adopt/adopt.go`)
-- [x] Makefile `# Next` target hint parser and printer (`internal/hint/hint.go`)
-- [x] Embedded starter project templates (`templates/Makefile`, `templates/.env.example`, `templates/.gitignore`, `templates/README.md`)
+## Project Scaffolding & Makefile Adoption
+- [x] **Project Signature & Semver Guard**: Writes `.retasign` with random 12-digit numeric IDs (`RETA*rid<12-digits>r`) and `template=<semver>`, validates project ownership in target or signed CWD subtrees, and compares 3-part semver with prerelease ordering (`internal/retasign/retasign.go`).
+- [x] **Project Initializer & Updater**: Scaffolds `templates/*`, generates `Makefile` with `BASE_MATRIX`, invokes subsystem `Scaffold` hooks (`.retaexport`), creates configurable `agents-file` from `agents-template`, and registers projects in `projects.txt` (`internal/projectinit/init.go`).
+- [x] **Safe Project Upgrade Mode**: Supports `reta init --update` (`--dry-run`, `--no-backup`) to refresh `# ===RETA*===`..`# ===========` blocks in `Makefile`, bump `.retasign`, update subsystem templates, and prompt before overwriting modified agent files (`internal/projectinit/init.go`).
+- [x] **Makefile Block Parser & Converter**: Tokenizes `Makefile`s with `\` continuations, nested conditionals, `define`/`endef`, and multi-line recipes, pulling descriptions from `help` recipes or adjacent comments (`<= 80` runes) into `##` annotations or `EDIT_HERE` tags (`internal/adopt/adopt.go`).
+- [x] **Makefile Collision & Upgrade Engine**: Comments out colliding `base.mk` targets (preserving `check` and `test`), demotes empty `# === ... ===` headers, collapses blank runs to 2 lines, backs up to `Makefile.bak`, and upgrades managed or legacy `RETA_BASE` blocks while aborting on unclosed markers (`internal/adopt/adopt.go`).
 
-## Environment Management & Secret Hygiene
-- [x] `.env` generation from `.env.example` (`reta init-env`) resolving `GENERATE_SECRET`, `AUTO_HASH` (bcrypt), and interactive prompts (`internal/envfile/init_env.go`, `internal/envfile/common.go`)
-- [x] Environment inspection and synchronization (`reta env check|list|diff|sync`) with duplicate-key warnings and value masking (`internal/envfile/env.go`)
-- [x] Secret and sensitive-file scanner (`reta check-secrets`) for git-tracked, staged (`--staged`), and working-tree files with inline ignore markers (`internal/secrets/check_secrets.go`)
-- [x] Git `pre-commit` hook management (`reta hook install|remove|status`) supporting subdirectories and worktrees (`internal/hook/hook.go`)
+## Shared Task Runner & Quality Tools
+- [x] **Cross-Platform Shared Makefile**: Exposes `help*`, Docker Compose, `clean*`, `port*`, `export*`, `git-sync`, `check-secrets`, `check`, and `test` targets, parses `_RETA_PROJ_OVERRIDES` via `awk` to avoid override warnings, and locates Git Bash/MSYS2 on Windows (`lib/base.mk`).
+- [x] **Docker-Aware Quality & Test Runner**: Runs `ruff check`/`format` (with interactive `--fix` on TTY), `mypy`, and `TEST_CMD` (defaulting to `tests/run.sh` or `pytest`) on host `.venv`/`venv`/PATH or running Compose containers, failing if zero checks run (`lib/check.sh`).
+- [x] **Bash Assertion Library & Hint Reader**: Provides zero-dependency assertions and isolated `mktemp -d` test execution (`lib/test.sh`), while `reta hint` parses `# Next [N]:` comments above targets in `Makefile` or `base.mk` when `RETA_HINTS` is enabled (`internal/hint/hint.go`).
 
-## AI Context Export, Code Apply & Clipboard (Host Integrations)
-- [x] AI context export integration (`reta export`) thin wrapper delegating to `reta-export` library contract (`internal/exporter/export.go`)
-- [x] Interactive AI patch review, Web Diff UI, background clipboard HUD watcher, and undo/redo integration via `reta-apply` (`internal/apply/apply.go`)
-- [x] Reusable prompt store and export clipboard commands (`reta c set|desc|order|list|show|rm|export|exports`) consuming exporter handoff contract (`internal/clip/clip.go`)
-- [x] Cross-platform clipboard text and file-object copy/paste for Linux (`wl-copy`/`xclip`/`xsel`), macOS (`pbcopy`/`pbpaste`/`osascript`), and Windows Win32 API (`internal/clip/clipboard_linux.go`, `internal/clip/clipboard_darwin.go`, `internal/clip/clipboard_windows.go`)
+## Environment & Secret Hygiene
+- [x] **Secret-Generating Env Setup**: `reta init-env` requires `.retasign`, strips BOM/CRLF, preserves `export ` and quoted values, resolves `GENERATE_SECRET` (64-char hex via `crypto/rand`), `AUTO_HASH` (`bcrypt` via TTY password), and empty prompts, and writes `.env` with `0o600` (`internal/envfile/init_env.go`, `internal/envfile/common.go`).
+- [x] **Env Inspection & Synchronization**: `reta env check|list|diff|sync` requires `.retasign`, warns on duplicate keys, masks values (`***` for `>3` chars, `*` for `1-3` unless `--show`), and appends missing `.env.example` keys into `.env` with `--dry-run` support (`internal/envfile/env.go`).
+- [x] **Secret & Sensitive File Scanner**: `reta check-secrets` (`RETA_INTERNAL=1`) scans files `<= 1 MB` (skipping binaries with NUL in first 4096 bytes, test paths, `.env.example`/`.sample`/`.template`, and `# check-secrets: ignore` lines) for `.env*`, key files, and 8 API key/private key regexes across staged, tracked, or working-tree files (`internal/secrets/check_secrets.go`).
+- [x] **Git Pre-Commit Hook Manager**: `reta hook [install|remove|status]` resolves git toplevel and common dir across subdirectories/worktrees, requires `.retasign`, installs an executable (`0o755`) `check-secrets --staged` hook, prompts before replacing foreign hooks, and removes only reta-owned hooks (`internal/hook/hook.go`).
 
-## Configuration, Project Search & Shell Integration
-- [x] Persistent configuration management (`reta config`) with validation, load-time sanitization, and `--reset` (`internal/config/config.go`)
-- [x] Recursive `.retasign` project discovery, project cache validation, collision disambiguation, and `rcd` jump target storage (`internal/search/search.go`)
-- [x] `rcd` shell hook (`reta shell-init`) and command completion scripts (`reta completion`) for Bash, Zsh, and PowerShell (`internal/shell/shell.go`)
+## Clipboard & Prompt Manager
+- [x] **Reusable Prompt & Export Store**: `reta c` (`copy`) stores `text` and live `file` prompts in `~/.config/reta/prompts.json` (`0o600`), enforcing `<= 12` rune names, 13 reserved names, 10 MB file caps, binary/empty checks, `--desc`/`--order`, `-v` width truncation, and `export`/`exports` file copying (`internal/clip/clip.go`).
+- [x] **OS-Native Clipboard Backends**: Supports text and file-object copy/paste via `wl-copy`/`wl-paste`/`xclip`/`xsel`/`text/uri-list` on Linux, `pbcopy`/`pbpaste`/`osascript` file aliases on macOS, and Win32 `CF_UNICODETEXT` (5 retries, 32 MB read cap) and `CF_HDROP` UTF-16 `DROPFILES` on Windows (`internal/clip/clipboard_linux.go`, `internal/clip/clipboard_darwin.go`, `internal/clip/clipboard_windows.go`).
 
-## System Utilities, Diagnostics & Lifecycle
-- [x] Listening port inspector, process killer, and Docker manager (`reta port ...`) thin integration wrapper via `reta-system` (`internal/port/port.go`)
-- [x] System and cache cleanup utility (`reta clean ...`) thin integration wrapper via `reta-system` (`internal/clean/clean.go`)
-- [x] Installation diagnostics and auto-repair (`reta doctor --fix`) restoring `~/.reta/lib/` assets and checking tools/hooks (`internal/doctor/doctor.go`)
-- [x] Self-update (`reta update` via git rebase or SHA-256 verified GitHub release binaries with HUD restart) and uninstaller (`reta uninstall`) (`internal/lifecycle/lifecycle.go`)
+## Search, Shell Integration & Configuration
+- [x] **Project Discovery & Jump Cache**: `reta search` maintains `~/.config/reta/projects.txt`, prunes missing/skipped/unsigned entries (or prompts to sign), walks `$HOME` up to `search-depth` (default `4`) skipping symlinks and `scanSkipDirs`, resolves numeric/exact/partial queries, disambiguates duplicate names with IDs, and writes `~/.cache/reta/last_path` (`internal/search/search.go`).
+- [x] **Shell Hooks & Dynamic Completions**: `shell-init` and `completion` output `bash`, `zsh`, and `powershell` scripts (including `rcd`, PowerShell `prompt` CWD tracking in `terminals/<PID>.cwd`, and `--watch-ensure`) backed by `reta __complete` with `__files__`/`__dirs__` directives (`internal/shell/shell.go`).
+- [x] **Persistent Settings Manager**: `reta config` reads/writes `~/.config/reta/config` (`--reset` deletes it), enforcing valid editors, `hud`/`hints`/`learn` toggles, `hud-browser`, `hud-monitor` (`-1`/`0`/`1`), `search-depth >= 1`, control-char rejection, and relative-only `agents-file` paths (`internal/config/config.go`).
 
-## Shared Make Library & Installers
-- [x] Shared GNU Make library with Docker Compose, Git, generic export passthroughs, secret scan, quality/test targets, override detection, and Windows Git Bash resolution (`lib/base.mk`)
-- [x] Docker-aware quality and test runner for `ruff`, `mypy`, and `TEST_CMD` (`lib/check.sh`)
-- [x] Zero-dependency Bash assertion and test runner library (`lib/test.sh`)
-- [x] Source build installer (`install.sh`) and SHA-256 verified prebuilt release installers (`scripts/install.sh`, `scripts/install.ps1`)
+## Diagnostics, Lifecycle & Infrastructure
+- [x] **Installation Doctor & Asset Repair**: `reta doctor` inspects binary PATH, macOS quarantine `xattr`, `~/.reta` symlinks/assets, Go `debug.ReadBuildInfo` module deps, local `go.mod` replace targets, shell RC/completion hooks, and OS tools; `--fix` repairs `lib/{base.mk,test.sh,check.sh}` unless `.git` exists (`internal/doctor/doctor.go`).
+- [x] **Self-Update & Safe Uninstall**: `reta update` supports git rebase pulls (including clean local `go.mod` replace repos), `--local` (`install.sh` or `go build`), and `--binary` (GitHub API, SHA-256 `checksums.txt`, 100 MB cap, Windows `.old` swap) with HUD restart; `reta uninstall` validates symlink containment (`IsWithinDir`) and `~/.reta` markers before deletion (`internal/lifecycle/lifecycle.go`).
+- [x] **Source & Release Installers**: `install.sh` validates local `go.mod` replaces, builds `CGO_ENABLED=0` binaries, and patches `# ===RETA*===` `rcd` blocks; `scripts/install.sh` and `scripts/install.ps1` fetch latest GitHub releases, verify SHA-256 checksums, update PATH/quarantine/PowerShell `$PROFILE`, and run `doctor --fix` (`install.sh`, `scripts/install.sh`, `scripts/install.ps1`).
+- [x] **Shared File, Path & UI Utilities**: Provides atomic temp+rename writes (`0o600` for private files), BOM/CRLF normalization, test-path/language detection, OS-cased path containment (`IsWithinDir`), Windows UTF-8 (`CP 65001`) + ANSI console setup, and `NO_COLOR`/`FORCE_COLOR` palettes (`internal/fsutil/fsutil.go`, `internal/fsutil/git.go`, `internal/fsutil/lang.go`, `internal/paths/paths.go`, `internal/ui/ui.go`, `internal/ui/console_windows.go`).
 
-## Testing & CI/CD
-- [x] Go unit, simulation, and runtime test suites with shared test fixtures (`cmd/reta/main_test.go`, `internal/*/*_test.go`, `internal/testutil/testutil.go`)
-- [x] Bash and PowerShell CLI/runtime integration test suites (`tests/run.sh`, `tests/lib.sh`, `tests/test_*.sh`, `tests/test_windows.ps1`)
-- [x] GitHub Actions workflows for cross-platform test suites, tagged multi-architecture binary releases, and interactive debug sessions (`.github/workflows/test.yml`, `.github/workflows/release.yml`, `.github/workflows/debug.yml`)
-
----
-
-### Phase 1 (MVP / Core Subsystem Decoupling)
-- [x] Initialize standalone modules (`reta-apply`, `reta-export`, `reta-system`) with shared integration contracts
-- [x] Replace internal port inspection and clean implementations in `reta` with thin wrappers delegating to `reta-system`
-- [x] Replace internal export implementation in `reta` with a thin wrapper delegating to `reta-export`
-- [x] Maintain clipboard pipeline integrity (`reta c export|exports`) through clean library API handoff contracts
-
-### Phase 2 (Zero-Knowledge Subsystem Protocol)
-- [x] Implement opaque CLI dispatch for `export` / `export-*` forwarding raw arguments, clipboard handoff (`CopyFile`), and exit codes to `reta-export`
-- [x] Extend opaque CLI dispatch in `cmd/reta/main.go` for `apply` (`reta-apply`)
-- [x] Extend opaque CLI dispatch in `cmd/reta/main.go` for remaining subsystem namespaces (`port`, `clean`)
-- [x] Remove hardcoded `templates/.exportignore` from `reta` and delegate `.retaexport` v3 scaffolding (`##NEW`, `##NEWTREE`, `##INCLUDE`/`##DETAILED`/`##HIDDEN`/`##TREE`) and managed-block `--update` migrations to `reta-export`
-- [ ] Extend pluggable scaffolding protocol for remaining subsystems (`reta-system` / `reta-apply`)
-- [x] Add generic Makefile passthroughs in `lib/base.mk` (`export:`, `export-%:`, `port:`, `clean:`, `clean-%:`) delegating to `reta` CLI without hardcoding export profiles or output filenames
-
-### Tech Debt / Hardening
-- [x] Update `internal/doctor/doctor.go`, `internal/lifecycle/lifecycle.go`, and installers (`install.sh`, `scripts/install.sh`, `scripts/install.ps1`) to support standalone sibling module builds via `go.mod` `replace` directives
-- [x] Delegate `export` / `export-*` completion requests and diagnostic checks in `internal/exporter/export.go` directly to `reta-export` hooks (`Complete`, `Diagnose`)
-- [x] Delegate completion, diagnostics, notice skip, and HUD lifecycle hooks for `apply` directly to `reta-apply`
-- [x] Delegate completion and module-specific diagnostics for remaining subsystems (`port`, `clean`) directly to subsystem hooks
+## Testing & CI Automation
+- [x] **Cross-Platform Test & Release Suites**: Combines `internal/testutil` Go fixtures, `tests/run.sh` (`go test` + `tests/test_*.sh`), `tests/test_windows.ps1`, host shell syntax checks (`bash`, `zsh`, `pwsh`), cross-OS test-binary builds, and GitHub Actions test/release matrix workflows (`internal/testutil/testutil.go`, `tests/run.sh`, `tests/test_windows.ps1`, `internal/shell/shell_runtime_test.go`, `.github/workflows/test.yml`, `.github/workflows/release.yml`).
