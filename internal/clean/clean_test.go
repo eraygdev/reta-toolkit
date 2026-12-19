@@ -25,7 +25,11 @@ func TestCleanCLIWrapper(t *testing.T) {
 	}
 
 	desc := Subsystem()
-	if comp := desc.Complete(subsystem.CompletionRequest{}); len(comp) == 0 {
+	if comp := desc.Complete(subsystem.CompletionRequest{ArgIndex: 2}); len(comp) == 0 {
 		t.Fatal("expected clean completions")
+	}
+	diags := desc.Diagnose(subsystem.DoctorContext{})
+	if len(diags) == 0 || diags[0].Section != subsystem.SectionEnvironment {
+		t.Fatalf("unexpected clean environment diagnostics: %+v", diags)
 	}
 }

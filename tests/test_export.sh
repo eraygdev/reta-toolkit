@@ -231,10 +231,11 @@ run_test "make export-code excludes tests and README"        test_make_export_co
 test_make_export_new_and_newtree_blocks() {
     command -v make >/dev/null 2>&1 || return 0
     setup_fake_home
-    mkdir -p src assets
+    mkdir -p src assets docs
     write_retasign
     echo "package main" > src/main.go
     echo "png" > assets/logo.png
+    echo "# Secret" > docs/secret.md
     cat > .retaexport <<'EOF'
 ##NEWTREE assets
 assets/
@@ -249,9 +250,13 @@ RETA_BASE := $(HOME)/.reta/lib/base.mk
 include $(RETA_BASE)
 EOF
 
-    HOME="$PWD/fakehome" make --no-print-directory export-app SRC=./src >/dev/null
+    HOME="$PWD/fakehome" make --no-print-directory export-app >/dev/null
     assert_file_exists exports/export_app.md
-    assert_contains "$(cat exports/export_app.md)" "main.go"
+    local app_out
+    app_out=$(cat exports/export_app.md)
+    assert_contains "$app_out" "src/main.go"
+    assert_contains "$app_out" "## Tree: \`assets\`"
+    assert_not_contains "$app_out" "secret.md"
 
     HOME="$PWD/fakehome" make --no-print-directory export-assets >/dev/null
     assert_file_exists exports/tree_assets.md

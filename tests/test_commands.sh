@@ -433,11 +433,20 @@ test_wrapper_parity_smoke() {
     assert_exit_code 0 env RETA_INTERNAL=1 NO_COLOR=1 "$RETA_BIN" export --help
     assert_exit_code 2 env RETA_INTERNAL=1 NO_COLOR=1 "$RETA_BIN" export --unknown
 
+    local top_comp port_comp
     for shell_name in bash zsh powershell; do
         comp_out=$(NO_COLOR=1 "$RETA_BIN" completion "$shell_name")
-        assert_contains "$comp_out" "port"
-        assert_contains "$comp_out" "clean"
-        assert_contains "$comp_out" "docker"
+        assert_contains "$comp_out" "reta __complete $shell_name"
+
+        top_comp=$(NO_COLOR=1 "$RETA_BIN" __complete "$shell_name" 1 "")
+        assert_contains "$top_comp" "port"
+        assert_contains "$top_comp" "clean"
+        assert_contains "$top_comp" "apply"
+
+        port_comp=$(NO_COLOR=1 "$RETA_BIN" __complete "$shell_name" 2 port "")
+        assert_contains "$port_comp" "list"
+        assert_contains "$port_comp" "kill"
+        assert_contains "$port_comp" "docker"
     done
 }
 

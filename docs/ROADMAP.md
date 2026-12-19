@@ -60,7 +60,7 @@
 ### Phase 2 (Zero-Knowledge Subsystem Protocol)
 - [x] Implement opaque CLI dispatch for `export` / `export-*` forwarding raw arguments, clipboard handoff (`CopyFile`), and exit codes to `reta-export`
 - [x] Extend opaque CLI dispatch in `cmd/reta/main.go` for `apply` (`reta-apply`)
-- [ ] Extend opaque CLI dispatch in `cmd/reta/main.go` for remaining subsystem namespaces (`port`, `clean`)
+- [x] Extend opaque CLI dispatch in `cmd/reta/main.go` for remaining subsystem namespaces (`port`, `clean`)
 - [x] Remove hardcoded `templates/.exportignore` from `reta` and delegate `.retaexport` v3 scaffolding (`##NEW`, `##NEWTREE`, `##INCLUDE`/`##DETAILED`/`##HIDDEN`/`##TREE`) and managed-block `--update` migrations to `reta-export`
 - [ ] Extend pluggable scaffolding protocol for remaining subsystems (`reta-system` / `reta-apply`)
 - [x] Add generic Makefile passthroughs in `lib/base.mk` (`export:`, `export-%:`, `port:`, `clean:`, `clean-%:`) delegating to `reta` CLI without hardcoding export profiles or output filenames
@@ -69,4 +69,4 @@
 - [x] Update `internal/doctor/doctor.go`, `internal/lifecycle/lifecycle.go`, and installers (`install.sh`, `scripts/install.sh`, `scripts/install.ps1`) to support standalone sibling module builds via `go.mod` `replace` directives
 - [x] Delegate `export` / `export-*` completion requests and diagnostic checks in `internal/exporter/export.go` directly to `reta-export` hooks (`Complete`, `Diagnose`)
 - [x] Delegate completion, diagnostics, notice skip, and HUD lifecycle hooks for `apply` directly to `reta-apply`
-- [ ] Delegate completion and module-specific diagnostics for remaining subsystems (`port`, `clean`) directly to subsystem hooks
+- [x] Delegate completion and module-specific diagnostics for remaining subsystems (`port`, `clean`) directly to subsystem hooks

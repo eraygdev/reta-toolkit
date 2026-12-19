@@ -1,6 +1,7 @@
 package clean
 
 import (
+	"context"
 	"errors"
 	"os"
 
@@ -41,9 +42,7 @@ func buildDeps() libsystem.Deps {
 	}
 }
 
-// Run executes the clean command via reta-system.
-func Run(args []string) error {
-	err := libsystem.RunCleanWithDeps(args, buildDeps())
+func wrapCleanError(err error) error {
 	if err == nil {
 		return nil
 	}
@@ -57,26 +56,79 @@ func Run(args []string) error {
 	return cli.Wrap(1, err, "clean")
 }
 
-func completeClean(_ subsystem.CompletionRequest) []string {
-	return []string{"-h", "--help"}
+// Run executes the clean command via reta-system.
+func Run(args []string) error {
+	return wrapCleanError(libsystem.Execute(libsystem.ExecuteRequest{
+		Subcommand: "clean",
+		Args:       args,
+	}, buildDeps()))
+}
+
+func completeClean(req subsystem.CompletionRequest) []string {
+	cursorIdx := 0
+	if req.ArgIndex >= 2 {
+		cursorIdx = req.ArgIndex - 2
+	}
+	res := libsystem.Complete(context.Background(), "clean", req.Words, cursorIdx)
+	if res.Directive == libsystem.CompletionDirectiveNoMatches {
+		return nil
+	}
+	out := make([]string, 0, len(res.Candidates)+1)
+	out = append(out, res.Candidates...)
+	switch res.Directive {
+	case libsystem.CompletionDirectiveFallbackFiles:
+		out = append(out, subsystem.CompleteFilesDirective)
+	case libsystem.CompletionDirectiveFallbackDirs:
+		out = append(out, subsystem.CompleteDirsDirective)
+	}
+	return out
 }
 
 func diagnoseClean(ctx subsystem.DoctorContext) []subsystem.Diagnostic {
-	if ctx.RetaBin == "" {
-		return nil
+	var diags []subsystem.Diagnostic
+	if ctx.RetaBin != "" {
+		if err := subsystem.RunParityProbe(ctx.RetaBin, nil, "clean", "--help"); err != nil {
+			diags = append(diags, subsystem.Diagnostic{
+				Section: subsystem.SectionIntegrations,
+				Status:  subsystem.StatusFail,
+				Message: "clean wrapper parity (reta-system) failed (run 'reta update --local' or reinstall)",
+			})
+		} else {
+			diags = append(diags, subsystem.Diagnostic{
+				Section: subsystem.SectionIntegrations,
+				Status:  subsystem.StatusOK,
+				Message: "clean wrapper parity (reta-system)",
+			})
+		}
 	}
-	if err := subsystem.RunParityProbe(ctx.RetaBin, nil, "clean", "--help"); err != nil {
-		return []subsystem.Diagnostic{{
-			Section: subsystem.SectionIntegrations,
-			Status:  subsystem.StatusFail,
-			Message: "clean wrapper parity (reta-system) failed (run 'reta update --local' or reinstall)",
-		}}
+	libDiags := libsystem.Diagnose(context.Background(), libsystem.DoctorContext{
+		Subcommand: "clean",
+		Root:       ".",
+		HomeDir:    paths.HomeDir,
+	}, buildDeps())
+	for _, d := range libDiags {
+		var status subsystem.DiagnosticStatus
+		switch d.Status {
+		case libsystem.DiagnosticOK:
+			status = subsystem.StatusOK
+		case libsystem.DiagnosticWarn:
+			status = subsystem.StatusWarn
+		case libsystem.DiagnosticError:
+			status = subsystem.StatusFail
+		default:
+			status = subsystem.StatusDim
+		}
+		section := subsystem.SectionIntegrations
+		if d.Section == libsystem.SectionEnvironment {
+			section = subsystem.SectionEnvironment
+		}
+		diags = append(diags, subsystem.Diagnostic{
+			Section: section,
+			Status:  status,
+			Message: d.Message,
+		})
 	}
-	return []subsystem.Diagnostic{{
-		Section: subsystem.SectionIntegrations,
-		Status:  subsystem.StatusOK,
-		Message: "clean wrapper parity (reta-system)",
-	}}
+	return diags
 }
 
 // Subsystem returns clean subsystem descriptor.
@@ -88,7 +140,10 @@ func Subsystem() subsystem.Descriptor {
 		Order:      10,
 		ModulePath: systemModulePath,
 		Run: func(inv subsystem.Invocation) error {
-			return Run(inv.Args)
+			return wrapCleanError(libsystem.Execute(libsystem.ExecuteRequest{
+				Subcommand: inv.Command,
+				Args:       inv.Args,
+			}, buildDeps()))
 		},
 		Complete: completeClean,
 		Diagnose: diagnoseClean,

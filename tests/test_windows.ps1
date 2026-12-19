@@ -109,9 +109,19 @@ try {
     & $BinPath clean --help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "reta clean --help failed" }
     $psComp = (& $BinPath completion powershell | Out-String)
-    foreach ($token in @("'port'", "'clean'", "'docker'")) {
-        if ($psComp -notmatch [regex]::Escape($token)) {
-            throw "PowerShell completion missing $token"
+    if ($psComp -notmatch [regex]::Escape("reta __complete powershell")) {
+        throw "PowerShell completion missing dynamic __complete hook"
+    }
+    $psTopComp = (& $BinPath __complete powershell 1 "" | Out-String)
+    foreach ($token in @("port", "clean", "apply")) {
+        if ($psTopComp -notmatch "(?m)^$([regex]::Escape($token))\r?$") {
+            throw "PowerShell __complete missing top-level token '$token'"
+        }
+    }
+    $psPortComp = (& $BinPath __complete powershell 2 port "" | Out-String)
+    foreach ($token in @("list", "kill", "docker")) {
+        if ($psPortComp -notmatch "(?m)^$([regex]::Escape($token))\r?$") {
+            throw "PowerShell __complete port missing token '$token'"
         }
     }
 

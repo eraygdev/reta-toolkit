@@ -1,13 +1,13 @@
 package port
 
 import (
+	"context"
 	"errors"
 	"os"
-	"os/exec"
-	"runtime"
 
 	libsystem "github.com/eraygdev/reta-system"
 	"github.com/eraygdev/reta-toolkit/internal/cli"
+	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/subsystem"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
@@ -18,6 +18,7 @@ func buildDeps() libsystem.Deps {
 	return libsystem.Deps{
 		Stdout:     os.Stdout,
 		Stderr:     os.Stderr,
+		HomeDir:    paths.HomeDir,
 		NotifyOK:   ui.StatusOK,
 		NotifyWarn: ui.StatusWarn,
 		NotifyFail: ui.StatusFail,
@@ -41,9 +42,7 @@ func buildDeps() libsystem.Deps {
 	}
 }
 
-// Run executes the port command via reta-system.
-func Run(args []string) error {
-	err := libsystem.RunPortWithDeps(args, buildDeps())
+func wrapSystemError(err error) error {
 	if err == nil {
 		return nil
 	}
@@ -57,40 +56,63 @@ func Run(args []string) error {
 	return cli.Wrap(1, err, "port command")
 }
 
-func completePort(req subsystem.CompletionRequest) []string {
-	if req.ArgIndex <= 2 {
-		return []string{"list", "kill", "docker", "ps", "help", "-h", "--help"}
-	}
-	return []string{"-h", "--help"}
+// Run executes the port command via reta-system.
+func Run(args []string) error {
+	return wrapSystemError(libsystem.Execute(libsystem.ExecuteRequest{
+		Subcommand: "port",
+		Args:       args,
+	}, buildDeps()))
 }
 
-func portBackendDiagnostic() subsystem.Diagnostic {
-	switch runtime.GOOS {
-	case "linux":
-		if _, err := exec.LookPath("ss"); err == nil {
-			return subsystem.Diagnostic{Section: subsystem.SectionEnvironment, Status: subsystem.StatusOK, Message: "ss available (reta port)"}
-		}
-		if _, err := exec.LookPath("lsof"); err == nil {
-			return subsystem.Diagnostic{Section: subsystem.SectionEnvironment, Status: subsystem.StatusOK, Message: "lsof available (reta port)"}
-		}
-		return subsystem.Diagnostic{Section: subsystem.SectionEnvironment, Status: subsystem.StatusFail, Message: "neither ss nor lsof found (reta port won't work)"}
-	case "darwin":
-		if _, err := exec.LookPath("lsof"); err == nil {
-			return subsystem.Diagnostic{Section: subsystem.SectionEnvironment, Status: subsystem.StatusOK, Message: "lsof available (reta port)"}
-		}
-		return subsystem.Diagnostic{Section: subsystem.SectionEnvironment, Status: subsystem.StatusFail, Message: "lsof not found (reta port won't work)"}
-	case "windows":
-		if _, err := exec.LookPath("netstat"); err == nil {
-			return subsystem.Diagnostic{Section: subsystem.SectionEnvironment, Status: subsystem.StatusOK, Message: "netstat available (reta port)"}
-		}
-		return subsystem.Diagnostic{Section: subsystem.SectionEnvironment, Status: subsystem.StatusFail, Message: "netstat not found (reta port won't work)"}
-	default:
-		return subsystem.Diagnostic{Section: subsystem.SectionEnvironment, Status: subsystem.StatusWarn, Message: "port inspection support unknown on " + runtime.GOOS}
+func completePort(req subsystem.CompletionRequest) []string {
+	cursorIdx := 0
+	if req.ArgIndex >= 2 {
+		cursorIdx = req.ArgIndex - 2
 	}
+	res := libsystem.Complete(context.Background(), "port", req.Words, cursorIdx)
+	if res.Directive == libsystem.CompletionDirectiveNoMatches {
+		return nil
+	}
+	out := make([]string, 0, len(res.Candidates)+1)
+	out = append(out, res.Candidates...)
+	switch res.Directive {
+	case libsystem.CompletionDirectiveFallbackFiles:
+		out = append(out, subsystem.CompleteFilesDirective)
+	case libsystem.CompletionDirectiveFallbackDirs:
+		out = append(out, subsystem.CompleteDirsDirective)
+	}
+	return out
 }
 
 func diagnosePort(ctx subsystem.DoctorContext) []subsystem.Diagnostic {
-	diags := []subsystem.Diagnostic{portBackendDiagnostic()}
+	var diags []subsystem.Diagnostic
+	libDiags := libsystem.Diagnose(context.Background(), libsystem.DoctorContext{
+		Subcommand: "port",
+		Root:       ".",
+		HomeDir:    paths.HomeDir,
+	}, buildDeps())
+	for _, d := range libDiags {
+		var status subsystem.DiagnosticStatus
+		switch d.Status {
+		case libsystem.DiagnosticOK:
+			status = subsystem.StatusOK
+		case libsystem.DiagnosticWarn:
+			status = subsystem.StatusWarn
+		case libsystem.DiagnosticError:
+			status = subsystem.StatusFail
+		default:
+			status = subsystem.StatusDim
+		}
+		section := subsystem.SectionIntegrations
+		if d.Section == libsystem.SectionEnvironment {
+			section = subsystem.SectionEnvironment
+		}
+		diags = append(diags, subsystem.Diagnostic{
+			Section: section,
+			Status:  status,
+			Message: d.Message,
+		})
+	}
 	if ctx.RetaBin != "" {
 		if err := subsystem.RunParityProbe(ctx.RetaBin, nil, "port", "--help"); err != nil {
 			diags = append(diags, subsystem.Diagnostic{
@@ -118,7 +140,10 @@ func Subsystem() subsystem.Descriptor {
 		Order:      50,
 		ModulePath: systemModulePath,
 		Run: func(inv subsystem.Invocation) error {
-			return Run(inv.Args)
+			return wrapSystemError(libsystem.Execute(libsystem.ExecuteRequest{
+				Subcommand: inv.Command,
+				Args:       inv.Args,
+			}, buildDeps()))
 		},
 		Complete: completePort,
 		Diagnose: diagnosePort,
