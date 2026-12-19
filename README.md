@@ -62,7 +62,7 @@
 | Layer | Technology |
 | --- | --- |
 | Language | Go 1.26+ |
-| Dependencies | `github.com/eraygdev/reta-apply`, `golang.org/x/crypto`, `golang.org/x/term`, `golang.org/x/sys` |
+| Dependencies | `github.com/eraygdev/reta-apply`, `github.com/eraygdev/reta-system`, `golang.org/x/crypto`, `golang.org/x/term`, `golang.org/x/sys` |
 | Shared Task Runner | GNU Make (`lib/base.mk`) & Bash (`lib/check.sh`, `lib/test.sh`) |
 | Shell Integration | Bash, Zsh, PowerShell |
 | Testing | Go `testing`, Bash test suite (`tests/run.sh`), PowerShell (`tests/test_windows.ps1`) |
@@ -256,7 +256,7 @@ reta-toolkit/
 ├── internal/
 │   ├── adopt/              # Makefile parser and converter (dynamic target matrix)
 │   ├── apply/              # CLI wrapper for Web Diff UI, HUD watcher, and undo/redo (via reta-apply)
-│   ├── clean/              # Cross-platform system cleanup
+│   ├── clean/              # CLI wrapper for cross-platform system cleanup (via reta-system)
 │   ├── cli/                # Flag parser and exit-code error helpers
 │   ├── clip/               # Cross-platform prompt & file clipboard manager (`reta c`)
 │   ├── config/             # Persistent settings manager
@@ -268,7 +268,7 @@ reta-toolkit/
 │   ├── hook/               # Git pre-commit hook manager
 │   ├── lifecycle/          # Self-update and uninstall workflows
 │   ├── paths/              # Centralized config, cache, and path helpers
-│   ├── port/               # Cross-platform port & Docker manager
+│   ├── port/               # CLI wrapper for port & Docker manager (via reta-system)
 │   ├── projectinit/        # Project scaffolding (`reta init`)
 │   ├── retasign/           # `.retasign` project signature helpers
 │   ├── search/             # Project discovery and jump cache
