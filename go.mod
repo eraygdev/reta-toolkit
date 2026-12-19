@@ -16,6 +16,6 @@ require (
 )
 
 replace (
-	github.com/eraygdev/reta-export => ./reta-export
-	github.com/eraygdev/reta-system => ./reta-system
+	github.com/eraygdev/reta-export => ../reta-export
+	github.com/eraygdev/reta-system => ../reta-system
 )
