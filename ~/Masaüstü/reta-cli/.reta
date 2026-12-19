@@ -1,0 +1,8 @@
+# 1. Arka planda Ctrl+Z ile durdurulmuş job'ları temizle
+kill %2 %3 2>/dev/null || true
+
+# 2. Eski bağımsız ~/.reta klasörünü yedekle (sembolik bağ oluşabilmesi için)
+mv ~/.reta ~/.reta.bak
+
+# 3. Kurulumu yap, doctor ve tüm test paketini çalıştır
+./install.sh && reta doctor && make check

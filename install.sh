@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-RETA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RETA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 TARGET="$HOME/.local/bin"
 
 if [ -z "${NO_COLOR:-}" ] && { [ -t 1 ] || [ -n "${FORCE_COLOR:-}" ] || [ -n "${CLICOLOR_FORCE:-}" ]; }; then
@@ -44,6 +44,7 @@ else
         rm -f "$HOME/.reta"
     elif [ -e "$HOME/.reta" ]; then
         status_err "~/.reta exists but is not a symlink."
+        echo "Move or remove ~/.reta (e.g. 'mv ~/.reta ~/.reta.bak') and re-run ./install.sh." >&2
         exit 1
     fi
     ln -sfn "$RETA_DIR" "$HOME/.reta"

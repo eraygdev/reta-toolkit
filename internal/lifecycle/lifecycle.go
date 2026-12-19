@@ -228,7 +228,11 @@ func resolveGoModTargetDir(baseDir, rawTarget string) string {
 }
 
 func validateLocalGoModReplaces(buildDir string) error {
-	goModPath := filepath.Join(buildDir, goModFilename)
+	resolvedBuildDir := buildDir
+	if evalDir, err := filepath.EvalSymlinks(buildDir); err == nil {
+		resolvedBuildDir = evalDir
+	}
+	goModPath := filepath.Join(resolvedBuildDir, goModFilename)
 	if !fsutil.FileExists(goModPath) {
 		return nil
 	}
@@ -237,7 +241,7 @@ func validateLocalGoModReplaces(buildDir string) error {
 		return cli.Wrap(1, err, "reading %s", goModPath)
 	}
 	for _, rep := range replaces {
-		targetDir := resolveGoModTargetDir(buildDir, rep.TargetPath)
+		targetDir := resolveGoModTargetDir(resolvedBuildDir, rep.TargetPath)
 		if !fsutil.FileExists(filepath.Join(targetDir, goModFilename)) {
 			return cli.Exit(1, "local module replace for %s not found at %s (clone sibling repo or run 'reta update --binary')", rep.ModulePath, targetDir)
 		}
@@ -326,6 +330,9 @@ func resolveLocalBuildDir(retaRoot string) (string, error) {
 			buildDir = cwd
 		}
 	}
+	if resolved, err := filepath.EvalSymlinks(buildDir); err == nil {
+		buildDir = resolved
+	}
 	if _, statErr := os.Stat(filepath.Join(buildDir, "cmd", "reta")); statErr != nil {
 		return "", cli.Exit(1, "source files not found in %s (--local requires a git source checkout)", buildDir)
 	}
@@ -367,12 +374,16 @@ func localReinstallActionWith(deps lifecycleDeps) (string, error) {
 	if err != nil {
 		return "", cli.Wrap(1, err, "resolving install path")
 	}
-	if binPath, ok := tryInstallScript(retaRoot, targetBin, deps); ok {
+	buildDir, buildErr := resolveLocalBuildDir(retaRoot)
+	scriptDir := retaRoot
+	if buildErr == nil && buildDir != "" {
+		scriptDir = buildDir
+	}
+	if binPath, ok := tryInstallScript(scriptDir, targetBin, deps); ok {
 		return binPath, nil
 	}
-	buildDir, err := resolveLocalBuildDir(retaRoot)
-	if err != nil {
-		return "", err
+	if buildErr != nil {
+		return "", buildErr
 	}
 	if err := buildAndInstallBinary(buildDir, targetBin, deps); err != nil {
 		return "", err
