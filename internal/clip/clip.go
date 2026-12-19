@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	libexport "github.com/eraygdev/reta-export"
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/fsutil"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
@@ -939,6 +940,28 @@ func copyOneOffFile(rawPath string) error {
 	return nil
 }
 
+// CopyFileTo copies a file object to system clipboard.
+func CopyFileTo(w io.Writer, rawPath string) error {
+	if strings.TrimSpace(rawPath) == "" {
+		return fmt.Errorf("export file path is empty")
+	}
+	expanded := paths.ExpandTilde(rawPath)
+	absPath, err := filepath.Abs(expanded)
+	if err != nil {
+		absPath = expanded
+	}
+	if !fsutil.IsRegularFile(absPath) {
+		return fmt.Errorf("export file not found: %s", paths.DisplayPath(absPath))
+	}
+	if err := clipboardWriteFiles([]string{absPath}); err != nil {
+		return fmt.Errorf("clipboard error: %w", err)
+	}
+	if w != nil {
+		ui.StatusOK(w, fmt.Sprintf("Copied file %s to clipboard", paths.DisplayPath(absPath)))
+	}
+	return nil
+}
+
 func resolveExportFilePath(explicitFile string) (string, error) {
 	if strings.TrimSpace(explicitFile) != "" {
 		expanded := paths.ExpandTilde(explicitFile)
@@ -952,7 +975,10 @@ func resolveExportFilePath(explicitFile string) (string, error) {
 		return absPath, nil
 	}
 
-	for _, candidate := range []string{filepath.Join("exports", "project_export.md"), "project_export.md"} {
+	for _, candidate := range []string{
+		libexport.LatestExportPath(".", ""),
+		libexport.LatestExportPath(".", "."),
+	} {
 		absPath, err := filepath.Abs(candidate)
 		if err != nil {
 			absPath = candidate
@@ -1058,9 +1084,10 @@ func runCopyExports(args []string) error {
 		return cli.Exit(1, "%s", err.Error())
 	}
 
-	exportsDir, err := filepath.Abs("exports")
+	rawExportsDir := libexport.ExportsDir(".", "")
+	exportsDir, err := filepath.Abs(rawExportsDir)
 	if err != nil {
-		exportsDir = "exports"
+		exportsDir = rawExportsDir
 	}
 	if !fsutil.IsDir(exportsDir) {
 		return cli.Exit(1, "exports/ directory not found (run 'make export' first)")

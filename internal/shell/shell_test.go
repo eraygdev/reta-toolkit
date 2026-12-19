@@ -1,9 +1,11 @@
 package shell
 
 import (
+	"reflect"
 	"runtime"
 	"testing"
 
+	"github.com/eraygdev/reta-toolkit/internal/subsystem"
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
 )
 
@@ -36,13 +38,12 @@ func TestRunCompletionOutputs(t *testing.T) {
 	testutil.SilenceStdio(t)
 
 	cases := []struct {
-		shell      string
-		want       string
-		extraFlags []string
+		shell string
+		want  []string
 	}{
-		{"bash", "_reta_completions", []string{"hud-monitor", "--watch", "--watch-stop", "--watch-status", "--redo", "clean)", "list kill docker ps help"}},
-		{"zsh", "#compdef reta", []string{"hud-monitor", "--watch", "--watch-stop", "--watch-status", "--redo", "clean)", "list kill docker ps help"}},
-		{"powershell", "Register-ArgumentCompleter", []string{"'port'", "'clean'", "'list'", "'kill'", "'docker'"}},
+		{"bash", []string{"_reta_completions", "reta __complete bash", "__files__", "__dirs__"}},
+		{"zsh", []string{"#compdef reta", "reta __complete zsh", "_files", "_directories"}},
+		{"powershell", []string{"Register-ArgumentCompleter", "reta __complete powershell", "CompletionResult"}},
 	}
 
 	for _, tc := range cases {
@@ -51,14 +52,74 @@ func TestRunCompletionOutputs(t *testing.T) {
 				return RunCompletion([]string{tc.shell})
 			})
 			testutil.AssertExitCode(t, err, 0)
-			testutil.AssertContains(t, out, tc.want)
-			for _, cmd := range allCommands {
-				testutil.AssertContains(t, out, cmd)
-			}
-			for _, flag := range tc.extraFlags {
-				testutil.AssertContains(t, out, flag)
+			for _, w := range tc.want {
+				testutil.AssertContains(t, out, w)
 			}
 		})
+	}
+}
+
+func TestDynamicCompleteProtocol(t *testing.T) {
+	testutil.SilenceStdio(t)
+
+	top := ComputeCompletions([]string{"bash", "1", ""})
+	for _, want := range []string{"init", "port", "clean", "apply", "a", "--version"} {
+		found := false
+		for _, cand := range top {
+			if cand == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("top-level completions missing %q: %v", want, top)
+		}
+	}
+
+	cases := []struct {
+		name      string
+		args      []string
+		wantItems []string
+	}{
+		{"port_subcommands", []string{"bash", "2", "port", ""}, []string{"list", "kill", "docker", "ps", "help"}},
+		{"port_prefix_filter", []string{"zsh", "2", "port", "do"}, []string{"docker"}},
+		{"clean_flags", []string{"powershell", "2", "clean", "-"}, []string{"-h", "--help"}},
+		{"apply_flags_and_files", []string{"bash", "2", "apply", "--w"}, []string{"--watch", "--watch-fg", "--watch-stop", "--watch-status", subsystem.CompleteFilesDirective}},
+		{"export_prefix_dirs", []string{"bash", "3", "export-code", "--dir", ""}, []string{subsystem.CompleteDirsDirective}},
+		{"config_hud_monitor", []string{"bash", "3", "config", "hud-monitor", ""}, []string{"-1", "0", "1"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ComputeCompletions(tc.args)
+			for _, w := range tc.wantItems {
+				matched := false
+				for _, item := range got {
+					if item == w {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					t.Fatalf("ComputeCompletions(%v) = %v, missing %q", tc.args, got, w)
+				}
+			}
+		})
+	}
+
+	if got := ComputeCompletions([]string{"bash", "0"}); got != nil {
+		t.Fatalf("expected nil for invalid index, got %v", got)
+	}
+	if !reflect.DeepEqual(ComputeCompletions([]string{"bash", "3", "config", "agents-template", ""}), []string{subsystem.CompleteFilesDirective}) {
+		t.Fatal("expected file directive for config agents-template")
+	}
+
+	err, printed := testutil.CaptureStdoutErr(t, func() error {
+		return RunComplete([]string{"bash", "2", "port", "k"})
+	})
+	testutil.AssertExitCode(t, err, 0)
+	if printed != "kill\n" {
+		t.Fatalf("RunComplete = %q, want kill\\n", printed)
 	}
 }
 

@@ -7,7 +7,7 @@ require (
 	golang.org/x/term v0.48.0
 )
 
-require golang.org/x/sys v0.50.0
+require golang.org/x/sys v0.51.0
 
 require (
 	github.com/eraygdev/reta-apply v0.2.0

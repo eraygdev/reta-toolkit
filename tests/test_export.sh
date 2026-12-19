@@ -228,4 +228,35 @@ run_test "make help reflects DIR dynamically"                test_make_help_disp
 run_test "make export SRC=./src writes to project exports"   test_make_export_src_writes_to_project_exports_dir
 run_test "make export-c exports and copies file URI"         test_make_export_c_generates_and_invokes_clip
 run_test "make export-code excludes tests and README"        test_make_export_code_excludes_tests_and_readme
+test_make_export_new_and_newtree_blocks() {
+    command -v make >/dev/null 2>&1 || return 0
+    setup_fake_home
+    mkdir -p src assets
+    write_retasign
+    echo "package main" > src/main.go
+    echo "png" > assets/logo.png
+    cat > .retaexport <<'EOF'
+##NEWTREE assets
+assets/
+
+##NEW app
+##TREE assets
+##HIDDEN
+docs/
+EOF
+    cat > Makefile <<'EOF'
+RETA_BASE := $(HOME)/.reta/lib/base.mk
+include $(RETA_BASE)
+EOF
+
+    HOME="$PWD/fakehome" make --no-print-directory export-app SRC=./src >/dev/null
+    assert_file_exists exports/export_app.md
+    assert_contains "$(cat exports/export_app.md)" "main.go"
+
+    HOME="$PWD/fakehome" make --no-print-directory export-assets >/dev/null
+    assert_file_exists exports/tree_assets.md
+    assert_contains "$(cat exports/tree_assets.md)" "[1 .png · 3 bytes]"
+}
+
 run_test "make export-code-c exports and copies file URI"    test_make_export_code_c_exports_and_copies
+run_test "make export-<new> and <newtree> output names"     test_make_export_new_and_newtree_blocks

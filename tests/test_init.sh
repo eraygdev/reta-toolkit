@@ -4,12 +4,14 @@
 test_init_copies_templates() {
     mkdir -p fakehome
     HOME="$PWD/fakehome" "$RETA_BIN" init . >/dev/null
-    for f in Makefile .env.example .exportignore .gitignore README.md .retasign AGENTS.md; do
+    for f in Makefile .env.example .retaexport .gitignore README.md .retasign AGENTS.md; do
         assert_file_exists "$f"
     done
-    assert_contains "$(cat .exportignore)" "# DETAILED"
-    assert_contains "$(cat .exportignore)" "# HIDDEN"
-    assert_contains "$(cat .exportignore)" "# INCLUDE"
+    assert_file_not_exists .exportignore
+    assert_contains "$(cat .retaexport)" "# ===RETA*==="
+    assert_contains "$(cat .retaexport)" "# ==========="
+    assert_contains "$(cat .retaexport)" "Blocks: ##NEW"
+    assert_contains "$(cat .retaexport)" "##HIDDEN"
 
     local mk_content item
     mk_content=$(cat Makefile)
@@ -59,6 +61,24 @@ EOF
     assert_contains "$updated" "deploy:  ## Deploy service"
     assert_contains "$(cat .retasign)" "RETA*rid123456789012r"
     assert_contains "$(cat .retasign)" "template=$expected_ver"
+
+    cat > .retaexport <<'EOF'
+# ===RETA*===
+# outdated comment
+# ===========
+
+##NEW custom
+##HIDDEN
+tmp/
+EOF
+    HOME="$PWD/fakehome" NO_COLOR=1 "$RETA_BIN" init . --update >/dev/null
+    local exp_cfg
+    exp_cfg=$(cat .retaexport)
+    assert_not_contains "$exp_cfg" "# outdated comment"
+    assert_contains "$exp_cfg" "DO NOT EDIT THIS BLOCK"
+    assert_contains "$exp_cfg" "##NEW custom"
+    assert_contains "$exp_cfg" "##HIDDEN"
+    assert_contains "$exp_cfg" "tmp/"
 }
 
 test_init_agents_file_variants() {

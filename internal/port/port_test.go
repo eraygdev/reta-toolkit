@@ -3,6 +3,7 @@ package port
 import (
 	"testing"
 
+	"github.com/eraygdev/reta-toolkit/internal/subsystem"
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
 )
 
@@ -27,5 +28,15 @@ func TestPortCLIWrapper(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			testutil.AssertExitCode(t, Run(tc.args), tc.code)
 		})
+	}
+
+	desc := Subsystem()
+	comp := desc.Complete(subsystem.CompletionRequest{ArgIndex: 2})
+	if len(comp) == 0 || comp[0] != "list" {
+		t.Fatalf("unexpected port completions: %v", comp)
+	}
+	diags := desc.Diagnose(subsystem.DoctorContext{})
+	if len(diags) != 1 || diags[0].Section != subsystem.SectionEnvironment {
+		t.Fatalf("unexpected port environment diagnostics: %+v", diags)
 	}
 }

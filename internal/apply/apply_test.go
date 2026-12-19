@@ -8,6 +8,7 @@ import (
 	"github.com/eraygdev/reta-toolkit/internal/config"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
+	"github.com/eraygdev/reta-toolkit/internal/subsystem"
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
 )
 
@@ -108,4 +109,29 @@ func TestReadApplyMarkdownAndWatchStatusOutput(t *testing.T) {
 	testutil.AssertExitCode(t, config.Run([]string{"--", "hud-monitor", "-1"}), 0)
 	enabledOut := testutil.CaptureStdout(t, PrintWatchStatus)
 	testutil.AssertContains(t, enabledOut, "config hud=on, monitor=-1")
+}
+
+func TestApplySubsystemDescriptorAndHooks(t *testing.T) {
+	testutil.SetupEnv(t)
+
+	desc := Subsystem()
+	if !desc.ShouldSkipNotice([]string{FlagWatchWorker}) || !desc.ShouldSkipNotice([]string{FlagWatchEnsure}) {
+		t.Fatal("expected ShouldSkipNotice true for internal watch flags")
+	}
+	if desc.ShouldSkipNotice([]string{"patch.md"}) {
+		t.Fatal("expected ShouldSkipNotice false for regular file invocation")
+	}
+
+	idleOut := testutil.CaptureStdout(t, func() {
+		desc.SetHUD("off")
+		desc.SetHUD("invalid")
+	})
+	if idleOut != "" {
+		t.Fatalf("expected silent no-op when watcher is idle, got %q", idleOut)
+	}
+
+	comp := desc.Complete(subsystem.CompletionRequest{ArgIndex: 2})
+	if len(comp) == 0 || comp[len(comp)-1] != subsystem.CompleteFilesDirective {
+		t.Fatalf("unexpected apply completions: %v", comp)
+	}
 }

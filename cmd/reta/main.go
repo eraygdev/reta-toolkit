@@ -9,23 +9,21 @@ import (
 
 	reta "github.com/eraygdev/reta-toolkit"
 	"github.com/eraygdev/reta-toolkit/internal/adopt"
-	"github.com/eraygdev/reta-toolkit/internal/apply"
-	"github.com/eraygdev/reta-toolkit/internal/clean"
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/clip"
 	"github.com/eraygdev/reta-toolkit/internal/config"
 	"github.com/eraygdev/reta-toolkit/internal/doctor"
 	"github.com/eraygdev/reta-toolkit/internal/envfile"
-	"github.com/eraygdev/reta-toolkit/internal/exporter"
 	"github.com/eraygdev/reta-toolkit/internal/hint"
 	"github.com/eraygdev/reta-toolkit/internal/hook"
 	"github.com/eraygdev/reta-toolkit/internal/lifecycle"
-	"github.com/eraygdev/reta-toolkit/internal/port"
+	"github.com/eraygdev/reta-toolkit/internal/modules"
 	"github.com/eraygdev/reta-toolkit/internal/projectinit"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/search"
 	"github.com/eraygdev/reta-toolkit/internal/secrets"
 	"github.com/eraygdev/reta-toolkit/internal/shell"
+	"github.com/eraygdev/reta-toolkit/internal/subsystem"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
 
@@ -89,13 +87,6 @@ var commands = []command{
 		Run:   lifecycle.RunUninstall,
 	},
 	{
-		Name:  "clean",
-		Desc:  "Safe system cleanup with before/after disk and RAM summary.",
-		Group: "Utilities",
-		Order: 10,
-		Run:   clean.Run,
-	},
-	{
 		Name:  "search",
 		Desc:  "Search and jump across all reta projects (use 'rcd' shortcut to jump).",
 		Group: "Utilities",
@@ -103,19 +94,11 @@ var commands = []command{
 		Run:   search.Run,
 	},
 	{
-		Name:  "port",
-		Desc:  "List listening ports, or kill a process on a specific port.",
+		Name:  "adopt-makefile",
+		Desc:  "Convert an existing Makefile to use ~/.reta/lib/base.mk.",
 		Group: "Utilities",
-		Order: 50,
-		Run:   port.Run,
-	},
-	{
-		Name:    "apply",
-		Aliases: []string{"a"},
-		Desc:    "Interactively review and apply AI code edits.",
-		Group:   "Utilities",
-		Order:   54,
-		Run:     apply.Run,
+		Order: 40,
+		Run:   adopt.Run,
 	},
 	{
 		Name:    "c",
@@ -146,13 +129,6 @@ var commands = []command{
 		Order: 10,
 		Run:   doctor.Run,
 	},
-	{
-		Name:  "adopt-makefile",
-		Desc:  "Convert an existing Makefile to use ~/.reta/lib/base.mk.",
-		Group: "Utilities",
-		Order: 40,
-		Run:   adopt.Run,
-	},
 }
 
 const (
@@ -179,40 +155,21 @@ func runTemplateCheck(args []string) error {
 
 func shouldWarnOutdatedTemplate(cmdName string, args []string) bool {
 	switch cmdName {
-	case "init", "hint", "template-check", "export", "export-context", "check-secrets", "completion", "shell-init", "help":
+	case "init", "hint", "template-check", "check-secrets", "completion", "shell-init", "help", "__complete":
 		return false
 	}
-	for _, arg := range args {
-		if arg == "--help" || arg == "-h" || arg == apply.FlagWatchWorker || arg == apply.FlagWatchEnsure {
+	if hasHelpFlag(args) {
+		return false
+	}
+	if desc, ok := modules.Match(cmdName); ok {
+		if desc.InternalOnly {
+			return false
+		}
+		if desc.ShouldSkipNotice != nil && desc.ShouldSkipNotice(args) {
 			return false
 		}
 	}
 	return true
-}
-
-func handleConfigHUDChange(val string) {
-	switch val {
-	case config.SettingOn:
-		pid, isStarted, err := apply.StartBackgroundWatch(true)
-		if err != nil {
-			ui.StatusWarn(os.Stderr, fmt.Sprintf("could not start background HUD watcher: %v", err))
-			return
-		}
-		if isStarted {
-			ui.StatusOK(os.Stdout, fmt.Sprintf("Clipboard HUD watcher started in background (PID %d)", pid))
-		} else {
-			ui.StatusOK(os.Stdout, fmt.Sprintf("Clipboard HUD watcher is running (PID %d)", pid))
-		}
-	case config.SettingOff:
-		isStopped, pid, err := apply.StopBackgroundWatch()
-		if err != nil {
-			ui.StatusWarn(os.Stderr, fmt.Sprintf("could not stop HUD watcher: %v", err))
-			return
-		}
-		if isStopped {
-			ui.StatusOK(os.Stdout, fmt.Sprintf("Stopped clipboard HUD watcher (PID %d)", pid))
-		}
-	}
 }
 
 func hasFlagBeforeDoubleDash(args []string, flags ...string) bool {
@@ -254,6 +211,17 @@ func findCommand(name string) *command {
 	return nil
 }
 
+func dispatchSubsystemHelp(name string) (bool, error) {
+	desc, ok := modules.Match(name)
+	if !ok {
+		return false, nil
+	}
+	if desc.InternalOnly {
+		requireInternalEnv(desc.InternalErrorMsg)
+	}
+	return true, desc.Run(subsystem.Invocation{Command: name, Args: []string{"--help"}})
+}
+
 func printMainHelp(version string) {
 	c := ui.Colors()
 	fmt.Println("")
@@ -263,36 +231,54 @@ func printMainHelp(version string) {
 	fmt.Printf("  %sUsage:%s %sreta%s <command> [args...]\n", c.Dim, c.Reset, c.Bold, c.Reset)
 	fmt.Printf("         %sreta%s --version\n", c.Bold, c.Reset)
 
-	groupOrder := map[string]int{}
-	idx := 0
-	sorted := make([]command, len(commands))
-	copy(sorted, commands)
-	for _, cmd := range sorted {
-		if _, ok := groupOrder[cmd.Group]; !ok {
+	type helpEntry struct {
+		Name  string
+		Desc  string
+		Group string
+		Order int
+	}
+
+	groupOrder := map[string]int{
+		"Setup":       1,
+		"Utilities":   2,
+		"Diagnostics": 3,
+	}
+
+	entries := make([]helpEntry, 0, len(commands)+len(modules.Visible()))
+	for _, cmd := range commands {
+		entries = append(entries, helpEntry{Name: cmd.Name, Desc: cmd.Desc, Group: cmd.Group, Order: cmd.Order})
+	}
+	for _, desc := range modules.Visible() {
+		entries = append(entries, helpEntry{Name: desc.Name, Desc: desc.Desc, Group: desc.Group, Order: desc.Order})
+	}
+
+	idx := len(groupOrder)
+	for _, e := range entries {
+		if _, ok := groupOrder[e.Group]; !ok {
 			idx++
-			groupOrder[cmd.Group] = idx
+			groupOrder[e.Group] = idx
 		}
 	}
 
-	sort.Slice(sorted, func(i, j int) bool {
-		gi, gj := groupOrder[sorted[i].Group], groupOrder[sorted[j].Group]
+	sort.Slice(entries, func(i, j int) bool {
+		gi, gj := groupOrder[entries[i].Group], groupOrder[entries[j].Group]
 		if gi != gj {
 			return gi < gj
 		}
-		if sorted[i].Order != sorted[j].Order {
-			return sorted[i].Order < sorted[j].Order
+		if entries[i].Order != entries[j].Order {
+			return entries[i].Order < entries[j].Order
 		}
-		return sorted[i].Name < sorted[j].Name
+		return entries[i].Name < entries[j].Name
 	})
 
 	prevGroup := ""
-	for _, cmd := range sorted {
-		if cmd.Group != prevGroup {
+	for _, entry := range entries {
+		if entry.Group != prevGroup {
 			fmt.Println("")
-			fmt.Printf("  %s%s%s\n", c.Yellow, cmd.Group, c.Reset)
-			prevGroup = cmd.Group
+			fmt.Printf("  %s%s%s\n", c.Yellow, entry.Group, c.Reset)
+			prevGroup = entry.Group
 		}
-		fmt.Printf("  %s%-15s%s %s\n", c.Cyan, cmd.Name, c.Reset, cmd.Desc)
+		fmt.Printf("  %s%-15s%s %s\n", c.Cyan, entry.Name, c.Reset, entry.Desc)
 	}
 
 	fmt.Println("")
@@ -334,6 +320,9 @@ func main() {
 		if cmd := findCommand(rest[0]); cmd != nil {
 			handleExit(cmd.Run([]string{"--help"}))
 		}
+		if handled, err := dispatchSubsystemHelp(rest[0]); handled {
+			handleExit(err)
+		}
 		ui.PrintCommandError(os.Stderr, fmt.Sprintf("unknown command '%s'", rest[0]), "Try: reta help")
 		os.Exit(1)
 	}
@@ -345,12 +334,8 @@ func main() {
 	case "--version", "-v":
 		fmt.Println(version)
 		os.Exit(0)
-	}
-
-	switch cmdName {
-	case "export", "export-context":
-		requireInternalEnv("'reta export' cannot be run directly. Use 'make export' in a reta project instead.")
-		handleExit(exporter.Run(rest))
+	case "__complete":
+		handleExit(shell.RunComplete(rest))
 	case "check-secrets":
 		requireInternalEnv("'reta check-secrets' cannot be run directly. Use 'make check-secrets' (or 'reta hook install') instead.")
 		handleExit(secrets.Run(rest))
@@ -366,13 +351,20 @@ func main() {
 		retasign.WarnIfOutdated(".")
 	}
 
+	if desc, ok := modules.Match(cmdName); ok {
+		if desc.InternalOnly {
+			requireInternalEnv(desc.InternalErrorMsg)
+		}
+		handleExit(desc.Run(subsystem.Invocation{Command: cmdName, Args: rest}))
+	}
+
 	if cmd := findCommand(cmdName); cmd != nil {
 		err := cmd.Run(rest)
 		if err == nil && cmdName == "config" && !hasHelpFlag(rest) {
 			if hasFlagBeforeDoubleDash(rest, "--reset") {
-				handleConfigHUDChange(config.SettingOff)
+				modules.ApplyHUDSetting(config.SettingOff)
 			} else if len(rest) >= 2 && rest[0] == "hud" {
-				handleConfigHUDChange(rest[1])
+				modules.ApplyHUDSetting(rest[1])
 			}
 		}
 		handleExit(err)

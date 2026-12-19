@@ -13,7 +13,7 @@
 - [x] Project scaffolding (`reta init`), existing Makefile conversion (`--convert`), and incremental updates (`--update`) with dry-run and agent file confirmation (`internal/projectinit/init.go`)
 - [x] Existing Makefile migration (`reta adopt-makefile`) with target collision detection, description extraction, `EDIT_HERE` markers, dynamic `BASE_MATRIX`, and managed block upgrades (`internal/adopt/adopt.go`)
 - [x] Makefile `# Next` target hint parser and printer (`internal/hint/hint.go`)
-- [x] Embedded starter project templates (`templates/Makefile`, `templates/.env.example`, `templates/.exportignore`, `templates/.gitignore`, `templates/README.md`)
+- [x] Embedded starter project templates (`templates/Makefile`, `templates/.env.example`, `templates/.gitignore`, `templates/README.md`)
 
 ## Environment Management & Secret Hygiene
 - [x] `.env` generation from `.env.example` (`reta init-env`) resolving `GENERATE_SECRET`, `AUTO_HASH` (bcrypt), and interactive prompts (`internal/envfile/init_env.go`, `internal/envfile/common.go`)
@@ -21,10 +21,10 @@
 - [x] Secret and sensitive-file scanner (`reta check-secrets`) for git-tracked, staged (`--staged`), and working-tree files with inline ignore markers (`internal/secrets/check_secrets.go`)
 - [x] Git `pre-commit` hook management (`reta hook install|remove|status`) supporting subdirectories and worktrees (`internal/hook/hook.go`)
 
-## AI Context Export, Code Apply & Clipboard
-- [x] AI context Markdown exporter (`reta export`) wrapper via `reta-export` with `.exportignore` (`# DETAILED`, `# HIDDEN`, `# INCLUDE`) rules, `--code` filtering, `--clean-exports`, and ChatGPT/Gemini/Claude token estimation (`internal/exporter/export.go`)
-- [x] Interactive AI patch review, Web Diff UI, background clipboard HUD watcher, and `--undo`/`--redo` integration via `reta-apply` (`internal/apply/apply.go`)
-- [x] Reusable prompt store and export clipboard commands (`reta c set|desc|order|list|show|rm|export|exports`) (`internal/clip/clip.go`)
+## AI Context Export, Code Apply & Clipboard (Host Integrations)
+- [x] AI context export integration (`reta export`) thin wrapper delegating to `reta-export` library contract (`internal/exporter/export.go`)
+- [x] Interactive AI patch review, Web Diff UI, background clipboard HUD watcher, and undo/redo integration via `reta-apply` (`internal/apply/apply.go`)
+- [x] Reusable prompt store and export clipboard commands (`reta c set|desc|order|list|show|rm|export|exports`) consuming exporter handoff contract (`internal/clip/clip.go`)
 - [x] Cross-platform clipboard text and file-object copy/paste for Linux (`wl-copy`/`xclip`/`xsel`), macOS (`pbcopy`/`pbpaste`/`osascript`), and Windows Win32 API (`internal/clip/clipboard_linux.go`, `internal/clip/clipboard_darwin.go`, `internal/clip/clipboard_windows.go`)
 
 ## Configuration, Project Search & Shell Integration
@@ -33,13 +33,13 @@
 - [x] `rcd` shell hook (`reta shell-init`) and command completion scripts (`reta completion`) for Bash, Zsh, and PowerShell (`internal/shell/shell.go`)
 
 ## System Utilities, Diagnostics & Lifecycle
-- [x] Cross-platform listening port inspector, process killer, and Docker container listing/stopping (`reta port list|kill|docker`) wrapper via `reta-system` (`internal/port/port.go`)
-- [x] Cross-platform cache and system cleanup (`reta clean`) wrapper via `reta-system` with before/after disk and RAM summaries (`internal/clean/clean.go`)
+- [x] Listening port inspector, process killer, and Docker manager (`reta port ...`) thin integration wrapper via `reta-system` (`internal/port/port.go`)
+- [x] System and cache cleanup utility (`reta clean ...`) thin integration wrapper via `reta-system` (`internal/clean/clean.go`)
 - [x] Installation diagnostics and auto-repair (`reta doctor --fix`) restoring `~/.reta/lib/` assets and checking tools/hooks (`internal/doctor/doctor.go`)
 - [x] Self-update (`reta update` via git rebase or SHA-256 verified GitHub release binaries with HUD restart) and uninstaller (`reta uninstall`) (`internal/lifecycle/lifecycle.go`)
 
 ## Shared Make Library & Installers
-- [x] Shared GNU Make library with Docker Compose, Git, export, secret scan, quality/test targets, override detection, and Windows Git Bash resolution (`lib/base.mk`)
+- [x] Shared GNU Make library with Docker Compose, Git, generic export passthroughs, secret scan, quality/test targets, override detection, and Windows Git Bash resolution (`lib/base.mk`)
 - [x] Docker-aware quality and test runner for `ruff`, `mypy`, and `TEST_CMD` (`lib/check.sh`)
 - [x] Zero-dependency Bash assertion and test runner library (`lib/test.sh`)
 - [x] Source build installer (`install.sh`) and SHA-256 verified prebuilt release installers (`scripts/install.sh`, `scripts/install.ps1`)
@@ -51,24 +51,20 @@
 
 ---
 
-### Phase 1 (MVP / Core)
-- [x] Initialize `reta-system` Go module, package structure, and library/CLI integration contract matching `reta-apply`
-- [x] Migrate cross-platform `port` drivers (`internal/port/port.go`, `parse.go`, `port_linux.go`, `port_darwin.go`, `port_windows.go`, `port_unix.go`) and Docker container listing/stopping logic into `reta-system`
-- [x] Migrate cross-platform `clean` drivers (`internal/clean/clean.go`, `clean_unix.go`, `clean_linux.go`, `clean_darwin.go`, `clean_windows.go`) and before/after disk/RAM metric collectors into `reta-system`
-- [x] Replace `internal/port/` and `internal/clean/` in `reta` with thin integration wrappers bridging `reta port ...` and `reta clean ...` via `reta-system`, and wire `cmd/reta/main.go` dispatch (`internal/apply/apply.go` pattern)
-- [x] Initialize standalone `reta-export` repository (matching `reta-apply` library + CLI pattern) and migrate existing `internal/exporter/export.go` baseline (`.exportignore` `# DETAILED`/`# HIDDEN`/`# INCLUDE` rules, `--code`, `--clean-exports`, and ChatGPT/Gemini/Claude token estimation)
-- [x] Replace `internal/exporter/export.go` in `reta` with a thin integration wrapper bridging `reta export` via `reta-export` while preserving `internal/clip/clip.go` (`reta c export|exports`) handoff
+### Phase 1 (MVP / Core Subsystem Decoupling)
+- [x] Initialize standalone modules (`reta-apply`, `reta-export`, `reta-system`) with shared integration contracts
+- [x] Replace internal port inspection and clean implementations in `reta` with thin wrappers delegating to `reta-system`
+- [x] Replace internal export implementation in `reta` with a thin wrapper delegating to `reta-export`
+- [x] Maintain clipboard pipeline integrity (`reta c export|exports`) through clean library API handoff contracts
 
-### Phase 2 (Enhancements)
-- [ ] Implement `.retaexport` profile DSL parser in `reta-export` (replacing `.exportignore`) supporting command section headers and composable filter directives (e.g., client-only, server-only, server-docs-only presets)
-- [ ] Add built-in profile commands (`reta export-docs`, `reta export-test` / `reta export-tests`) and dynamic user-defined `reta export-<profile>` routing resolved from `.retaexport` (`cmd/reta/main.go`, `reta-export`)
-- [ ] Implement multi-language Repo Map symbol/dependency extractor in `reta-export` collecting project-wide file paths, function/symbol signatures, and import lists
-- [ ] Implement file-role summarization and token-optimized Repo Map section formatter integrated into `.retaexport` output
-- [ ] Migrate starter export template (`templates/.exportignore` -> `templates/.retaexport`), add `--update` migration support (`internal/projectinit/init.go`), and align `lib/base.mk` export targets
+### Phase 2 (Zero-Knowledge Subsystem Protocol)
+- [x] Implement opaque CLI dispatch for `export` / `export-*` forwarding raw arguments, clipboard handoff (`CopyFile`), and exit codes to `reta-export`
+- [ ] Extend opaque CLI dispatch in `cmd/reta/main.go` for remaining subsystem namespaces (`apply`, `port`, `clean`)
+- [x] Remove hardcoded `templates/.exportignore` from `reta` and delegate `.retaexport` v3 scaffolding (`##NEW`, `##NEWTREE`, `##INCLUDE`/`##DETAILED`/`##HIDDEN`/`##TREE`) and managed-block `--update` migrations to `reta-export`
+- [ ] Extend pluggable scaffolding protocol for remaining subsystems (`reta-system` / `reta-apply`)
+- [x] Add generic Makefile passthroughs in `lib/base.mk` (`export:`, `export-%:`, `port:`, `clean:`, `clean-%:`) delegating to `reta` CLI without hardcoding export profiles or output filenames
 
 ### Tech Debt / Hardening
-- [x] Migrate `port` and `clean` Go unit/simulation tests (`internal/port/*_test.go`, `internal/clean/*_test.go`) and OS-specific integration suites (`tests/test_*.sh`, `tests/test_windows.ps1`) to `reta-system` CI workflows
-- [x] Migrate exporter Go unit tests and integration suites to `reta-export` CI workflows and verify end-to-end `reta c export|exports` clipboard pipeline
-- [x] Update `internal/doctor/doctor.go`, `internal/lifecycle/lifecycle.go`, and installers (`install.sh`, `scripts/install.sh`, `scripts/install.ps1`) to validate and maintain `reta-system` and `reta-export` integrations (supporting `go.mod` local sibling `replace` directives in `../reta-apply`, `../reta-export`, `../reta-system`)
-- [x] Verify and update `internal/shell/shell.go` completions (`bash`, `zsh`, `powershell`) for `reta port`/`clean` wrapper parity
-- [ ] Add dynamic `reta export-<profile>` completion in `internal/shell/shell.go` alongside Phase 2 `.retaexport` profile support
+- [x] Update `internal/doctor/doctor.go`, `internal/lifecycle/lifecycle.go`, and installers (`install.sh`, `scripts/install.sh`, `scripts/install.ps1`) to support standalone sibling module builds via `go.mod` `replace` directives
+- [x] Delegate `export` / `export-*` completion requests and diagnostic checks in `internal/exporter/export.go` directly to `reta-export` hooks (`Complete`, `Diagnose`)
+- [ ] Delegate completion and module-specific diagnostics for remaining subsystems (`apply`, `port`, `clean`) directly to subsystem hooks

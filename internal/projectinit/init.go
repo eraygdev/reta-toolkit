@@ -13,11 +13,12 @@ import (
 	"github.com/eraygdev/reta-toolkit/internal/adopt"
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/config"
-	"github.com/eraygdev/reta-toolkit/internal/exporter"
 	"github.com/eraygdev/reta-toolkit/internal/fsutil"
+	"github.com/eraygdev/reta-toolkit/internal/modules"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/search"
+	"github.com/eraygdev/reta-toolkit/internal/subsystem"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
 
@@ -177,42 +178,74 @@ func updateAgentsFile(opts updateOptions) (bool, error) {
 	return true, nil
 }
 
-func updateExportIgnore(opts updateOptions) (bool, error) {
-	dst := filepath.Join(opts.targetDir, ".exportignore")
-	if !fsutil.FileExists(dst) {
-		tplBytes, err := fs.ReadFile(reta.TemplatesFS, "templates/.exportignore")
+func scaffoldSubsystemsInit(targetDir string, counts *initCounts) error {
+	req := subsystem.ScaffoldRequest{
+		TargetDir: targetDir,
+		IsDryRun:  false,
+		IsUpdate:  false,
+	}
+	for _, desc := range modules.All() {
+		if desc.Scaffold == nil {
+			continue
+		}
+		results, err := desc.Scaffold(req)
 		if err != nil {
-			return false, fmt.Errorf("reading template .exportignore: %w", err)
+			return cli.Wrap(1, err, "scaffolding %s templates", desc.Name)
 		}
-		if opts.dryRun {
-			ui.PrintDryRun(os.Stdout, ".exportignore (create)", string(tplBytes))
-			return true, nil
+		for _, res := range results {
+			switch res.Status {
+			case subsystem.ScaffoldSkipped:
+				if res.Detail != "" {
+					ui.StatusSkip(os.Stdout, fmt.Sprintf("%s (%s)", res.Name, res.Detail))
+				} else {
+					ui.StatusSkip(os.Stdout, res.Name)
+				}
+				counts.skipped++
+			default:
+				ui.StatusOK(os.Stdout, res.Name)
+				counts.copied++
+			}
 		}
-		if err := os.WriteFile(dst, tplBytes, fsutil.DefaultFilePerm); err != nil {
-			return false, fmt.Errorf("writing %s: %w", dst, err)
-		}
-		ui.StatusOK(os.Stdout, ".exportignore (created)")
-		return true, nil
 	}
+	return nil
+}
 
-	raw, err := os.ReadFile(dst)
-	if err != nil {
-		return false, fmt.Errorf("reading %s: %w", dst, err)
+func updateSubsystemTemplates(opts updateOptions) (bool, error) {
+	req := subsystem.ScaffoldRequest{
+		TargetDir: opts.targetDir,
+		IsDryRun:  opts.dryRun,
+		IsUpdate:  true,
 	}
-	updated, changed := exporter.EnsureExportIgnoreSections(string(raw))
-	if !changed {
-		ui.StatusSkip(os.Stdout, ".exportignore (already up to date)")
-		return false, nil
+	anyUpdated := false
+	for _, desc := range modules.All() {
+		if desc.Scaffold == nil {
+			continue
+		}
+		results, err := desc.Scaffold(req)
+		if err != nil {
+			return false, fmt.Errorf("updating %s templates: %w", desc.Name, err)
+		}
+		for _, res := range results {
+			switch res.Status {
+			case subsystem.ScaffoldPlanned:
+				ui.PrintDryRun(os.Stdout, res.Name, res.Content)
+				anyUpdated = true
+			case subsystem.ScaffoldCreated:
+				ui.StatusOK(os.Stdout, fmt.Sprintf("%s (created)", res.Name))
+				anyUpdated = true
+			case subsystem.ScaffoldUpdated:
+				ui.StatusOK(os.Stdout, fmt.Sprintf("updated %s", res.Name))
+				anyUpdated = true
+			case subsystem.ScaffoldSkipped:
+				if res.Detail != "" {
+					ui.StatusSkip(os.Stdout, fmt.Sprintf("%s (%s)", res.Name, res.Detail))
+				} else {
+					ui.StatusSkip(os.Stdout, res.Name)
+				}
+			}
+		}
 	}
-	if opts.dryRun {
-		ui.PrintDryRun(os.Stdout, ".exportignore", updated)
-		return true, nil
-	}
-	if err := os.WriteFile(dst, []byte(updated), fsutil.DefaultFilePerm); err != nil {
-		return false, fmt.Errorf("writing %s: %w", dst, err)
-	}
-	ui.StatusOK(os.Stdout, "updated .exportignore")
-	return true, nil
+	return anyUpdated, nil
 }
 
 func runUpdate(opts updateOptions) error {
@@ -249,9 +282,9 @@ func runUpdate(opts updateOptions) error {
 		}
 	}
 
-	exportIgnoreUpdated, err := updateExportIgnore(opts)
+	subsystemsUpdated, err := updateSubsystemTemplates(opts)
 	if err != nil {
-		return cli.Wrap(1, err, "updating .exportignore")
+		return cli.Wrap(1, err, "updating subsystem templates")
 	}
 
 	agentsUpdated, err := updateAgentsFile(opts)
@@ -268,7 +301,7 @@ func runUpdate(opts updateOptions) error {
 		fmt.Println("Dry run complete. No files were modified.")
 		return nil
 	}
-	if !mkUpdated && !sigUpdated && !exportIgnoreUpdated && !agentsUpdated {
+	if !mkUpdated && !sigUpdated && !subsystemsUpdated && !agentsUpdated {
 		fmt.Println("Project is already up to date.")
 		return nil
 	}
@@ -510,6 +543,9 @@ func Run(args []string) error {
 
 	counts, err := initTemplateEntries(targetDir, shouldConvert, ui.IsInteractiveTTY())
 	if err != nil {
+		return err
+	}
+	if err := scaffoldSubsystemsInit(targetDir, &counts); err != nil {
 		return err
 	}
 	if err := initAgentsEntry(targetDir, &counts); err != nil {

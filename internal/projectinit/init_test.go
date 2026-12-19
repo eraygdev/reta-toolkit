@@ -21,10 +21,15 @@ func TestInitScaffoldsAndConverts(t *testing.T) {
 	}
 	testutil.AssertExitCode(t, Run([]string{proj}), 0)
 
-	for _, f := range []string{"Makefile", ".env.example", ".exportignore", ".gitignore", "README.md", ".retasign", "AGENTS.md"} {
+	for _, f := range []string{"Makefile", ".env.example", ".retaexport", ".gitignore", "README.md", ".retasign", "AGENTS.md"} {
 		testutil.AssertFileExists(t, filepath.Join(proj, f))
 	}
-	testutil.AssertContains(t, testutil.ReadFile(t, filepath.Join(proj, ".exportignore")), "# INCLUDE")
+	testutil.AssertFileNotExists(t, filepath.Join(proj, ".exportignore"))
+	cfgText := testutil.ReadFile(t, filepath.Join(proj, ".retaexport"))
+	testutil.AssertContains(t, cfgText, adopt.ManagedStartMarker)
+	testutil.AssertContains(t, cfgText, adopt.ManagedEndMarker)
+	testutil.AssertContains(t, cfgText, "Blocks: ##NEW")
+	testutil.AssertContains(t, cfgText, "##HIDDEN")
 	if agentsRaw := testutil.ReadFile(t, filepath.Join(proj, "AGENTS.md")); len(agentsRaw) != 0 {
 		t.Fatalf("expected empty default AGENTS.md, got len=%d", len(agentsRaw))
 	}
@@ -241,73 +246,48 @@ func TestInitErrorPathsLegacyUpgradeAndMissingTemplate(t *testing.T) {
 	}
 }
 
-func TestInitUpdateExportIgnoreSections(t *testing.T) {
+func TestInitUpdateRetaExportManagedBlockAndMigration(t *testing.T) {
 	testutil.SetupEnv(t)
 
 	proj := t.TempDir()
 	testutil.WriteFile(t, filepath.Join(proj, "Makefile"), "include $(RETA_BASE)\n")
 	testutil.WriteFile(t, filepath.Join(proj, retasign.SignFilename), "RETA*rid111222333444r\ntemplate="+retasign.CurrentTemplateVersion()+"\n")
 
-	ignorePath := filepath.Join(proj, ".exportignore")
+	cfgPath := filepath.Join(proj, ".retaexport")
 	testutil.AssertExitCode(t, Run([]string{proj, "--update", "--dry-run"}), 0)
-	testutil.AssertFileNotExists(t, ignorePath)
+	testutil.AssertFileNotExists(t, cfgPath)
 	testutil.AssertExitCode(t, Run([]string{proj, "--update"}), 0)
-	testutil.AssertFileExists(t, ignorePath)
+	testutil.AssertFileExists(t, cfgPath)
 
-	cases := []struct {
-		name  string
-		input string
-		check func(t *testing.T, got string)
-	}{
-		{
-			name:  "missing_all_headings",
-			input: "build.log\n",
-			check: func(t *testing.T, got string) {
-				iDet := strings.Index(got, "# DETAILED")
-				iRule := strings.Index(got, "build.log")
-				iHid := strings.Index(got, "# HIDDEN")
-				iInc := strings.Index(got, "# INCLUDE")
-				if !(iDet == 0 && iDet < iRule && iRule < iHid && iHid < iInc) {
-					t.Fatalf("unexpected section order:\n%s", got)
-				}
-			},
-		},
-		{
-			name:  "missing_detailed_only",
-			input: "# HIDDEN\n.env\n# INCLUDE\n*.godot\n",
-			check: func(t *testing.T, got string) {
-				if !strings.HasPrefix(got, "# DETAILED") || !strings.Contains(got, "# HIDDEN\n.env") {
-					t.Fatalf("expected # DETAILED prepended:\n%s", got)
-				}
-			},
-		},
-		{
-			name:  "missing_hidden_only",
-			input: "# DETAILED\nlogs/\n# INCLUDE\n*.godot\n",
-			check: func(t *testing.T, got string) {
-				if !strings.HasPrefix(got, "# DETAILED\nlogs/") || !strings.Contains(got, "# HIDDEN") {
-					t.Fatalf("expected # HIDDEN appended:\n%s", got)
-				}
-			},
-		},
-		{
-			name:  "missing_include_only",
-			input: "# DETAILED\nlogs/\n# HIDDEN\n.env\n",
-			check: func(t *testing.T, got string) {
-				if !strings.HasPrefix(got, "# DETAILED\nlogs/") || !strings.Contains(got, "# INCLUDE") {
-					t.Fatalf("expected # INCLUDE appended:\n%s", got)
-				}
-			},
-		},
-	}
+	staleCfg := strings.Join([]string{
+		adopt.ManagedStartMarker,
+		"# old header",
+		adopt.ManagedEndMarker,
+		"",
+		"[client]",
+		"extends = default",
+		"HIDDEN server/",
+	}, "\n") + "\n"
+	testutil.WriteFile(t, cfgPath, staleCfg)
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			testutil.WriteFile(t, ignorePath, tc.input)
-			testutil.AssertExitCode(t, Run([]string{proj, "--update"}), 0)
-			tc.check(t, testutil.ReadFile(t, ignorePath))
-		})
+	testutil.AssertExitCode(t, Run([]string{proj, "--update", "--dry-run"}), 0)
+	testutil.AssertContains(t, testutil.ReadFile(t, cfgPath), "# old header")
+
+	testutil.AssertExitCode(t, Run([]string{proj, "--update"}), 0)
+	updated := testutil.ReadFile(t, cfgPath)
+	testutil.AssertNotContains(t, updated, "# old header")
+	testutil.AssertContains(t, updated, "DO NOT EDIT THIS BLOCK")
+	testutil.AssertContains(t, updated, "[client]\nextends = default\nHIDDEN server/")
+
+	if err := os.Remove(cfgPath); err != nil {
+		t.Fatal(err)
 	}
+	testutil.WriteFile(t, filepath.Join(proj, ".exportignore"), "# HIDDEN\nsecret.py\n# DETAILED\nlogs/\n")
+	testutil.AssertExitCode(t, Run([]string{proj, "--update"}), 0)
+	migrated := testutil.ReadFile(t, cfgPath)
+	testutil.AssertContains(t, migrated, adopt.ManagedStartMarker)
+	testutil.AssertContains(t, migrated, "##HIDDEN\nsecret.py")
+	testutil.AssertContains(t, migrated, "##DETAILED\nlogs/")
 }
 
 func TestInitIdempotencyAndNestedAgents(t *testing.T) {

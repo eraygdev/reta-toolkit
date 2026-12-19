@@ -5,15 +5,28 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/eraygdev/reta-toolkit/internal/cli"
+	"github.com/eraygdev/reta-toolkit/internal/modules"
+	"github.com/eraygdev/reta-toolkit/internal/subsystem"
 )
 
-var allCommands = []string{
+var coreCommandNames = []string{
 	"init", "init-env", "env", "config", "hook", "update", "uninstall",
-	"clean", "search", "c", "copy", "adopt-makefile", "port",
-	"apply", "a", "doctor", "completion", "shell-init", "help",
+	"search", "c", "copy", "adopt-makefile", "doctor", "completion", "shell-init", "help",
+}
+
+func topLevelCommands() []string {
+	visible := modules.Visible()
+	cmds := make([]string, 0, len(coreCommandNames)+len(visible)*2)
+	cmds = append(cmds, coreCommandNames...)
+	for _, desc := range visible {
+		cmds = append(cmds, desc.Name)
+		cmds = append(cmds, desc.Aliases...)
+	}
+	return cmds
 }
 
 func detectShell() string {
@@ -59,6 +72,141 @@ func parseTargetShell(args []string, usage, summary string) (string, bool, error
 		target = detectShell()
 	}
 	return target, false, nil
+}
+
+func completeCoreCommand(cmdName string, req subsystem.CompletionRequest) []string {
+	switch cmdName {
+	case "help":
+		if req.ArgIndex == 2 {
+			return topLevelCommands()
+		}
+	case "init":
+		return []string{"--convert", "--update", "--dry-run", "-n", "--no-backup", "-h", "--help", subsystem.CompleteDirsDirective}
+	case "init-env":
+		switch req.Prev {
+		case "-i", "--input", "-o", "--output":
+			return []string{subsystem.CompleteFilesDirective}
+		}
+		return []string{"-i", "--input", "-o", "--output", "-f", "--force", "-n", "--dry-run", "-h", "--help"}
+	case "env":
+		if req.Prev == "--env" || req.Prev == "--example" {
+			return []string{subsystem.CompleteFilesDirective}
+		}
+		if req.ArgIndex == 2 {
+			return []string{"check", "list", "diff", "sync", "--env", "--example", "-h", "--help"}
+		}
+		return []string{"--show", "-n", "--dry-run", "--env", "--example", "-h", "--help"}
+	case "config":
+		if req.ArgIndex == 2 {
+			return []string{"agents-file", "agents-template", "editor", "hints", "hud", "hud-browser", "hud-monitor", "learn", "search-depth", "--reset", "-h", "--help"}
+		}
+		if req.ArgIndex == 3 && len(req.Words) > 0 {
+			switch req.Words[0] {
+			case "hints", "hud", "learn":
+				return []string{"on", "off"}
+			case "hud-browser":
+				return []string{"auto", "default", "chrome", "firefox", "safari"}
+			case "hud-monitor":
+				return []string{"-1", "0", "1"}
+			case "editor":
+				return []string{"code", "cursor", "zed"}
+			case "search-depth":
+				return []string{"4"}
+			case "agents-file":
+				return []string{"AGENTS.md"}
+			case "agents-template":
+				return []string{subsystem.CompleteFilesDirective}
+			}
+		}
+	case "hook":
+		if req.ArgIndex == 2 {
+			return []string{"install", "remove", "status", "-h", "--help"}
+		}
+	case "c", "copy":
+		if req.Prev == "-f" || req.Prev == "--file" {
+			return []string{subsystem.CompleteFilesDirective}
+		}
+		if req.ArgIndex == 2 {
+			return []string{"set", "desc", "order", "list", "ls", "show", "get", "rm", "remove", "delete", "export", "exports", "help", "-f", "--file", "-v", "--verbose", "-h", "--help"}
+		}
+		return []string{"-f", "--file", "-d", "--desc", "-o", "--order", "-v", "--verbose", "-t", "--text", "--stdin", "-h", "--help", subsystem.CompleteFilesDirective}
+	case "completion", "shell-init":
+		if req.ArgIndex == 2 {
+			return []string{"bash", "zsh", "powershell", "-h", "--help"}
+		}
+	case "adopt-makefile":
+		return []string{"-n", "--dry-run", "--no-backup", "--no-hints", "--summary-only", "-h", "--help", subsystem.CompleteFilesDirective}
+	case "search":
+		return []string{"--register", "-h", "--help"}
+	case "doctor":
+		return []string{"--fix", "-h", "--help"}
+	case "update":
+		return []string{"--binary", "--pull", "--local", "--install", "-h", "--help"}
+	case "uninstall":
+		return []string{"--keep", "--keep-source", "-y", "--yes", "-h", "--help"}
+	}
+	return nil
+}
+
+// ComputeCompletions resolves completion candidates.
+func ComputeCompletions(args []string) []string {
+	if len(args) < 2 {
+		return nil
+	}
+	shellName := args[0]
+	argIndex, err := strconv.Atoi(args[1])
+	if err != nil || argIndex < 1 {
+		return nil
+	}
+
+	words := args[2:]
+	cur := ""
+	if argIndex-1 < len(words) {
+		cur = words[argIndex-1]
+	}
+	prev := ""
+	if argIndex >= 2 && argIndex-2 < len(words) {
+		prev = words[argIndex-2]
+	}
+
+	var raw []string
+	if argIndex <= 1 || len(words) == 0 {
+		raw = append(topLevelCommands(), "--version", "--help", "-v", "-h")
+	} else {
+		cmdName := words[0]
+		req := subsystem.CompletionRequest{
+			Shell:    shellName,
+			Words:    words[1:],
+			Current:  cur,
+			Prev:     prev,
+			ArgIndex: argIndex,
+		}
+		if desc, ok := modules.Match(cmdName); ok && desc.Complete != nil {
+			raw = desc.Complete(req)
+		} else {
+			raw = completeCoreCommand(cmdName, req)
+		}
+	}
+
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if item == subsystem.CompleteFilesDirective || item == subsystem.CompleteDirsDirective {
+			out = append(out, item)
+			continue
+		}
+		if strings.HasPrefix(item, cur) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// RunComplete prints dynamic completion candidates.
+func RunComplete(args []string) error {
+	for _, item := range ComputeCompletions(args) {
+		fmt.Println(item)
+	}
+	return nil
 }
 
 // RunShellInit prints rcd hook.
@@ -128,7 +276,7 @@ command -v reta >/dev/null 2>&1 && reta apply --watch-ensure >/dev/null 2>&1 || 
 	return nil
 }
 
-// RunCompletion prints shell completions.
+// RunCompletion prints dynamic shell completions.
 func RunCompletion(args []string) error {
 	target, isHelpDone, err := parseTargetShell(
 		args,
@@ -139,149 +287,71 @@ func RunCompletion(args []string) error {
 		return err
 	}
 
-	cmdList := strings.Join(allCommands, " ")
 	switch target {
 	case "bash":
-		fmt.Printf(`_reta_completions() {
-    local cur prev
+		fmt.Print(`_reta_completions() {
+    local cur line want_files=0 want_dirs=0
+    local -a words=()
     cur="${COMP_WORDS[COMP_CWORD]}"
-    prev="${COMP_WORDS[COMP_CWORD-1]}"
-    local cmds="%s"
+    while IFS= read -r line; do
+        case "$line" in
+            __files__) want_files=1 ;;
+            __dirs__) want_dirs=1 ;;
+            "") ;;
+            *) words+=("$line") ;;
+        esac
+    done < <(reta __complete bash "$COMP_CWORD" "${COMP_WORDS[@]:1}" 2>/dev/null)
 
-    if [ "$COMP_CWORD" -eq 1 ]; then
-        COMPREPLY=($(compgen -W "$cmds --version --help -v -h" -- "$cur"))
-        return
+    COMPREPLY=()
+    if [ "${#words[@]}" -gt 0 ]; then
+        COMPREPLY=($(compgen -W "${words[*]}" -- "$cur"))
     fi
-
-    case "${COMP_WORDS[1]}" in
-        help)
-            [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "$cmds" -- "$cur"))
-            ;;
-        init)
-            COMPREPLY=($(compgen -d -W "--convert --update --dry-run -n --no-backup -h --help" -- "$cur"))
-            ;;
-        init-env)
-            case "$prev" in
-                -i|--input|-o|--output) COMPREPLY=($(compgen -f -- "$cur")) ;;
-                *) COMPREPLY=($(compgen -W "-i --input -o --output -f --force -n --dry-run -h --help" -- "$cur")) ;;
-            esac
-            ;;
-        env)
-            if [ "$prev" = "--env" ] || [ "$prev" = "--example" ]; then
-                COMPREPLY=($(compgen -f -- "$cur"))
-            elif [ "$COMP_CWORD" -eq 2 ]; then
-                COMPREPLY=($(compgen -W "check list diff sync --env --example -h --help" -- "$cur"))
-            else
-                COMPREPLY=($(compgen -W "--show -n --dry-run --env --example -h --help" -- "$cur"))
-            fi
-            ;;
-        config)
-            if [ "$COMP_CWORD" -eq 2 ]; then
-                COMPREPLY=($(compgen -W "agents-file agents-template editor hints hud hud-browser hud-monitor learn search-depth --reset -h --help" -- "$cur"))
-            elif [ "$COMP_CWORD" -eq 3 ]; then
-                case "${COMP_WORDS[2]}" in
-                    hints|hud|learn) COMPREPLY=($(compgen -W "on off" -- "$cur")) ;;
-                    hud-browser) COMPREPLY=($(compgen -W "auto default chrome firefox safari" -- "$cur")) ;;
-                    hud-monitor) COMPREPLY=($(compgen -W "-1 0 1" -- "$cur")) ;;
-                    editor) COMPREPLY=($(compgen -W "code cursor zed" -- "$cur")) ;;
-                    search-depth) COMPREPLY=($(compgen -W "4" -- "$cur")) ;;
-                    agents-file) COMPREPLY=($(compgen -W "AGENTS.md" -- "$cur")) ;;
-                    agents-template) COMPREPLY=($(compgen -f -- "$cur")) ;;
-                esac
-            fi
-            ;;
-        apply|a)
-            COMPREPLY=($(compgen -f -W "--undo --redo --stdin --watch -w --watch-fg --watch-stop --watch-status -h --help" -- "$cur"))
-            ;;
-        clean)
-            COMPREPLY=($(compgen -W "-h --help" -- "$cur"))
-            ;;
-        port)
-            [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "list kill docker ps help -h --help" -- "$cur"))
-            ;;
-        hook)
-            [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "install remove status -h --help" -- "$cur"))
-            ;;
-        c|copy)
-            if [ "$prev" = "-f" ] || [ "$prev" = "--file" ]; then
-                COMPREPLY=($(compgen -f -- "$cur"))
-            elif [ "$COMP_CWORD" -eq 2 ]; then
-                COMPREPLY=($(compgen -W "set desc order list ls show get rm remove delete export exports help -f --file -v --verbose -h --help" -- "$cur"))
-            else
-                COMPREPLY=($(compgen -f -W "-f --file -d --desc -o --order -v --verbose -t --text --stdin -h --help" -- "$cur"))
-            fi
-            ;;
-        completion|shell-init)
-            [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=($(compgen -W "bash zsh powershell -h --help" -- "$cur"))
-            ;;
-    esac
+    if [ "$want_dirs" -eq 1 ]; then
+        COMPREPLY+=($(compgen -d -- "$cur"))
+    fi
+    if [ "$want_files" -eq 1 ]; then
+        COMPREPLY+=($(compgen -f -- "$cur"))
+    fi
 }
 complete -F _reta_completions reta
-`, cmdList)
+`)
 
 	case "zsh":
-		fmt.Printf(`#compdef reta
+		fmt.Print(`#compdef reta
 _reta() {
-    local -a cmds
-    cmds=(%s)
-    _arguments -C \
-        '(-h --help)'{-h,--help}'[show help]' \
-        '(-v --version)'{-v,--version}'[show version]' \
-        '1:command:->cmds' \
-        '*::arg:->args'
-
-    case $state in
-        cmds) _describe 'command' cmds ;;
-        args)
-            case "$words[1]" in
-                help) _describe 'command' cmds ;;
-                init) _arguments '--convert[convert Makefile]' '--update[update managed Makefile block]' '(-n --dry-run)'{-n,--dry-run}'[preview without writing]' '--no-backup[skip Makefile.bak]' '1:directory:_directories' ;;
-                env) _values 'env' check list diff sync --show -n --dry-run --env --example ;;
-                config) _values 'config' agents-file agents-template editor hints hud hud-browser hud-monitor learn search-depth --reset ;;
-                apply|a) _arguments '--undo[revert latest apply]' '--redo[re-apply reverted changes]' '--stdin[read markdown from stdin]' '(-w --watch)'{-w,--watch}'[start background clipboard watcher]' '--watch-fg[run clipboard watcher in foreground]' '--watch-stop[stop background clipboard watcher]' '--watch-status[show clipboard watcher status]' '1:file:_files' ;;
-                clean) _values 'clean' -h --help ;;
-                port) _values 'port' list kill docker ps help -h --help ;;
-                hook) _values 'hook' install remove status ;;
-                c|copy) _values 'c' set desc order list ls show get rm remove delete export exports help -f --file -d --desc -o --order -v --verbose -t --text --stdin ;;
-                completion|shell-init) _values 'shell' bash zsh powershell ;;
-            esac
-            ;;
-    esac
+    local -a raw_lines cands
+    local line want_files=0 want_dirs=0
+    local idx=$(( CURRENT - 1 ))
+    raw_lines=("${(@f)$(reta __complete zsh "$idx" "${(@)words[2,-1]}" 2>/dev/null)}")
+    for line in "${raw_lines[@]}"; do
+        case "$line" in
+            __files__) want_files=1 ;;
+            __dirs__) want_dirs=1 ;;
+            "") ;;
+            *) cands+=("$line") ;;
+        esac
+    done
+    (( ${#cands} > 0 )) && compadd -a cands
+    (( want_dirs )) && _directories
+    (( want_files )) && _files
 }
 _reta "$@"
-`, cmdList)
+`)
 
 	case "powershell":
-		quoted := make([]string, len(allCommands))
-		for i, c := range allCommands {
-			quoted[i] = "'" + c + "'"
-		}
-		joined := strings.Join(quoted, ", ")
-		fmt.Printf(`Register-ArgumentCompleter -Native -CommandName reta -ScriptBlock {
+		fmt.Print(`Register-ArgumentCompleter -Native -CommandName reta -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
     $tokens = @($commandAst.CommandElements | ForEach-Object { $_.Extent.Text })
     $hasTrailingSpace = $commandAst.Extent.EndOffset -lt $cursorPosition
     $argIndex = if ($hasTrailingSpace) { $tokens.Count } else { $tokens.Count - 1 }
-    $candidates = @()
-    if ($argIndex -le 1) {
-        $candidates = @(%s, '--version', '--help', '-v', '-h')
-    } else {
-        switch ($tokens[1]) {
-            'help' { if ($argIndex -eq 2) { $candidates = @(%s) } }
-            'port' { if ($argIndex -eq 2) { $candidates = @('list', 'kill', 'docker', 'ps', 'help', '-h', '--help') } }
-            'clean' { $candidates = @('-h', '--help') }
-            'hook' { if ($argIndex -eq 2) { $candidates = @('install', 'remove', 'status', '-h', '--help') } }
-            'env' { if ($argIndex -eq 2) { $candidates = @('check', 'list', 'diff', 'sync', '--env', '--example', '-h', '--help') } else { $candidates = @('--show', '-n', '--dry-run', '--env', '--example', '-h', '--help') } }
-            'config' { if ($argIndex -eq 2) { $candidates = @('agents-file', 'agents-template', 'editor', 'hints', 'hud', 'hud-browser', 'hud-monitor', 'learn', 'search-depth', '--reset', '-h', '--help') } }
-            { $_ -in 'c', 'copy' } { if ($argIndex -eq 2) { $candidates = @('set', 'desc', 'order', 'list', 'ls', 'show', 'get', 'rm', 'remove', 'delete', 'export', 'exports', 'help', '-f', '--file', '-v', '--verbose', '-h', '--help') } }
-            { $_ -in 'completion', 'shell-init' } { if ($argIndex -eq 2) { $candidates = @('bash', 'zsh', 'powershell', '-h', '--help') } }
-        }
-    }
-    $candidates | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+    $rest = if ($tokens.Count -gt 1) { @($tokens[1..($tokens.Count - 1)]) } else { @() }
+    if ($hasTrailingSpace) { $rest += '' }
+    $lines = @(& reta __complete powershell $argIndex @rest 2>$null)
+    $lines | Where-Object { $_ -and $_ -notin '__files__', '__dirs__' -and $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
     }
 }
-`, joined, joined)
+`)
 	}
 	return nil
 }

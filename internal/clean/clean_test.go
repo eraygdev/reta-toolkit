@@ -3,6 +3,7 @@ package clean
 import (
 	"testing"
 
+	"github.com/eraygdev/reta-toolkit/internal/subsystem"
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
 )
 
@@ -21,5 +22,10 @@ func TestCleanCLIWrapper(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			testutil.AssertExitCode(t, Run(tc.args), tc.code)
 		})
+	}
+
+	desc := Subsystem()
+	if comp := desc.Complete(subsystem.CompletionRequest{}); len(comp) == 0 {
+		t.Fatal("expected clean completions")
 	}
 }

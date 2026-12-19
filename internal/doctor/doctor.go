@@ -1,7 +1,6 @@
 package doctor
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,28 +8,22 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
-	"time"
 
 	reta "github.com/eraygdev/reta-toolkit"
 	"github.com/eraygdev/reta-toolkit/internal/adopt"
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/clip"
 	"github.com/eraygdev/reta-toolkit/internal/fsutil"
+	"github.com/eraygdev/reta-toolkit/internal/modules"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
+	"github.com/eraygdev/reta-toolkit/internal/subsystem"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
 
 const (
 	goModFilename        = "go.mod"
-	integrationTimeout   = 5 * time.Second
 	mainBinaryImportPath = "github.com/eraygdev/reta-toolkit/cmd/reta"
 )
-
-var integratedModules = []string{
-	"github.com/eraygdev/reta-system",
-	"github.com/eraygdev/reta-export",
-	"github.com/eraygdev/reta-apply",
-}
 
 type doctorCounter struct {
 	ok   int
@@ -51,6 +44,47 @@ func (d *doctorCounter) warnMsg(msg string) {
 func (d *doctorCounter) failMsg(msg string) {
 	ui.StatusFail(os.Stdout, msg)
 	d.fail++
+}
+
+func (d *doctorCounter) recordDiagnostic(diag subsystem.Diagnostic) {
+	switch diag.Status {
+	case subsystem.StatusOK:
+		d.okMsg(diag.Message)
+	case subsystem.StatusWarn:
+		d.warnMsg(diag.Message)
+	case subsystem.StatusFail:
+		d.failMsg(diag.Message)
+	case subsystem.StatusDim:
+		ui.PrintDim(os.Stdout, diag.Message)
+	}
+}
+
+func collectSubsystemDiagnostics(ctx subsystem.DoctorContext, section subsystem.DiagnosticSection) []subsystem.Diagnostic {
+	var out []subsystem.Diagnostic
+	for _, desc := range modules.All() {
+		if desc.Diagnose == nil {
+			continue
+		}
+		for _, diag := range desc.Diagnose(ctx) {
+			if diag.Section == section {
+				out = append(out, diag)
+			}
+		}
+	}
+	return out
+}
+
+func registeredModulePaths() []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, desc := range modules.All() {
+		if desc.ModulePath == "" || seen[desc.ModulePath] {
+			continue
+		}
+		seen[desc.ModulePath] = true
+		out = append(out, desc.ModulePath)
+	}
+	return out
 }
 
 func printHelp() {
@@ -193,17 +227,6 @@ func formatBuildModuleLabel(mod *debug.Module) string {
 	return mod.Version
 }
 
-func runParityProbe(binPath string, extraEnv []string, args ...string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), integrationTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, binPath, args...)
-	cmd.Env = append(os.Environ(), "NO_COLOR=1")
-	if len(extraEnv) > 0 {
-		cmd.Env = append(cmd.Env, extraEnv...)
-	}
-	return cmd.Run()
-}
-
 func checkIntegrations(dc *doctorCounter, retaRoot, retaBin string) {
 	fmt.Println("")
 	fmt.Println("Integrations:")
@@ -214,7 +237,7 @@ func checkIntegrations(dc *doctorCounter, retaRoot, retaBin string) {
 			depMap[dep.Path] = dep
 		}
 		isMainBinary := bi.Path == mainBinaryImportPath
-		for _, modPath := range integratedModules {
+		for _, modPath := range registeredModulePaths() {
 			name := filepath.Base(modPath)
 			if dep, found := depMap[modPath]; found {
 				dc.okMsg(fmt.Sprintf("%s linked (%s)", name, formatBuildModuleLabel(dep)))
@@ -249,24 +272,8 @@ func checkIntegrations(dc *doctorCounter, retaRoot, retaBin string) {
 		}
 	}
 
-	if retaBin == "" {
-		return
-	}
-	parityChecks := []struct {
-		label string
-		env   []string
-		args  []string
-	}{
-		{"port wrapper parity (reta-system)", nil, []string{"port", "--help"}},
-		{"clean wrapper parity (reta-system)", nil, []string{"clean", "--help"}},
-		{"export wrapper parity (reta-export)", []string{"RETA_INTERNAL=1"}, []string{"export", "--help"}},
-	}
-	for _, chk := range parityChecks {
-		if err := runParityProbe(retaBin, chk.env, chk.args...); err == nil {
-			dc.okMsg(chk.label)
-		} else {
-			dc.failMsg(fmt.Sprintf("%s failed (run 'reta update --local' or reinstall)", chk.label))
-		}
+	for _, diag := range collectSubsystemDiagnostics(subsystem.DoctorContext{RetaRoot: retaRoot, RetaBin: retaBin}, subsystem.SectionIntegrations) {
+		dc.recordDiagnostic(diag)
 	}
 }
 
@@ -328,7 +335,7 @@ func checkShellIntegration(dc *doctorCounter, home string) {
 	}
 }
 
-func checkEnvironmentTools(dc *doctorCounter) {
+func checkEnvironmentTools(dc *doctorCounter, retaRoot, retaBin string) {
 	fmt.Println("")
 	fmt.Println("Environment:")
 	if _, err := exec.LookPath("make"); err == nil {
@@ -351,27 +358,8 @@ func checkEnvironmentTools(dc *doctorCounter) {
 		dc.warnMsg("docker not found (make up/down won't work)")
 	}
 
-	switch runtime.GOOS {
-	case "linux":
-		if _, err := exec.LookPath("ss"); err == nil {
-			dc.okMsg("ss available (reta port)")
-		} else if _, err := exec.LookPath("lsof"); err == nil {
-			dc.okMsg("lsof available (reta port)")
-		} else {
-			dc.failMsg("neither ss nor lsof found (reta port won't work)")
-		}
-	case "darwin":
-		if _, err := exec.LookPath("lsof"); err == nil {
-			dc.okMsg("lsof available (reta port)")
-		} else {
-			dc.failMsg("lsof not found (reta port won't work)")
-		}
-	case "windows":
-		if _, err := exec.LookPath("netstat"); err == nil {
-			dc.okMsg("netstat available (reta port)")
-		} else {
-			dc.failMsg("netstat not found (reta port won't work)")
-		}
+	for _, diag := range collectSubsystemDiagnostics(subsystem.DoctorContext{RetaRoot: retaRoot, RetaBin: retaBin}, subsystem.SectionEnvironment) {
+		dc.recordDiagnostic(diag)
 	}
 
 	if clipTool, ok := clip.ClipboardTool(); ok {
@@ -422,7 +410,7 @@ func Run(args []string) error {
 	resolvedBin := checkBinaryAndPaths(&dc, retaRoot)
 	checkIntegrations(&dc, retaRoot, resolvedBin)
 	checkShellIntegration(&dc, home)
-	checkEnvironmentTools(&dc)
+	checkEnvironmentTools(&dc, retaRoot, resolvedBin)
 
 	fmt.Println("")
 	fmt.Printf("Summary: %d OK, %d WARN, %d FAIL\n", dc.ok, dc.warn, dc.fail)

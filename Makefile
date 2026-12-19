@@ -33,14 +33,10 @@ include $(RETA_BASE)
 #   logs-t         Stream logs in a new terminal tab                                 -> open terminal tab running docker compose logs -f --tail 50
 #   logs-errors    Stream only errors (live filter)                                  -> docker compose logs -f --tail 0 | grep -iE "error|fatal|exception|traceback"
 #   logs-warn      Stream only warnings (live filter)                                -> docker compose logs -f --tail 0 | grep -iE "warn"
-#   clean          Remove Python caches                                              -> delete __pycache__, *.pyc, .pytest_cache, coverage
-#   clean-docker   Safe docker prune (volumes preserved)                             -> docker builder prune -f && docker image prune -f && docker container prune -f
-#   export         Export source for AI context (DIR=$(DIR))                         -> reta export --dir $(DIR)
-#   clean-export   Remove old export and regenerate (DIR=$(DIR))                     -> reta export --dir $(DIR) --clean
-#   export-c       Export source and copy export file to clipboard (DIR=$(DIR))      -> reta export --dir $(DIR) && reta c export
-#   export-code    Export source code only, excluding tests and README (DIR=$(DIR))  -> reta export --dir $(DIR) --code
-#   export-code-c  Export source code only and copy to clipboard (DIR=$(DIR))        -> reta export --dir $(DIR) --code && reta c export
-#   clean-exports  Delete all files inside exports/ (with confirmation)              -> reta export --dir $(DIR) --clean-exports
+#   clean          Safe system and cache cleanup                        -> reta clean $(ARGS)
+#   clean-docker   Safe docker prune (volumes preserved)                 -> docker builder prune -f && docker image prune -f && docker container prune -f
+#   port           Inspect listening ports or manage Docker containers  -> reta port $(ARGS)
+#   export         Export source for AI context (DIR=$(DIR))            -> reta export --dir $(DIR)
 #   git-sync       Fetch, rebase, delete gone branches                               -> git fetch --prune && git pull --rebase (deletes gone branches)
 #   git-status     Short git status                                                  -> git status -sb
 #   check-secrets  Scan repo for tracked .env files and leaked secrets               -> reta check-secrets

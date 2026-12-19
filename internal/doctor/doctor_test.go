@@ -157,7 +157,7 @@ func TestDoctorCheckIntegrationsLocalModulesAndParity(t *testing.T) {
 	binPath := testutil.WriteFile(t, filepath.Join(t.TempDir(), "reta"), strings.Join([]string{
 		"#!/bin/sh",
 		`case "$1" in`,
-		`  port|clean) exit 0 ;;`,
+		`  apply|port|clean) exit 0 ;;`,
 		`  export) [ "${RETA_INTERNAL:-}" = "1" ] && exit 0 || exit 1 ;;`,
 		`  *) exit 1 ;;`,
 		"esac",
@@ -174,6 +174,7 @@ func TestDoctorCheckIntegrationsLocalModulesAndParity(t *testing.T) {
 	testutil.AssertContains(t, out, "local module reta-export missing")
 	testutil.AssertContains(t, out, "port wrapper parity (reta-system)")
 	testutil.AssertContains(t, out, "clean wrapper parity (reta-system)")
+	testutil.AssertContains(t, out, "apply wrapper parity (reta-apply)")
 	testutil.AssertContains(t, out, "export wrapper parity (reta-export)")
 	if dc.fail != 1 {
 		t.Fatalf("expected exactly 1 failure for missing ../reta-export, got ok=%d warn=%d fail=%d", dc.ok, dc.warn, dc.fail)

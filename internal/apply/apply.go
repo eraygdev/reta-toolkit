@@ -11,8 +11,11 @@ import (
 	"github.com/eraygdev/reta-toolkit/internal/config"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
+	"github.com/eraygdev/reta-toolkit/internal/subsystem"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
 )
+
+const applyModulePath = "github.com/eraygdev/reta-apply"
 
 const (
 	// FlagWatchWorker runs background clipboard watcher.
@@ -286,4 +289,83 @@ func Run(args []string) error {
 		ui.NextSteps([]string{"reta apply --watch   Watch clipboard for AI edits in open terminals"})
 	}
 	return libapply.StartInteractiveUIWithDeps(root, markdown, deps)
+}
+
+func shouldSkipTemplateNotice(args []string) bool {
+	for _, arg := range args {
+		if arg == "--help" || arg == "-h" || arg == FlagWatchWorker || arg == FlagWatchEnsure {
+			return true
+		}
+	}
+	return false
+}
+
+func setHUDState(val string) {
+	switch val {
+	case config.SettingOn:
+		pid, isStarted, err := StartBackgroundWatch(true)
+		if err != nil {
+			ui.StatusWarn(os.Stderr, fmt.Sprintf("could not start background HUD watcher: %v", err))
+			return
+		}
+		if isStarted {
+			ui.StatusOK(os.Stdout, fmt.Sprintf("Clipboard HUD watcher started in background (PID %d)", pid))
+		} else {
+			ui.StatusOK(os.Stdout, fmt.Sprintf("Clipboard HUD watcher is running (PID %d)", pid))
+		}
+	case config.SettingOff:
+		isStopped, pid, err := StopBackgroundWatch()
+		if err != nil {
+			ui.StatusWarn(os.Stderr, fmt.Sprintf("could not stop HUD watcher: %v", err))
+			return
+		}
+		if isStopped {
+			ui.StatusOK(os.Stdout, fmt.Sprintf("Stopped clipboard HUD watcher (PID %d)", pid))
+		}
+	}
+}
+
+func completeApply(_ subsystem.CompletionRequest) []string {
+	return []string{
+		"--undo", "--redo", "--stdin", "--watch", "-w",
+		"--watch-fg", "--watch-stop", "--watch-status",
+		"-h", "--help", subsystem.CompleteFilesDirective,
+	}
+}
+
+func diagnoseApply(ctx subsystem.DoctorContext) []subsystem.Diagnostic {
+	if ctx.RetaBin == "" {
+		return nil
+	}
+	if err := subsystem.RunParityProbe(ctx.RetaBin, nil, "apply", "--help"); err != nil {
+		return []subsystem.Diagnostic{{
+			Section: subsystem.SectionIntegrations,
+			Status:  subsystem.StatusFail,
+			Message: "apply wrapper parity (reta-apply) failed (run 'reta update --local' or reinstall)",
+		}}
+	}
+	return []subsystem.Diagnostic{{
+		Section: subsystem.SectionIntegrations,
+		Status:  subsystem.StatusOK,
+		Message: "apply wrapper parity (reta-apply)",
+	}}
+}
+
+// Subsystem returns apply subsystem descriptor.
+func Subsystem() subsystem.Descriptor {
+	return subsystem.Descriptor{
+		Name:             "apply",
+		Aliases:          []string{"a"},
+		Desc:             "Interactively review and apply AI code edits.",
+		Group:            "Utilities",
+		Order:            54,
+		ModulePath:       applyModulePath,
+		ShouldSkipNotice: shouldSkipTemplateNotice,
+		Run: func(inv subsystem.Invocation) error {
+			return Run(inv.Args)
+		},
+		Complete: completeApply,
+		Diagnose: diagnoseApply,
+		SetHUD:   setHUDState,
+	}
 }

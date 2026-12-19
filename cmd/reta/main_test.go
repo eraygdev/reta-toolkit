@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eraygdev/reta-toolkit/internal/modules"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
+	"github.com/eraygdev/reta-toolkit/internal/subsystem"
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
 )
 
@@ -39,6 +41,22 @@ func TestCommandsRegistryAndHelp(t *testing.T) {
 	if findCommand("does-not-exist") != nil {
 		t.Fatal("expected nil for unknown command")
 	}
+
+	for _, desc := range modules.Visible() {
+		handled, err := dispatchSubsystemHelp(desc.Name)
+		if !handled || err != nil {
+			t.Fatalf("dispatchSubsystemHelp(%q) = (%v, %v)", desc.Name, handled, err)
+		}
+		for _, alias := range desc.Aliases {
+			handled, err = dispatchSubsystemHelp(alias)
+			if !handled || err != nil {
+				t.Fatalf("dispatchSubsystemHelp(%q) = (%v, %v)", alias, handled, err)
+			}
+		}
+	}
+	if handled, err := dispatchSubsystemHelp("does-not-exist"); handled || err != nil {
+		t.Fatalf("dispatchSubsystemHelp(unknown) = (%v, %v), want (false, nil)", handled, err)
+	}
 }
 
 func TestShouldWarnOutdatedTemplate(t *testing.T) {
@@ -53,15 +71,18 @@ func TestShouldWarnOutdatedTemplate(t *testing.T) {
 		{"skip_template_check", "template-check", nil, false},
 		{"skip_export", "export", nil, false},
 		{"skip_export_context", "export-context", nil, false},
+		{"skip_export_prefix", "export-code", nil, false},
 		{"skip_check_secrets", "check-secrets", nil, false},
 		{"skip_completion", "completion", nil, false},
 		{"skip_shell_init", "shell-init", nil, false},
 		{"skip_help", "help", nil, false},
+		{"skip_complete", "__complete", nil, false},
 		{"skip_long_help_flag", "env", []string{"--help"}, false},
 		{"skip_short_help_flag", "env", []string{"-h"}, false},
 		{"skip_watch_worker", "apply", []string{"--watch-worker"}, false},
 		{"skip_watch_ensure", "apply", []string{"--watch-ensure"}, false},
 		{"warn_normal_subcommand", "env", []string{"check"}, true},
+		{"warn_apply_file", "apply", []string{"patch.md"}, true},
 	}
 
 	for _, tc := range cases {
@@ -98,8 +119,16 @@ func TestHiddenCommandsOmittedFromHelp(t *testing.T) {
 	for name := range internal {
 		testutil.AssertNotContains(t, helpOut, "  "+name+" ")
 	}
-	for _, visible := range []string{"Setup", "Utilities", "Diagnostics", "init", "clean", "doctor"} {
+	for _, visible := range []string{"Setup", "Utilities", "Diagnostics", "init", "clean", "port", "apply", "doctor"} {
 		testutil.AssertContains(t, helpOut, visible)
+	}
+	for _, desc := range modules.All() {
+		if desc.Name == "export" {
+			t.Setenv(internalEnvVar, internalEnvEnabled)
+			if err := desc.Run(subsystem.Invocation{Command: "export-code", Args: []string{"--help"}}); err != nil {
+				t.Fatalf("opaque export-code --help failed: %v", err)
+			}
+		}
 	}
 	if strings.Index(helpOut, "  init ") > strings.Index(helpOut, "  uninstall ") {
 		t.Fatalf("expected Setup commands to preserve ascending order:\n%s", helpOut)
@@ -134,8 +163,8 @@ func TestHandleConfigHUDChangeIdleAndUnknown(t *testing.T) {
 	testutil.SetupEnv(t)
 
 	out := testutil.CaptureStdout(t, func() {
-		handleConfigHUDChange("off")
-		handleConfigHUDChange("invalid")
+		modules.ApplyHUDSetting("off")
+		modules.ApplyHUDSetting("invalid")
 	})
 	if out != "" {
 		t.Fatalf("expected silent no-op when watcher is idle, got %q", out)

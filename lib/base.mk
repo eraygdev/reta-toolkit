@@ -1,8 +1,6 @@
 COMPOSE = $(eval COMPOSE := $(shell docker compose version >/dev/null 2>&1 && echo "docker compose" || echo "docker-compose"))$(COMPOSE)
 REQUIRE_COMPOSE = @if [ ! -f docker-compose.yml ] && [ ! -f docker-compose.yaml ] && [ ! -f compose.yml ] && [ ! -f compose.yaml ]; then echo "Error: No compose file found. This project is not Docker-based."; exit 1; fi
-RESOLVE_EXPORTER = if command -v reta >/dev/null 2>&1 && reta export --help >/dev/null 2>&1; then EXPORTER="reta export"; elif [ -x "$(_RETA_HOME)/.reta/lib/export-context" ]; then EXPORTER="$(_RETA_HOME)/.reta/lib/export-context"; else echo "Error: export-context not found"; exit 1; fi
-RUN_EXPORT = @$(RESOLVE_EXPORTER); if [ "$(SRC)" = "." ]; then $$EXPORTER --dir "$(DIR)" $(1); elif [ "$(DIR)" = "." ]; then $$EXPORTER -r "$(SRC)" -o "$(CURDIR)/project_export.md" $(1); else d="$(DIR)"; case "$$d" in ~) d="$(_RETA_HOME)" ;; ~/*) d="$(_RETA_HOME)/$$(printf '%s\n' "$$d" | cut -c3-)" ;; /*) ;; *) d="$(CURDIR)/$$d" ;; esac; $$EXPORTER -r "$(SRC)" -o "$$d/project_export.md" $(1); fi
-COPY_EXPORT = @if ! command -v reta >/dev/null 2>&1; then echo "Error: reta is required for clipboard copy"; exit 1; fi; if [ "$(DIR)" = "." ]; then reta c export --file "$(CURDIR)/project_export.md"; else d="$(DIR)"; case "$$d" in ~) d="$(_RETA_HOME)" ;; ~/*) d="$(_RETA_HOME)/$$(printf '%s\n' "$$d" | cut -c3-)" ;; /*) ;; *) d="$(CURDIR)/$$d" ;; esac; reta c export --file "$$d/project_export.md"; fi
+RUN_RETA_EXPORT = @if ! command -v reta >/dev/null 2>&1; then echo "Error: reta is required"; exit 1; fi; if [ "$(SRC)" = "." ]; then reta $(1) --dir "$(DIR)" $(ARGS); elif [ "$(DIR)" = "." ]; then reta $(1) -r "$(SRC)" --dir "$(CURDIR)" $(ARGS); else d="$(DIR)"; case "$$d" in ~) d="$(_RETA_HOME)" ;; ~/*) d="$(_RETA_HOME)/$$(printf '%s\n' "$$d" | cut -c3-)" ;; /*) ;; *) d="$(CURDIR)/$$d" ;; esac; reta $(1) -r "$(SRC)" --dir "$$d" $(ARGS); fi
 
 # ═══════════════════════════════════════════════════════════
 # reta / lib/base.mk
@@ -285,17 +283,18 @@ logs-warn:  ## Stream only warnings (live filter)
 	@$(COMPOSE) logs -f --tail 0 2>&1 | grep --line-buffered -iE "warn"
 endif
 
-# === Clean ===
+# === System & Clean ===
 
 ifeq ($(filter clean,$(_RETA_PROJ_OVERRIDES)),)
-# cmd: delete __pycache__, *.pyc, .pytest_cache, coverage
-clean:  ## Remove Python caches
-	@find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
-	@find . -type f -name "*.pyc" -delete 2>/dev/null || true
-	@find . -type d \( -name ".pytest_cache" -o -name ".mypy_cache" -o -name ".ruff_cache" \) -exec rm -rf {} + 2>/dev/null || true
-	@rm -rf .coverage coverage.xml htmlcov 2>/dev/null || true
-	@echo "Cache cleaned."
+# cmd: reta clean $(ARGS)
+clean:  ## Safe system and cache cleanup
+	$(call SHOW_CMD,reta clean $(ARGS))
+	@reta clean $(ARGS)
 endif
+
+clean-%:
+	$(call SHOW_CMD,reta clean --$* $(ARGS))
+	@reta clean --$* $(ARGS)
 
 ifeq ($(filter clean-docker,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: docker builder prune -f && docker image prune -f && docker container prune -f
@@ -307,45 +306,29 @@ clean-docker:  ## Safe docker prune (volumes preserved)
 	@echo "Cleaned (volumes preserved)."
 endif
 
+ifeq ($(filter port,$(_RETA_PROJ_OVERRIDES)),)
+# cmd: reta port $(ARGS)
+port:  ## Inspect listening ports or manage Docker containers
+	$(call SHOW_CMD,reta port $(ARGS))
+	@reta port $(ARGS)
+endif
+
+port-%:
+	$(call SHOW_CMD,reta port $* $(ARGS))
+	@reta port $* $(ARGS)
+
 # === Export ===
 
 ifeq ($(filter export,$(_RETA_PROJ_OVERRIDES)),)
 # cmd: reta export --dir $(DIR)
 export:  ## Export source for AI context (DIR=$(DIR))
-	$(call RUN_EXPORT,)
+	$(call SHOW_CMD,reta export $(ARGS))
+	$(call RUN_RETA_EXPORT,export)
 endif
 
-ifeq ($(filter clean-export,$(_RETA_PROJ_OVERRIDES)),)
-# cmd: reta export --dir $(DIR) --clean
-clean-export:  ## Remove old export and regenerate (DIR=$(DIR))
-	$(call RUN_EXPORT,--clean)
-endif
-
-ifeq ($(filter export-c,$(_RETA_PROJ_OVERRIDES)),)
-# cmd: reta export --dir $(DIR) && reta c export
-export-c:  ## Export source and copy export file to clipboard (DIR=$(DIR))
-	$(call RUN_EXPORT,)
-	$(COPY_EXPORT)
-endif
-
-ifeq ($(filter export-code,$(_RETA_PROJ_OVERRIDES)),)
-# cmd: reta export --dir $(DIR) --code
-export-code:  ## Export source code only, excluding tests and README (DIR=$(DIR))
-	$(call RUN_EXPORT,--code)
-endif
-
-ifeq ($(filter export-code-c,$(_RETA_PROJ_OVERRIDES)),)
-# cmd: reta export --dir $(DIR) --code && reta c export
-export-code-c:  ## Export source code only and copy to clipboard (DIR=$(DIR))
-	$(call RUN_EXPORT,--code)
-	$(COPY_EXPORT)
-endif
-
-ifeq ($(filter clean-exports,$(_RETA_PROJ_OVERRIDES)),)
-# cmd: reta export --dir $(DIR) --clean-exports
-clean-exports:  ## Delete all files inside exports/ (with confirmation)
-	@$(RESOLVE_EXPORTER); $$EXPORTER --dir "$(DIR)" --clean-exports
-endif
+export-%:
+	$(call SHOW_CMD,reta export-$* $(ARGS))
+	$(call RUN_RETA_EXPORT,export-$*)
 
 # === Git ===
 
@@ -409,8 +392,8 @@ endif
 .PHONY: help help-base help-project \
         up down restart rebuild ps sh \
         logs logs-all logs-t logs-errors logs-warn \
-        clean clean-docker \
-        export export-c export-code export-code-c clean-export clean-exports \
+        clean clean-docker port \
+        export \
         git-sync git-status \
         check-secrets \
         check test
