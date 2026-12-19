@@ -56,8 +56,8 @@
 - [x] Migrate cross-platform `port` drivers (`internal/port/port.go`, `parse.go`, `port_linux.go`, `port_darwin.go`, `port_windows.go`, `port_unix.go`) and Docker container listing/stopping logic into `reta-system`
 - [x] Migrate cross-platform `clean` drivers (`internal/clean/clean.go`, `clean_unix.go`, `clean_linux.go`, `clean_darwin.go`, `clean_windows.go`) and before/after disk/RAM metric collectors into `reta-system`
 - [x] Replace `internal/port/` and `internal/clean/` in `reta` with thin integration wrappers bridging `reta port ...` and `reta clean ...` via `reta-system`, and wire `cmd/reta/main.go` dispatch (`internal/apply/apply.go` pattern)
-- [ ] Initialize standalone `reta-export` repository (matching `reta-apply` library + CLI pattern) and migrate existing `internal/exporter/export.go` baseline (`.exportignore` `# DETAILED`/`# HIDDEN`/`# INCLUDE` rules, `--code`, `--clean-exports`, and ChatGPT/Gemini/Claude token estimation)
-- [ ] Replace `internal/exporter/export.go` in `reta` with a thin integration wrapper bridging `reta export` via `reta-export` while preserving `internal/clip/clip.go` (`reta c export|exports`) handoff
+- [x] Initialize standalone `reta-export` repository (matching `reta-apply` library + CLI pattern) and migrate existing `internal/exporter/export.go` baseline (`.exportignore` `# DETAILED`/`# HIDDEN`/`# INCLUDE` rules, `--code`, `--clean-exports`, and ChatGPT/Gemini/Claude token estimation)
+- [x] Replace `internal/exporter/export.go` in `reta` with a thin integration wrapper bridging `reta export` via `reta-export` while preserving `internal/clip/clip.go` (`reta c export|exports`) handoff
 
 ### Phase 2 (Enhancements)
 - [ ] Implement `.retaexport` profile DSL parser in `reta-export` (replacing `.exportignore`) supporting command section headers and composable filter directives (e.g., client-only, server-only, server-docs-only presets)
@@ -68,6 +68,6 @@
 
 ### Tech Debt / Hardening
 - [x] Migrate `port` and `clean` Go unit/simulation tests (`internal/port/*_test.go`, `internal/clean/*_test.go`) and OS-specific integration suites (`tests/test_*.sh`, `tests/test_windows.ps1`) to `reta-system` CI workflows
-- [ ] Migrate exporter Go unit tests and integration suites to `reta-export` CI workflows and verify end-to-end `reta c export|exports` clipboard pipeline
+- [x] Migrate exporter Go unit tests and integration suites to `reta-export` CI workflows and verify end-to-end `reta c export|exports` clipboard pipeline
 - [ ] Update `internal/doctor/doctor.go`, `internal/lifecycle/lifecycle.go`, and installers (`install.sh`, `scripts/install.sh`, `scripts/install.ps1`) to validate and maintain `reta-system` and `reta-export` integrations
 - [ ] Update `internal/shell/shell.go` completions (`bash`, `zsh`, `powershell`) for `reta port`/`clean` wrapper parity and dynamic `reta export-<profile>` completion

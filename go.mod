@@ -11,7 +11,11 @@ require golang.org/x/sys v0.50.0
 
 require (
 	github.com/eraygdev/reta-apply v0.2.0
+	github.com/eraygdev/reta-export v0.1.0
 	github.com/eraygdev/reta-system v0.1.0
 )
 
-replace github.com/eraygdev/reta-system => ./reta-system
+replace (
+	github.com/eraygdev/reta-export => ./reta-export
+	github.com/eraygdev/reta-system => ./reta-system
+)

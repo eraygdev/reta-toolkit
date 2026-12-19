@@ -62,7 +62,7 @@
 | Layer | Technology |
 | --- | --- |
 | Language | Go 1.26+ |
-| Dependencies | `github.com/eraygdev/reta-apply`, `github.com/eraygdev/reta-system`, `golang.org/x/crypto`, `golang.org/x/term`, `golang.org/x/sys` |
+| Dependencies | `github.com/eraygdev/reta-apply`, `github.com/eraygdev/reta-export`, `github.com/eraygdev/reta-system`, `golang.org/x/crypto`, `golang.org/x/term`, `golang.org/x/sys` |
 | Shared Task Runner | GNU Make (`lib/base.mk`) & Bash (`lib/check.sh`, `lib/test.sh`) |
 | Shell Integration | Bash, Zsh, PowerShell |
 | Testing | Go `testing`, Bash test suite (`tests/run.sh`), PowerShell (`tests/test_windows.ps1`) |
@@ -262,7 +262,7 @@ reta-toolkit/
 │   ├── config/             # Persistent settings manager
 │   ├── doctor/             # Installation health check and auto-fix
 │   ├── envfile/            # init-env and env check/list/diff/sync
-│   ├── exporter/           # AI context markdown exporter and token estimator
+│   ├── exporter/           # CLI wrapper for AI context exporter and token estimator (via reta-export)
 │   ├── fsutil/             # Shared file, text, and .gitignore helpers
 │   ├── hint/               # Makefile target next-step hint reader
 │   ├── hook/               # Git pre-commit hook manager
