@@ -12,7 +12,7 @@ import (
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
 )
 
-func TestApplyCLIValidationAndUndoIntegration(t *testing.T) {
+func TestApplyCLIWrapperAndUndoIntegration(t *testing.T) {
 	dir := testutil.EnterTempDir(t)
 	testutil.SilenceStdio(t)
 
@@ -24,15 +24,11 @@ func TestApplyCLIValidationAndUndoIntegration(t *testing.T) {
 		{"help", []string{"--help"}, 0},
 		{"unknown_flag", []string{"--unknown"}, 2},
 		{"undo_and_redo", []string{"--undo", "--redo"}, 2},
-		{"undo_with_file", []string{"--undo", "patch.md"}, 2},
-		{"redo_with_file", []string{"--redo", "patch.md"}, 2},
 		{"watch_with_undo", []string{"--watch", "--undo"}, 2},
-		{"watch_multiple", []string{"--watch", "--watch-stop"}, 2},
 		{"watch_disabled", []string{"--watch"}, 1},
 		{"watch_status", []string{"--watch-status"}, 0},
 		{"watch_stop_idle", []string{"--watch-stop"}, 0},
 		{"watch_ensure_disabled", []string{"--watch-ensure"}, 0},
-		{"stdin_with_file", []string{"--stdin", "patch.md"}, 2},
 		{"unsigned_project", []string{"--undo"}, 1},
 	}
 	for _, tc := range cases {
@@ -44,8 +40,6 @@ func TestApplyCLIValidationAndUndoIntegration(t *testing.T) {
 	if _, err := retasign.WriteSignature(dir); err != nil {
 		t.Fatal(err)
 	}
-	testutil.AssertExitCode(t, Run([]string{"--undo"}), 1)
-	testutil.AssertExitCode(t, Run([]string{"--redo"}), 1)
 
 	root := paths.ResolveAbs(dir)
 	target := testutil.WriteFile(t, filepath.Join(root, "x.txt"), "before\n")
@@ -78,44 +72,23 @@ func TestApplyCLIValidationAndUndoIntegration(t *testing.T) {
 	}
 }
 
-func TestReadApplyMarkdownAndWatchStatusOutput(t *testing.T) {
-	dir := testutil.EnterTempDir(t)
-	testutil.SilenceStdio(t)
+func TestApplyWatchStatusConfigAndSubsystemHooks(t *testing.T) {
+	testutil.SetupEnv(t)
 
-	testutil.FeedStdin(t, "## Stdin Patch\n")
-	stdinContent, err := readApplyMarkdown(true, nil)
-	if err != nil || stdinContent != "## Stdin Patch\n" {
-		t.Fatalf("readApplyMarkdown(stdin) = (%q, %v)", stdinContent, err)
-	}
-
-	patchFile := testutil.WriteFile(t, filepath.Join(dir, "patch.md"), "## File Patch\n")
-	fileContent, err := readApplyMarkdown(false, []string{patchFile})
-	if err != nil || fileContent != "## File Patch\n" {
-		t.Fatalf("readApplyMarkdown(file) = (%q, %v)", fileContent, err)
-	}
-
-	_, missingErr := readApplyMarkdown(false, []string{filepath.Join(dir, "missing.md")})
-	testutil.AssertExitCode(t, missingErr, 1)
-
-	_, extraErr := readApplyMarkdown(false, []string{"a.md", "b.md"})
-	testutil.AssertExitCode(t, extraErr, 2)
-
-	testutil.AssertExitCode(t, Run([]string{"--watch-fg"}), 1)
-
-	stoppedOut := testutil.CaptureStdout(t, PrintWatchStatus)
+	stoppedOut := testutil.CaptureStdout(t, func() {
+		testutil.AssertExitCode(t, Run([]string{"--watch-status"}), 0)
+	})
 	testutil.AssertContains(t, stoppedOut, "stopped (config hud=off, monitor=0)")
 
 	testutil.AssertExitCode(t, config.Run([]string{"hud", "on"}), 0)
 	testutil.AssertExitCode(t, config.Run([]string{"--", "hud-monitor", "-1"}), 0)
-	enabledOut := testutil.CaptureStdout(t, PrintWatchStatus)
+	enabledOut := testutil.CaptureStdout(t, func() {
+		testutil.AssertExitCode(t, Run([]string{"--watch-status"}), 0)
+	})
 	testutil.AssertContains(t, enabledOut, "config hud=on, monitor=-1")
-}
-
-func TestApplySubsystemDescriptorAndHooks(t *testing.T) {
-	testutil.SetupEnv(t)
 
 	desc := Subsystem()
-	if !desc.ShouldSkipNotice([]string{FlagWatchWorker}) || !desc.ShouldSkipNotice([]string{FlagWatchEnsure}) {
+	if !desc.ShouldSkipNotice([]string{libapply.FlagWatchWorker}) || !desc.ShouldSkipNotice([]string{libapply.FlagWatchEnsure}) {
 		t.Fatal("expected ShouldSkipNotice true for internal watch flags")
 	}
 	if desc.ShouldSkipNotice([]string{"patch.md"}) {
@@ -129,9 +102,25 @@ func TestApplySubsystemDescriptorAndHooks(t *testing.T) {
 	if idleOut != "" {
 		t.Fatalf("expected silent no-op when watcher is idle, got %q", idleOut)
 	}
+	if desc.WatchIsRunning() {
+		t.Fatal("expected WatchIsRunning() == false when idle")
+	}
+	if stopped, _, err := desc.WatchStop(); err != nil || stopped {
+		t.Fatalf("WatchStop() = (%v, %v), want (false, nil)", stopped, err)
+	}
 
 	comp := desc.Complete(subsystem.CompletionRequest{ArgIndex: 2})
 	if len(comp) == 0 || comp[len(comp)-1] != subsystem.CompleteFilesDirective {
 		t.Fatalf("unexpected apply completions: %v", comp)
+	}
+
+	diags := desc.Diagnose(subsystem.DoctorContext{})
+	if len(diags) == 0 {
+		t.Fatal("expected non-empty diagnostics from reta-apply")
+	}
+	for _, d := range diags {
+		if d.Status == subsystem.StatusFail {
+			t.Fatalf("unexpected apply diagnostic failure: %+v", d)
+		}
 	}
 }

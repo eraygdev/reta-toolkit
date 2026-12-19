@@ -48,3 +48,33 @@ func ApplyHUDSetting(val string) {
 		}
 	}
 }
+
+// IsWatcherRunning checks active subsystem watchers.
+func IsWatcherRunning() bool {
+	for _, desc := range All() {
+		if desc.WatchIsRunning != nil && desc.WatchIsRunning() {
+			return true
+		}
+	}
+	return false
+}
+
+// StopWatcher stops active subsystem watchers.
+func StopWatcher() (isStopped bool, pid int, err error) {
+	for _, desc := range All() {
+		if desc.WatchStop != nil {
+			return desc.WatchStop()
+		}
+	}
+	return false, 0, nil
+}
+
+// WatchRestartArgs returns CLI args for restarting watcher.
+func WatchRestartArgs() []string {
+	for _, desc := range All() {
+		if len(desc.WatchRestartArgs) > 0 {
+			return append([]string(nil), desc.WatchRestartArgs...)
+		}
+	}
+	return nil
+}

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/testutil"
@@ -313,8 +314,12 @@ func TestClipExportExportsAndReservedNames(t *testing.T) {
 	}
 
 	exportsDir := filepath.Join(dir, "exports")
-	expMain := testutil.WriteFile(t, filepath.Join(exportsDir, "project_export.md"), "# Main Export\n")
 	expExtra := testutil.WriteFile(t, filepath.Join(exportsDir, "extra.md"), "# Extra Export\n")
+	oldTime := time.Now().Add(-time.Minute)
+	if chtErr := os.Chtimes(expExtra, oldTime, oldTime); chtErr != nil {
+		t.Fatal(chtErr)
+	}
+	expMain := testutil.WriteFile(t, filepath.Join(exportsDir, "project_export.md"), "# Main Export\n")
 	testutil.WriteFile(t, filepath.Join(exportsDir, ".DS_Store"), "junk")
 
 	testutil.AssertExitCode(t, Run([]string{"export"}), 0)

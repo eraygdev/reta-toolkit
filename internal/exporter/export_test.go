@@ -58,7 +58,7 @@ func TestExportCLIWrapperAndIntegration(t *testing.T) {
 func TestSubsystemExportNamespaceScaffoldCompleteAndDiagnose(t *testing.T) {
 	testutil.SetupEnv(t)
 
-	root := testutil.EnterTempDir(t)
+	root := testutil.ChdirTemp(t)
 	if _, err := retasign.WriteSignature(root); err != nil {
 		t.Fatal(err)
 	}

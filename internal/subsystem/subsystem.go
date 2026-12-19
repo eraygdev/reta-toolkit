@@ -115,6 +115,9 @@ type Descriptor struct {
 	Complete         func(req CompletionRequest) []string
 	Diagnose         func(ctx DoctorContext) []Diagnostic
 	SetHUD           func(val string)
+	WatchIsRunning   func() bool
+	WatchStop        func() (isStopped bool, pid int, err error)
+	WatchRestartArgs []string
 }
 
 // Matches checks name, aliases, and prefixes.

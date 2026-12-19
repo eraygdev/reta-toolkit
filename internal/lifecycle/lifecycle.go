@@ -15,11 +15,11 @@ import (
 	"time"
 
 	reta "github.com/eraygdev/reta-toolkit"
-	"github.com/eraygdev/reta-toolkit/internal/apply"
 	"github.com/eraygdev/reta-toolkit/internal/cli"
 	"github.com/eraygdev/reta-toolkit/internal/config"
 	"github.com/eraygdev/reta-toolkit/internal/doctor"
 	"github.com/eraygdev/reta-toolkit/internal/fsutil"
+	"github.com/eraygdev/reta-toolkit/internal/modules"
 	"github.com/eraygdev/reta-toolkit/internal/paths"
 	"github.com/eraygdev/reta-toolkit/internal/retasign"
 	"github.com/eraygdev/reta-toolkit/internal/ui"
@@ -59,6 +59,7 @@ type lifecycleDeps struct {
 	hudEnabled          func() bool
 	isWatcherRunning    func() bool
 	stopBackgroundWatch func() (bool, int, error)
+	watchRestartArgs    func() []string
 	ensureBaseMK        func(retaRoot string) error
 }
 
@@ -100,8 +101,9 @@ func defaultLifecycleDeps() lifecycleDeps {
 		},
 		confirm:             ui.ConfirmYes,
 		hudEnabled:          config.HUDEnabled,
-		isWatcherRunning:    apply.IsWatcherRunning,
-		stopBackgroundWatch: apply.StopBackgroundWatch,
+		isWatcherRunning:    modules.IsWatcherRunning,
+		stopBackgroundWatch: modules.StopWatcher,
+		watchRestartArgs:    modules.WatchRestartArgs,
 		ensureBaseMK:        doctor.EnsureBaseMK,
 	}
 }
@@ -203,8 +205,15 @@ func restartHUDWithBinaryDeps(binPath string, deps lifecycleDeps) {
 		return
 	}
 
+	var restartArgs []string
+	if deps.watchRestartArgs != nil {
+		restartArgs = deps.watchRestartArgs()
+	}
+	if len(restartArgs) == 0 {
+		return
+	}
 	env := append(os.Environ(), "RETA_HINTS=off")
-	if startErr := deps.runCmd("", env, deps.stdout, deps.stderr, binPath, "apply", "--watch"); startErr != nil {
+	if startErr := deps.runCmd("", env, deps.stdout, deps.stderr, binPath, restartArgs...); startErr != nil {
 		ui.StatusWarn(deps.stderr, fmt.Sprintf("restarting HUD watcher with %s (old PID %d): %v", binPath, oldPID, startErr))
 		return
 	}
