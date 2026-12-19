@@ -46,7 +46,10 @@ func Run(args []string) error {
 	}
 	var exitCoder libsystem.ExitCoder
 	if errors.As(err, &exitCoder) {
-		return cli.Exit(exitCoder.ExitCode(), "%s", exitCoder.Error())
+		if msg := exitCoder.Error(); msg != "" {
+			return cli.Exit(exitCoder.ExitCode(), "%s", msg)
+		}
+		return cli.Exit(exitCoder.ExitCode(), "")
 	}
 	return cli.Wrap(1, err, "clean")
 }
