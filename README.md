@@ -14,7 +14,7 @@
 [![Windows Downloads](https://img.shields.io/github/downloads/eraygdev/reta-toolkit/latest/reta-windows-amd64.exe?label=windows%20downloads)](https://github.com/eraygdev/reta-toolkit/releases)
 ![Views](https://api.visitorbadge.io/api/visitors?path=eraygdev%2Freta-toolkit&label=Views&labelColor=%2324292e&countColor=%230969da&style=flat)
 
----
+--- 
 
 ## Overview
 
