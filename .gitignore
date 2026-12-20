@@ -91,6 +91,10 @@ exports/
 *.log
 logs/
 
+# Go workspace (local sibling overrides)
+go.work
+go.work.sum
+
 # Backups
 backups/
 *.bak

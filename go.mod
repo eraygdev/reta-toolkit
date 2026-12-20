@@ -14,9 +14,3 @@ require (
 	github.com/eraygdev/reta-export v0.1.0
 	github.com/eraygdev/reta-system v0.1.0
 )
-
-replace (
-	github.com/eraygdev/reta-apply => ../reta-apply
-	github.com/eraygdev/reta-export => ../reta-export
-	github.com/eraygdev/reta-system => ../reta-system
-)
