@@ -291,6 +291,9 @@ func TestClipExportExportsAndReservedNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
 	_, copiedText := setupClipEnv(t)
 	copiedFiles := setupClipFileMock(t)
 
