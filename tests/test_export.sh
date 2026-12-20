@@ -234,7 +234,7 @@ test_make_export_new_and_newtree_blocks() {
     mkdir -p src assets docs
     write_retasign
     echo "package main" > src/main.go
-    echo "png" > assets/logo.png
+    printf "png" > assets/logo.png
     echo "# Secret" > docs/secret.md
     cat > .retaexport <<'EOF'
 ##NEWTREE assets
