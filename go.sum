@@ -1,3 +1,9 @@
+github.com/eraygdev/reta-apply v0.3.0 h1:aN2lrf8pf1rotYqgtBcHM9rywD/r5nnJ2l0E/faf4Hs=
+github.com/eraygdev/reta-apply v0.3.0/go.mod h1:6+Rt9ScCSzO6v34GopJU6uaLgtK8KfayNXRHvgirAeo=
+github.com/eraygdev/reta-export v0.1.1 h1:i0BFLzBjwbBMH900SjUp0QlZiGcKTrM59xFTJbGnUvg=
+github.com/eraygdev/reta-export v0.1.1/go.mod h1:PCJyuhRRc+kaTA6eBAgfUlVUefwp5+5rBDxvHpia5wA=
+github.com/eraygdev/reta-system v0.1.1 h1:kIkUumIm5BGf5vuBHFygo0EarlVB7I+8cIFGJi2PSkk=
+github.com/eraygdev/reta-system v0.1.1/go.mod h1:9xj08hJmYWA/hZ7HN97pPBC7ihJUVtcFo9mbsS7sIy4=
 golang.org/x/crypto v0.59.0 h1:xS2jhqYbzNrpvkWP2YTDf4TJwBy3ykR03i8vFDxEc7c=
 golang.org/x/crypto v0.59.0/go.mod h1:veDyUwATGs3c+vN3VfTbzViMGXeTBk3WyhBOkn+F/4U=
 golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
