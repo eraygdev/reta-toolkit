@@ -10,7 +10,7 @@ require (
 require golang.org/x/sys v0.51.0
 
 require (
-	github.com/eraygdev/reta-apply v0.3.0
-	github.com/eraygdev/reta-export v0.1.1
-	github.com/eraygdev/reta-system v0.1.1
+	github.com/eraygdev/reta-apply v0.3.1
+	github.com/eraygdev/reta-export v0.1.2
+	github.com/eraygdev/reta-system v0.1.2
 )
